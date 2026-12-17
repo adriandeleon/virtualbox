@@ -1,0 +1,42 @@
+/* VirtualBoxFX styles on top of the AtlantaFX theme; colours come from its looked-up -color-* tokens. */
+
+.vm-cell {
+    -fx-padding: 6 8 6 4;
+    -fx-spacing: 12;
+    -fx-alignment: center-left;
+}
+
+.state-dot {
+    -fx-min-width: 10;
+    -fx-min-height: 10;
+    -fx-max-width: 10;
+    -fx-max-height: 10;
+    -fx-background-radius: 5;
+    -fx-background-color: -color-fg-subtle;
+}
+.state-dot.running { -fx-background-color: -color-success-emphasis; }
+.state-dot.paused  { -fx-background-color: -color-warning-emphasis; }
+.state-dot.saved   { -fx-background-color: -color-accent-emphasis; }
+.state-dot.busy    { -fx-background-color: -color-accent-fg; }
+.state-dot.error   { -fx-background-color: -color-danger-emphasis; }
+
+.state-chip {
+    -fx-padding: 2 10;
+    -fx-background-radius: 10;
+    -fx-background-color: -color-neutral-muted;
+    -fx-text-fill: -color-fg-default;
+}
+.state-chip.running { -fx-background-color: -color-success-muted; -fx-text-fill: -color-success-fg; }
+.state-chip.paused  { -fx-background-color: -color-warning-muted; -fx-text-fill: -color-warning-fg; }
+.state-chip.saved   { -fx-background-color: -color-accent-muted;  -fx-text-fill: -color-accent-fg; }
+.state-chip.busy    { -fx-background-color: -color-accent-subtle; -fx-text-fill: -color-accent-fg; }
+.state-chip.error   { -fx-background-color: -color-danger-muted;  -fx-text-fill: -color-danger-fg; }
+
+.details-pane {
+    -fx-background-color: -color-bg-default;
+}
+
+.status-bar {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: -color-border-default transparent transparent transparent;
+}
