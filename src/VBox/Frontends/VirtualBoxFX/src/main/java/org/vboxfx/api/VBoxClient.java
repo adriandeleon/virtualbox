@@ -27,10 +27,12 @@ import org.virtualbox_7_3.GraphicsControllerType;
 import org.virtualbox_7_3.GraphicsFeature;
 import org.virtualbox_7_3.Holder;
 import org.virtualbox_7_3.IConsole;
+import org.virtualbox_7_3.IDHCPServer;
 import org.virtualbox_7_3.IEvent;
 import org.virtualbox_7_3.IEventListener;
 import org.virtualbox_7_3.IEventSource;
 import org.virtualbox_7_3.IAudioAdapter;
+import org.virtualbox_7_3.IExtPack;
 import org.virtualbox_7_3.IExtraDataChangedEvent;
 import org.virtualbox_7_3.IGraphicsAdapter;
 import org.virtualbox_7_3.IGuestOSType;
@@ -88,6 +90,8 @@ public final class VBoxClient implements AutoCloseable
     private static final long PROGRESS_POLL_MS = 100;
     /** NS_ERROR_NOT_IMPLEMENTED: a feature this host's build does not have. */
     private static final int E_NOTIMPL = 0x80004001;
+    /** VBOX_E_OBJECT_NOT_FOUND from VirtualBox.xidl. */
+    private static final int VBOX_E_OBJECT_NOT_FOUND = 0x80BB0001;
     /** VBOX_E_INVALID_VM_STATE from VirtualBox.xidl. */
     private static final int VBOX_E_INVALID_VM_STATE = 0x80BB0002;
 
@@ -336,6 +340,233 @@ public final class VBoxClient implements AutoCloseable
                 safeRun(session::unlockMachine);
             }
             return null;
+        });
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Tools: media                                                       */
+    /* ------------------------------------------------------------------ */
+
+    /** All registered media with the machines that use them. */
+    public CompletableFuture<MediaList> media()
+    {
+        return call(() ->
+        {
+            Map<String, String> names = new HashMap<>();
+            return new MediaList(mediaInfo(vbox.getHardDisks(), names), mediaInfo(vbox.getDVDImages(), names),
+                                 mediaInfo(vbox.getFloppyImages(), names));
+        });
+    }
+
+    /** Registers an existing image file. */
+    public CompletableFuture<Void> addMedium(String path, String deviceType)
+    {
+        return call(() ->
+        {
+            DeviceType type = DeviceType.valueOf(deviceType);
+            vbox.openMedium(path, type, type == DeviceType.HardDisk ? AccessMode.ReadWrite : AccessMode.ReadOnly,
+                            false);
+            return null;
+        });
+    }
+
+    /** Creates a new hard disk image; the format follows the file extension (VDI, VMDK or VHD). */
+    public CompletableFuture<Void> createDisk(String path, long bytes, boolean fixed, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            String lower = path.toLowerCase(java.util.Locale.ROOT);
+            String format = lower.endsWith(".vmdk") ? "VMDK" : lower.endsWith(".vhd") ? "VHD" : "VDI";
+            IMedium disk = vbox.createMedium(format, path, AccessMode.ReadWrite, DeviceType.HardDisk);
+            return track(disk.createBaseStorage(bytes, List.of(fixed ? MediumVariant.Fixed : MediumVariant.Standard)),
+                         percent, () -> {});
+        }).thenCompose(f -> f);
+    }
+
+    /** Grows a hard disk to bytes. Main refuses to shrink, and some formats cannot be resized. */
+    public CompletableFuture<Void> resizeMedium(String id, long bytes, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMedium disk = findMedium(id, DeviceType.HardDisk);
+            /* Main keeps reporting the old size until the state is read again, as VBoxManage does. */
+            return track(disk.resize(bytes), percent, () -> disk.refreshState());
+        }).thenCompose(f -> f);
+    }
+
+    /**
+     * Detaches the medium from the current state of every machine using it
+     * (ejects it, for optical and floppy images). Snapshots keep theirs.
+     */
+    public CompletableFuture<Void> releaseMedium(String id, String deviceType)
+    {
+        return call(() ->
+        {
+            IMedium medium = findMedium(id, DeviceType.valueOf(deviceType));
+            for (String machineId : medium.getMachineIds())
+            {
+                IMachine m = vbox.findMachine(machineId);
+                /* getSnapshotIds lists the machine's own id when its current state uses the medium. */
+                if (!medium.getSnapshotIds(machineId).contains(machineId))
+                    continue; /* Only snapshots use it. */
+                ISession session = mgr.getSessionObject();
+                m.lockMachine(session, LockType.Write);
+                try
+                {
+                    IMachine sm = session.getMachine();
+                    for (IMediumAttachment a : sm.getMediumAttachments())
+                    {
+                        IMedium am = a.getMedium();
+                        if (am == null || !am.getId().equals(medium.getId()))
+                            continue;
+                        if (a.getType() == DeviceType.HardDisk)
+                            sm.detachDevice(a.getController(), a.getPort(), a.getDevice());
+                        else
+                            sm.unmountMedium(a.getController(), a.getPort(), a.getDevice(), false);
+                    }
+                    sm.saveSettings();
+                }
+                catch (RuntimeException e)
+                {
+                    safeRun(session.getMachine()::discardSettings);
+                    throw e;
+                }
+                finally
+                {
+                    safeRun(session::unlockMachine);
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Unregisters the medium. With deleteFile (hard disks only) its file is
+     * deleted too. Main refuses while any machine or snapshot uses it.
+     */
+    public CompletableFuture<Void> removeMedium(String id, String deviceType, boolean deleteFile,
+                                                DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMedium medium = findMedium(id, DeviceType.valueOf(deviceType));
+            if (deleteFile && medium.getDeviceType() == DeviceType.HardDisk)
+                return track(medium.deleteStorage(), percent, () -> {});
+            medium.close();
+            return CompletableFuture.<Void>completedFuture(null);
+        }).thenCompose(f -> f);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Tools: networks and extension packs                                */
+    /* ------------------------------------------------------------------ */
+
+    public CompletableFuture<List<NatNetworkInfo>> natNetworks()
+    {
+        return call(() -> vbox.getNATNetworks().stream()
+                              .map(n -> new NatNetworkInfo(n.getNetworkName(), n.getNetwork(), n.getGateway(),
+                                                           n.getEnabled(), n.getNeedDhcpServer()))
+                              .sorted(Comparator.comparing(NatNetworkInfo::name, String.CASE_INSENSITIVE_ORDER))
+                              .toList());
+    }
+
+    /** Creates or changes a NAT network; oldName is null to create one. */
+    public CompletableFuture<Void> saveNatNetwork(String oldName, NatNetworkInfo n)
+    {
+        return call(() ->
+        {
+            /* Main only refuses a duplicate name while a running machine uses the network. */
+            if (!n.name().equals(oldName)
+                && vbox.getNATNetworks().stream().anyMatch(x -> x.getNetworkName().equals(n.name())))
+                throw new VBoxApiException("A NAT network called " + n.name() + " already exists.", 0, null);
+            INATNetwork net = oldName == null ? vbox.createNATNetwork(n.name()) : vbox.findNATNetworkByName(oldName);
+            if (oldName != null && !oldName.equals(n.name()))
+                net.setNetworkName(n.name());
+            if (!n.cidr().equals(net.getNetwork()))
+                net.setNetwork(n.cidr());
+            if (n.dhcp() != net.getNeedDhcpServer())
+                net.setNeedDhcpServer(n.dhcp());
+            if (n.enabled() != net.getEnabled())
+                net.setEnabled(n.enabled());
+            return null;
+        });
+    }
+
+    public CompletableFuture<Void> removeNatNetwork(String name)
+    {
+        return call(() ->
+        {
+            vbox.removeNATNetwork(vbox.findNATNetworkByName(name));
+            return null;
+        });
+    }
+
+    public CompletableFuture<List<HostOnlyInfo>> hostOnlyInterfaces()
+    {
+        return call(() ->
+        {
+            List<HostOnlyInfo> list = new ArrayList<>();
+            for (IHostNetworkInterface i : vbox.getHost().findHostNetworkInterfacesOfType(
+                    HostNetworkInterfaceType.HostOnly))
+            {
+                IDHCPServer dhcp = dhcpServer(i.getNetworkName());
+                list.add(new HostOnlyInfo(i.getId(), i.getName(), i.getIPAddress(), i.getNetworkMask(),
+                                          i.getStatus().name(), dhcp != null && dhcp.getEnabled(),
+                                          dhcp == null ? "" : dhcp.getIPAddress(),
+                                          dhcp == null ? "" : dhcp.getLowerIP(),
+                                          dhcp == null ? "" : dhcp.getUpperIP()));
+            }
+            list.sort(Comparator.comparing(HostOnlyInfo::name));
+            return list;
+        });
+    }
+
+    /** Creates a host-only interface (needs the vboxnetadp driver); returns its name. */
+    public CompletableFuture<String> createHostOnly(DoubleConsumer percent)
+    {
+        Holder<IHostNetworkInterface> created = new Holder<>();
+        return call(() -> track(vbox.getHost().createHostOnlyNetworkInterface(created), percent, () -> {}))
+                .thenCompose(f -> f)
+                .thenCompose(v -> call(() -> created.value.getName()));
+    }
+
+    public CompletableFuture<Void> removeHostOnly(String id, DoubleConsumer percent)
+    {
+        return call(() -> track(vbox.getHost().removeHostOnlyNetworkInterface(id), percent, () -> {}))
+                .thenCompose(f -> f);
+    }
+
+    /** Sets the host-side IPv4 address and the DHCP server of a host-only interface. */
+    public CompletableFuture<Void> saveHostOnly(HostOnlyInfo before, HostOnlyInfo after)
+    {
+        return call(() ->
+        {
+            IHostNetworkInterface i = vbox.getHost().findHostNetworkInterfaceById(after.id());
+            if (!after.ipAddress().equals(before.ipAddress()) || !after.networkMask().equals(before.networkMask()))
+                i.enableStaticIPConfig(after.ipAddress(), after.networkMask());
+            IDHCPServer dhcp = dhcpServer(i.getNetworkName());
+            if (after.dhcpEnabled())
+            {
+                if (dhcp == null)
+                    dhcp = vbox.createDHCPServer(i.getNetworkName());
+                dhcp.setConfiguration(after.dhcpServerIp(), after.networkMask(), after.dhcpLower(), after.dhcpUpper());
+                dhcp.setEnabled(true);
+            }
+            else if (dhcp != null && dhcp.getEnabled())
+                dhcp.setEnabled(false);
+            return null;
+        });
+    }
+
+    public CompletableFuture<List<ExtPackInfo>> extensionPacks()
+    {
+        return call(() ->
+        {
+            List<ExtPackInfo> list = new ArrayList<>();
+            for (IExtPack e : vbox.getExtensionPackManager().getInstalledExtPacks())
+                list.add(new ExtPackInfo(e.getName(), e.getVersion(), e.getRevision(), e.getEdition(),
+                                         e.getDescription(), e.getUsable(), e.getWhyUnusable()));
+            return list;
         });
     }
 
@@ -835,6 +1066,77 @@ public final class VBoxClient implements AutoCloseable
             case NATNetwork -> n.setNATNetwork(name);
             case HostOnlyNetwork -> n.setHostOnlyNetwork(name);
             default -> { /* NAT, not attached, ...: no name. */ }
+        }
+    }
+
+    private List<MediumInfo> mediaInfo(List<IMedium> media, Map<String, String> machineNames)
+    {
+        List<MediumInfo> list = new ArrayList<>();
+        for (IMedium m : media)
+            list.add(mediumInfo(m, machineNames));
+        list.sort(Comparator.comparing(MediumInfo::name, String.CASE_INSENSITIVE_ORDER));
+        return List.copyOf(list);
+    }
+
+    private MediumInfo mediumInfo(IMedium m, Map<String, String> machineNames)
+    {
+        List<String> users = new ArrayList<>();
+        boolean now = false;
+        for (String machineId : m.getMachineIds())
+        {
+            String name = machineNames.computeIfAbsent(machineId, id ->
+            {
+                try
+                {
+                    return vbox.findMachine(id).getName();
+                }
+                catch (VBoxException e)
+                {
+                    return id;
+                }
+            });
+            /* getSnapshotIds lists the machine's own id when its current state uses the medium. */
+            boolean current = m.getSnapshotIds(machineId).contains(machineId);
+            users.add(current ? name : name + " (snapshot)");
+            now |= current;
+        }
+        List<MediumInfo> children = m.getDeviceType() == DeviceType.HardDisk
+                                    ? m.getChildren().stream().map(c -> mediumInfo(c, machineNames)).toList()
+                                    : List.of();
+        /*
+         * Main does not check media after VBoxSVC starts: they read as
+         * Inaccessible ("Accessibility check was not yet performed") with no
+         * size until refreshState(), which opens the file. The Qt GUI's
+         * medium enumerator does the same for every medium it lists.
+         */
+        org.virtualbox_7_3.MediumState state = m.getState();
+        if (state == org.virtualbox_7_3.MediumState.Inaccessible)
+            state = m.refreshState();
+        String error = state == org.virtualbox_7_3.MediumState.Inaccessible ? m.getLastAccessError() : "";
+        return new MediumInfo(m.getId(), m.getName(), m.getLocation(), m.getDeviceType().name(), state.name(),
+                              m.getFormat(), m.getLogicalSize(), m.getSize(), m.getType().name(), m.getReadOnly(),
+                              Objects.requireNonNullElse(error, ""), List.copyOf(users), now, children);
+    }
+
+    /** A registered medium by UUID; openMedium returns the registered object for a known id. */
+    private IMedium findMedium(String id, DeviceType type)
+    {
+        return vbox.openMedium(id, type, type == DeviceType.HardDisk ? AccessMode.ReadWrite : AccessMode.ReadOnly,
+                               false);
+    }
+
+    /** The DHCP server for a network, or null if there is none. */
+    private IDHCPServer dhcpServer(String networkName)
+    {
+        try
+        {
+            return vbox.findDHCPServerByNetworkName(networkName);
+        }
+        catch (VBoxException e)
+        {
+            if (e.getResultCode() == VBOX_E_OBJECT_NOT_FOUND)
+                return null;
+            throw e;
         }
     }
 

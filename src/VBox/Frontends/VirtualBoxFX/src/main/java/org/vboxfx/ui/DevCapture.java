@@ -4,6 +4,7 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 import javax.imageio.ImageIO;
 
@@ -11,10 +12,14 @@ import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.scene.control.CheckMenuItem;
+import javafx.scene.control.Dialog;
 import javafx.scene.control.MenuBar;
 import javafx.scene.image.PixelReader;
 import javafx.scene.image.WritableImage;
 import javafx.util.Duration;
+
+import org.vboxfx.api.HostOnlyInfo;
+import org.vboxfx.api.NatNetworkInfo;
 
 /**
  * Development aid behind -Dvboxfx.snapshot=PREFIX: renders the main screens to
@@ -72,6 +77,7 @@ public final class DevCapture
                 captureSections(dialog, prefix, SETTINGS_SECTIONS, 0);
             });
         }, 1500L + 900L * SETTINGS_SECTIONS.size()));
+        steps.add(new Step(() -> captureTools(view, prefix, TOOL_TABS, 0), 1000L + 1500L * TOOL_TABS.size() + 2500L));
         /* No javafx.scene.robot here: on a Wayland desktop it asks the user for screen-sharing permission. */
         steps.add(new Step(() ->
         {
@@ -126,6 +132,58 @@ public final class DevCapture
            .map(CheckMenuItem.class::cast)
            .findFirst()
            .ifPresent(c -> c.setSelected(!c.isSelected()));
+    }
+
+    private static final List<String> TOOL_TABS = List.of(ToolsWindow.MEDIA, ToolsWindow.NETWORKS,
+                                                          ToolsWindow.EXTENSION_PACKS);
+
+    /** Shows each Tools tab once its list is read, writes -tools-<tab>.png, then closes the window. */
+    private static void captureTools(ManagerView view, String prefix, List<String> tabs, int i)
+    {
+        view.openTools(tabs.get(i)).whenComplete((window, t) -> Platform.runLater(() ->
+        {
+            if (t != null)
+            {
+                System.out.println("vboxfx: tools failed: " + t);
+                return;
+            }
+            pause(600, () ->
+            {
+                String file = tabs.get(i).toLowerCase(java.util.Locale.ROOT).replace(' ', '-');
+                write(window.getScene().snapshot(null), prefix + "-tools-" + file + ".png");
+                if (i + 1 < tabs.size())
+                    captureTools(view, prefix, tabs, i + 1);
+                else
+                    captureToolDialogs(window, prefix, 0);
+            });
+        }));
+    }
+
+    /** The Tools form dialogs; the NAT one with two mistakes, to show how problems are listed. Nothing is saved. */
+    private static void captureToolDialogs(ToolsWindow window, String prefix, int i)
+    {
+        List<Supplier<Dialog<?>>> dialogs = List.of(
+                () -> window.media().createDialog(),
+                () -> window.networks().natDialog(new NatNetworkInfo("Lab", "10.9.8.5/24", "", true, true),
+                                                  java.util.Set.of("Lab"), true),
+                () -> window.networks().hostOnlyDialog(new HostOnlyInfo("-", "vboxnet0", "192.168.56.1",
+                                                                        "255.255.255.0", "Up", true,
+                                                                        "192.168.56.100", "192.168.56.101",
+                                                                        "192.168.56.254")));
+        List<String> names = List.of("newdisk", "natnetwork", "hostonly");
+        if (i >= dialogs.size())
+        {
+            window.close();
+            return;
+        }
+        Dialog<?> d = dialogs.get(i).get();
+        d.show();
+        pause(700, () ->
+        {
+            write(d.getDialogPane().getScene().snapshot(null), prefix + "-tools-" + names.get(i) + ".png");
+            d.close();
+            captureToolDialogs(window, prefix, i + 1);
+        });
     }
 
     private static void next(List<Step> steps, int i)

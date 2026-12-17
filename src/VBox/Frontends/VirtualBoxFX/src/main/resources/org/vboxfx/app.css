@@ -130,3 +130,17 @@
 .settings-problems { -fx-padding: 8px 20px 0 200px; }
 .settings-problems .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }
 .settings-toolbar { -fx-padding: 2px 4px; }
+
+/* ---- Tools window ---- */
+.tools-toolbar { -fx-padding: 8px 12px; }
+.tools-tabs > .tab-header-area { -fx-padding: 4px 8px 0 8px; }
+.tools-status {
+    -fx-padding: 6px 12px;
+    -fx-border-color: -color-border-muted transparent transparent transparent;
+}
+.tools-value, .tools-value:focused {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-padding: 0;
+}
+.tools-problem .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }

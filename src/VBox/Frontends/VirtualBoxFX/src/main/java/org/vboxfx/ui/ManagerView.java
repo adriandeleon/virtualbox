@@ -32,6 +32,7 @@ import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.Menu;
 import javafx.scene.control.MenuBar;
+import javafx.scene.control.MenuButton;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.Separator;
 import javafx.scene.control.SeparatorMenuItem;
@@ -91,6 +92,8 @@ public final class ManagerView extends BorderPane
     private final Button settingsBtn = new Button("Settings…");
     private final Button removeBtn = new Button("Remove…");
     private final Button refreshBtn = new Button("Refresh");
+    private final MenuButton toolsBtn = new MenuButton("Tools");
+    private ToolsWindow tools;
     private final ToggleButton darkToggle = new ToggleButton("Dark");
     private final ToggleButton activityToggle = new ToggleButton("Activity");
 
@@ -114,6 +117,9 @@ public final class ManagerView extends BorderPane
         removeBtn.setGraphic(Icons.of(Material2OutlinedAL.DELETE));
         settingsBtn.setGraphic(Icons.of(Material2OutlinedMZ.SETTINGS));
         refreshBtn.setGraphic(Icons.of(Material2OutlinedMZ.REFRESH));
+        toolsBtn.setGraphic(Icons.of(Material2OutlinedAL.BUILD));
+        toolsBtn.getItems().setAll(toolItems(false));
+        toolsBtn.getStyleClass().addAll(Styles.FLAT, "tools-button");
         darkToggle.setGraphic(Icons.of(Material2OutlinedMZ.NIGHTS_STAY));
         activityToggle.setGraphic(Icons.of(Material2OutlinedMZ.NOTIFICATIONS));
 
@@ -130,8 +136,8 @@ public final class ManagerView extends BorderPane
         darkToggle.selectedProperty().addListener((o, was, on) ->
                 Preferences.userNodeForPackage(VBoxFxApp.class).putBoolean(PREF_DARK, on));
         setTop(new ToolBar(newBtn, new Separator(Orientation.VERTICAL), startBtn, acpiBtn, saveBtn, powerOffBtn,
-                           new Separator(Orientation.VERTICAL), settingsBtn, removeBtn, new Spacer(), refreshBtn,
-                           darkToggle));
+                           new Separator(Orientation.VERTICAL), settingsBtn, removeBtn,
+                           new Separator(Orientation.VERTICAL), toolsBtn, new Spacer(), refreshBtn, darkToggle));
 
         snapshots = new SnapshotsPane(() -> client, vm -> busy.contains(vm.id()), new SnapshotsPane.Actions()
         {
@@ -582,6 +588,8 @@ public final class ManagerView extends BorderPane
                                   && vm.accessibleProperty().get()));
         });
 
+        Menu toolsMenu = new Menu("Tools", null, toolItems(true).toArray(MenuItem[]::new));
+
         CheckMenuItem dark = new CheckMenuItem("Dark Theme");
         dark.selectedProperty().bindBidirectional(darkToggle.selectedProperty());
         CheckMenuItem activity = new CheckMenuItem("Activity Panel");
@@ -594,9 +602,55 @@ public final class ManagerView extends BorderPane
         about.setOnAction(e -> showAbout());
         Menu help = new Menu("Help", null, about);
 
-        MenuBar bar = new MenuBar(file, machine, view, help);
+        MenuBar bar = new MenuBar(file, machine, toolsMenu, view, help);
         bar.getStyleClass().add("app-menu-bar");
         return bar;
+    }
+
+    /** The Tools entries, for the toolbar button and the menu (an item can be in one place only). */
+    private List<MenuItem> toolItems(boolean accelerators)
+    {
+        record Entry(String text, Ikon icon, String accelerator, String tab) {}
+        /* The Qt manager's shortcuts for the same tools. */
+        List<Entry> entries = List.of(new Entry("Media…", Material2OutlinedMZ.STORAGE, "Shortcut+D", ToolsWindow.MEDIA),
+                                      new Entry("Networks…", Material2OutlinedAL.DEVICE_HUB, "Shortcut+H",
+                                                ToolsWindow.NETWORKS),
+                                      new Entry("Extension Packs…", Material2OutlinedAL.EXTENSION, "Shortcut+T",
+                                                ToolsWindow.EXTENSION_PACKS));
+        return entries.stream().map(e ->
+        {
+            MenuItem item = new MenuItem(e.text(), Icons.of(e.icon()));
+            if (accelerators)
+                item.setAccelerator(KeyCombination.keyCombination(e.accelerator()));
+            item.setOnAction(x -> openTools(e.tab()));
+            item.disableProperty().bind(toolsBtn.disableProperty());
+            return item;
+        }).toList();
+    }
+
+    /**
+     * Shows the Tools window on a tab. A new window is made when the manager
+     * window was replaced (View > Menus in Title Bar), since an owner cannot
+     * change.
+     */
+    CompletableFuture<ToolsWindow> openTools(String tab)
+    {
+        if (client == null)
+            return CompletableFuture.failedFuture(new IllegalStateException("Not connected"));
+        javafx.stage.Window owner = getScene().getWindow();
+        if (tools == null || tools.getOwner() != owner)
+        {
+            if (tools != null)
+                tools.close();
+            tools = new ToolsWindow(owner, client, this::runTool, darkProperty());
+        }
+        ToolsWindow window = tools;
+        return window.showTab(tab).thenApply(v -> window);
+    }
+
+    private <T> CompletableFuture<T> runTool(String title, Function<DoubleConsumer, CompletableFuture<T>> work)
+    {
+        return run(title, null, work);
     }
 
     /** A menu item that fires source and is enabled exactly when source is. */
@@ -664,6 +718,7 @@ public final class ManagerView extends BorderPane
         /* Opens read-only, with the reason, when the machine cannot be changed now. */
         settingsBtn.setDisable(!accessible);
         refreshBtn.setDisable(!connected);
+        toolsBtn.setDisable(!connected);
         snapshots.updateActions();
     }
 
@@ -707,7 +762,7 @@ public final class ManagerView extends BorderPane
         alert.show();
     }
 
-    private static String describe(Throwable t)
+    static String describe(Throwable t)
     {
         while ((t instanceof CompletionException || t instanceof ExecutionException) && t.getCause() != null)
             t = t.getCause();
