@@ -24,6 +24,13 @@ launches the existing Qt `VirtualBoxVM` window via
 - **Activity** panel: every operation with its progress; failures show their
   error text there instead of a modal dialog.
 - Light/dark Primer theme; the choice is remembered (Java preferences).
+- Menus (File, Machine, View, Help) in the window's title bar, using JavaFX's
+  `StageStyle.EXTENDED` and `HeaderBar` (final API in JavaFX 27, no preview
+  flag). The window's minimise/maximise/close buttons are drawn by JavaFX and
+  follow the app theme. **View > Menus in Title Bar** switches to a normal
+  title bar with the menus under it; the window is reopened in place, since a
+  stage's style is fixed once shown. Machine menu items fire the toolbar
+  buttons and share their enabled state.
 - Icons: Material Design 2 (outlined) icons from Ikonli for actions, tabs,
   detail rows, snapshots and activity status; they follow the theme's colours.
   Machines show the Qt GUI's own guest OS images, with a state badge.
@@ -66,9 +73,17 @@ Options (Maven properties passed through to the app):
 |---|---|---|
 | `vbox.bin` | `../../../../out/linux.amd64/debug/bin` | VirtualBox binaries + SDK jar |
 | `vboxfx.theme` | *(empty: last choice)* | `light` or `dark` |
+| `vboxfx.titleBarMenus` | *(empty: last choice, default `true`)* | menus in the title bar, or under a normal one |
 | `vboxfx.trace` | `false` | print every Main event with a timestamp |
-| `vboxfx.snapshot` | *(empty)* | development aid: write `<value>-main/-snapshots/-activity/-newvm.png`, then exit |
+| `vboxfx.snapshot` | *(empty)* | development aid: write `<value>-main/-snapshots/-activity/-newvm.png`, open the Machine menu, switch the menu mode and back, then exit |
 | `vboxfx.snapshotDelayMs` | `1500` | delay before the first of those captures |
+
+Scene captures cannot show the title bar buttons or open menus. The capture
+run prints `vboxfx: menu open` and `vboxfx: switched` and pauses at each, so
+the real windows can be grabbed from outside, e.g. with
+`import -window $(xdotool search --name '^VirtualBoxFX$')` (XWayland). It
+does not use `javafx.scene.robot`, which on a Wayland desktop asks the user
+for screen-sharing permission.
 
 The `-activity` capture powers off the selected machine when it is not
 running, which fails harmlessly and shows an error in the Activity panel.

@@ -15,6 +15,8 @@ import java.util.stream.Collectors;
 
 import javafx.application.Application;
 import javafx.application.Platform;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.collections.ListChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
@@ -23,9 +25,12 @@ import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckMenuItem;
 import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
+import javafx.scene.control.Menu;
+import javafx.scene.control.MenuBar;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.Separator;
 import javafx.scene.control.SeparatorMenuItem;
@@ -36,6 +41,7 @@ import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToolBar;
+import javafx.scene.input.KeyCombination;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
@@ -485,6 +491,90 @@ public final class ManagerView extends BorderPane
                     "The snapshot's saved state goes away; its disk changes are merged. This cannot be undone.",
                     "Delete"))
             run("Deleting snapshot " + s.name(), vm, p -> client.deleteSnapshot(vm.id(), s.id(), p));
+    }
+
+    /** True while the dark theme is on; the window follows it for its own buttons. */
+    public ReadOnlyBooleanProperty darkProperty()
+    {
+        return darkToggle.selectedProperty();
+    }
+
+    /**
+     * The application menus. Machine items fire the toolbar buttons and share
+     * their enabled state, so the menus and the toolbar never disagree. A new
+     * MenuBar is made for every window, see VBoxFxApp.
+     *
+     * @param titleBarMenus bound to View > Menus in Title Bar
+     * @param quit          runs File > Quit
+     */
+    public MenuBar createMenuBar(BooleanProperty titleBarMenus, Runnable quit)
+    {
+        MenuItem quitItem = new MenuItem("Quit");
+        quitItem.setAccelerator(KeyCombination.keyCombination("Shortcut+Q"));
+        quitItem.setOnAction(e -> quit.run());
+        Menu file = new Menu("File", null,
+                             item("New Machine…", Material2OutlinedAL.ADD_CIRCLE_OUTLINE, "Shortcut+N", newBtn),
+                             item("Refresh", Material2OutlinedMZ.REFRESH, "F5", refreshBtn),
+                             new SeparatorMenuItem(),
+                             quitItem);
+
+        MenuItem snapshot = new MenuItem("Take Snapshot…", Icons.of(Material2OutlinedAL.ADD_A_PHOTO));
+        snapshot.setOnAction(e -> withMachine(this::takeSnapshot));
+        Menu machine = new Menu("Machine", null,
+                                item("Start", Material2OutlinedMZ.PLAY_ARROW, null, startBtn),
+                                item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, null, acpiBtn),
+                                item("Save State", Material2OutlinedMZ.SAVE, null, saveBtn),
+                                item("Power Off", Material2OutlinedMZ.POWER_OFF, null, powerOffBtn),
+                                new SeparatorMenuItem(),
+                                snapshot,
+                                new SeparatorMenuItem(),
+                                item("Remove…", Material2OutlinedAL.DELETE, null, removeBtn));
+        machine.setOnShowing(e ->
+        {
+            VmItem vm = tree.selectedMachine();
+            snapshot.setDisable(!(vm != null && client != null && !busy.contains(vm.id())
+                                  && vm.accessibleProperty().get()));
+        });
+
+        CheckMenuItem dark = new CheckMenuItem("Dark Theme");
+        dark.selectedProperty().bindBidirectional(darkToggle.selectedProperty());
+        CheckMenuItem activity = new CheckMenuItem("Activity Panel");
+        activity.selectedProperty().bindBidirectional(activityToggle.selectedProperty());
+        CheckMenuItem inTitleBar = new CheckMenuItem("Menus in Title Bar");
+        inTitleBar.selectedProperty().bindBidirectional(titleBarMenus);
+        Menu view = new Menu("View", null, dark, activity, new SeparatorMenuItem(), inTitleBar);
+
+        MenuItem about = new MenuItem("About VirtualBoxFX", Icons.of(Material2OutlinedAL.INFO));
+        about.setOnAction(e -> showAbout());
+        Menu help = new Menu("Help", null, about);
+
+        MenuBar bar = new MenuBar(file, machine, view, help);
+        bar.getStyleClass().add("app-menu-bar");
+        return bar;
+    }
+
+    /** A menu item that fires source and is enabled exactly when source is. */
+    private static MenuItem item(String text, Ikon icon, String accelerator, Button source)
+    {
+        MenuItem item = new MenuItem(text, Icons.of(icon));
+        if (accelerator != null)
+            item.setAccelerator(KeyCombination.keyCombination(accelerator));
+        item.setOnAction(e -> source.fire());
+        item.disableProperty().bind(source.disableProperty());
+        return item;
+    }
+
+    private void showAbout()
+    {
+        Alert a = new Alert(Alert.AlertType.INFORMATION);
+        a.initOwner(getScene().getWindow());
+        a.setTitle("About VirtualBoxFX");
+        a.setHeaderText("VirtualBoxFX");
+        a.setGraphic(dialogIcon(Material2OutlinedAL.COMPUTER, Styles.ACCENT));
+        a.setContentText("A JavaFX virtual machine manager for VirtualBox.\n\n"
+                         + serverLabel.getText() + "\n"
+                         + "JavaFX " + System.getProperty("javafx.runtime.version") + ", Java " + Runtime.version());
+        a.showAndWait();
     }
 
     private ContextMenu buildContextMenu()

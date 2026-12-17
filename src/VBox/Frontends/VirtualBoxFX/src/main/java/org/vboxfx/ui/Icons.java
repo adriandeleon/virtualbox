@@ -37,11 +37,17 @@ final class Icons
         return new FontIcon(ikon);
     }
 
-    /** A font icon at a fixed size, for headers and empty states. */
+    /**
+     * A font icon at a fixed size, for headers and empty states. Set as an
+     * inline style: app.css gives every icon a default size, and stylesheet
+     * values win over setIconSize(). Appended, because Ikonli keeps the icon
+     * font's family in the same inline style.
+     */
     static FontIcon of(Ikon ikon, int size)
     {
         FontIcon icon = new FontIcon(ikon);
-        icon.setIconSize(size);
+        String style = icon.getStyle() == null ? "" : icon.getStyle();
+        icon.setStyle(style + (style.isEmpty() || style.endsWith(";") ? "" : ";") + "-fx-icon-size: " + size + "px;");
         return icon;
     }
 

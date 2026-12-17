@@ -33,6 +33,8 @@
 
         <!-- Runtime knobs passed through to the app by exec:exec. -->
         <vboxfx.theme></vboxfx.theme>
+        <!-- Empty: the last choice of View > Menus in Title Bar (default true). -->
+        <vboxfx.titleBarMenus></vboxfx.titleBarMenus>
         <vboxfx.snapshot></vboxfx.snapshot>
         <vboxfx.snapshotDelayMs>1500</vboxfx.snapshotDelayMs>
         <vboxfx.trace>false</vboxfx.trace>
@@ -121,6 +123,7 @@
                         <argument>-Dvbox.home=${vbox.bin}</argument>
                         <argument>-Djava.library.path=${vbox.bin}</argument>
                         <argument>-Dvboxfx.theme=${vboxfx.theme}</argument>
+                        <argument>-Dvboxfx.titleBarMenus=${vboxfx.titleBarMenus}</argument>
                         <argument>-Dvboxfx.snapshot=${vboxfx.snapshot}</argument>
                         <argument>-Dvboxfx.snapshotDelayMs=${vboxfx.snapshotDelayMs}</argument>
                         <argument>-Dvboxfx.trace=${vboxfx.trace}</argument>

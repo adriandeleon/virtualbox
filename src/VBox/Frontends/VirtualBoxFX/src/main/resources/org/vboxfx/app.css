@@ -101,3 +101,20 @@
     -fx-border-width: 2;
     -fx-border-radius: 6;
 }
+
+/* ---- Menus: in the title bar (HeaderBar) or under a normal one ---- */
+.title-bar {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: transparent transparent -color-border-muted transparent;
+    -fx-min-height: 38px;
+}
+.title-bar .app-menu-bar {
+    -fx-background-color: transparent;
+    -fx-border-width: 0;
+    -fx-padding: 0 0 0 6px;
+}
+.title-bar-title {
+    -fx-text-fill: -color-fg-muted;
+    -fx-font-weight: bold;
+}
+.app-menu-bar .menu-item .ikonli-font-icon { -fx-icon-size: 16px; }
