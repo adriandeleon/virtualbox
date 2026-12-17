@@ -47,6 +47,8 @@ UIGraphicsTextPane::UIGraphicsTextPane(QIGraphicsWidget *pParent, QPaintDevice *
     , m_fMinimumSizeHintInvalidated(true)
     , m_iMinimumTextWidth(0)
     , m_iMinimumTextHeight(0)
+    , m_iNaturalLeftColumnWidth(0)
+    , m_iMinimumLeftColumnWidth(0)
     , m_fAnchorCanBeHovered(true)
 {
     /* We do support hover-events: */
@@ -95,6 +97,18 @@ void UIGraphicsTextPane::setText(const UITextTable &text)
     updateGeometry();
 }
 
+void UIGraphicsTextPane::setMinimumLeftColumnWidth(int iWidth)
+{
+    /* Make sure something changed: */
+    if (m_iMinimumLeftColumnWidth == iWidth)
+        return;
+    m_iMinimumLeftColumnWidth = iWidth;
+
+    /* Update text-layout and minimum size-hint: */
+    updateTextLayout(true);
+    updateGeometry();
+}
+
 void UIGraphicsTextPane::setAnchorRoleRestricted(const QString &strAnchorRole, bool fRestricted)
 {
     /* Make sure something changed: */
@@ -135,6 +149,11 @@ void UIGraphicsTextPane::updateTextLayout(bool fFull /* = false */)
     }
     iMaximumLeftColumnWidth += 1;
     iMaximumRightColumnWidth += 1;
+
+    /* Remember what the left column needs, then widen it to the requested minimum (two columns only): */
+    m_iNaturalLeftColumnWidth = fSingleColumnText ? 0 : iMaximumLeftColumnWidth;
+    if (!fSingleColumnText)
+        iMaximumLeftColumnWidth = qMax(iMaximumLeftColumnWidth, m_iMinimumLeftColumnWidth);
 
     /* Calculate text attributes: */
     int iLeftColumnWidth = 0;

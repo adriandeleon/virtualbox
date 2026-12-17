@@ -165,6 +165,16 @@ UITextTable &UIDetailsElement::text() const
     return m_pTextPane->text();
 }
 
+int UIDetailsElement::textNaturalLeftColumnWidth() const
+{
+    return m_pTextPane->naturalLeftColumnWidth();
+}
+
+void UIDetailsElement::setTextMinimumLeftColumnWidth(int iWidth)
+{
+    m_pTextPane->setMinimumLeftColumnWidth(iWidth);
+}
+
 void UIDetailsElement::close(bool fAnimated /* = true */)
 {
     m_pButton->setToggled(false, fAnimated);
