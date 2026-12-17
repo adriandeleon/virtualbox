@@ -161,7 +161,8 @@ void UIFileManagerBreadCrumbs::setPath(const QString &strPath)
     for (int i = folderList.size() - 1; i >= 0; --i)
     {
         QString strFolder = UIPathOperations::removeTrailingDelimiters(folderList.at(i)).replace(UIPathOperations::delimiter, m_pathSeparator);
-        QString strWord = QString("<a href=\"%1\" style=\"color:black;text-decoration:none;\">%2</a>").arg(strPathUpto[i]).arg(strFolder);
+        QString strWord = QString("<a href=\"%1\" style=\"color:%2;text-decoration:none;\">%3</a>")
+                              .arg(strPathUpto[i]).arg(palette().color(QPalette::WindowText).name()).arg(strFolder);
 
         if (i < folderList.size() - 1)
         {

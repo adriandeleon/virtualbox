@@ -443,8 +443,8 @@ void UIWizardExportAppFormat::refreshProfileCombo(QComboBox *pCombo,
             /* Compose item, fill it's data: */
             pCombo->addItem(strRestrictedProfileName);
             pCombo->setItemData(pCombo->count() - 1, strRestrictedProfileName, ProfileData_Name);
-            QBrush brsh;
-            brsh.setColor(Qt::gray);
+            /* Dim restricted items the way the palette dims disabled text (a default QBrush has no style, so it set no color): */
+            const QBrush brsh(pCombo->palette().color(QPalette::Disabled, QPalette::Text));
             pCombo->setItemData(pCombo->count() - 1, brsh, Qt::ForegroundRole);
         }
 
