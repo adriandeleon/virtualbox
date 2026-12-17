@@ -79,6 +79,7 @@ void UISettingsWarningPane::registerValidator(UISettingsPageValidator *pValidato
     {
         /* Configure icon-label: */
         pIconLabel->setMouseTracking(true);
+        pIconLabel->setCursor(Qt::PointingHandCursor);
         pIconLabel->installEventFilter(this);
         pIconLabel->setPixmap(pValidator->warningPixmap());
         connect(pValidator, &UISettingsPageValidator::sigShowWarningIcon, pIconLabel, &QLabel::show);
@@ -148,6 +149,20 @@ bool UISettingsWarningPane::eventFilter(QObject *pObject, QEvent *pEvent)
             break;
         }
 
+        /* One of icons clicked: */
+        case QEvent::MouseButtonRelease:
+        {
+            /* Cast object to label: */
+            if (QLabel *pIconLabel = qobject_cast<QLabel*>(pObject))
+            {
+                /* Search for the corresponding icon: */
+                const int iIconLabelPosition = m_icons.indexOf(pIconLabel);
+                if (iIconLabelPosition >= 0)
+                    emit sigIconClicked(m_validators[iIconLabelPosition]);
+            }
+            break;
+        }
+
         /* Default case: */
         default:
             break;
@@ -179,6 +194,10 @@ void UISettingsWarningPane::prepare()
         m_pTextLabel = new QLabel;
         {
             m_pTextLabel->setVisible(false);
+            /* The text names the pages with issues as links leading to them: */
+            m_pTextLabel->setTextFormat(Qt::RichText);
+            m_pTextLabel->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+            connect(m_pTextLabel, &QLabel::linkActivated, this, &UISettingsWarningPane::sigLinkActivated);
             pMainLayout->addWidget(m_pTextLabel);
         }
 
