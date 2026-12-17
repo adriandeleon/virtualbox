@@ -170,87 +170,128 @@ void UIDetailsSet::updateLayout()
     int iPreviewGroupHeight = 0;
     bool fPreviewGroupUnfinished = fPreviewVisible;
     QList<UIDetailsElement*> listPreviewGroup;
-    m_listPreviewGroup.clear();
-    m_listOutsideGroup.clear();
 
-    /* Layout all the items but Preview: */
+    /* Values line up within each column: the elements next to Preview share one name column width and
+     * the full-width elements below share another.  Which elements fit next to Preview depends on their
+     * heights, so the first pass lays out with each element's own width to find the two groups, and the
+     * second pass lays out again with the shared widths: */
     foreach (UIDetailsItem *pItem, items())
     {
-        /* Make sure item exists: */
-        AssertPtrReturnVoid(pItem);
-        /* Skip item if hidden: */
-        if (!pItem->isVisible())
-            continue;
-
-        /* Acquire element type: */
-        UIDetailsElement *pElement = pItem->toElement();
-        AssertPtrReturnVoid(pElement);
-        const DetailsElementType enmElementType = pElement->elementType();
-        /* Skip Preview element: */
-        if (enmElementType == DetailsElementType_Preview)
-            continue;
-
-        /* Calculate element size: */
-        QSizeF elementSize;
-
-        /* If we haven't finished filling Preview group: */
-        if (fPreviewGroupUnfinished)
+        UIDetailsElement *pElement = pItem ? pItem->toElement() : 0;
+        if (pElement && pElement->elementType() != DetailsElementType_Preview)
+            pElement->setTextMinimumLeftColumnWidth(0);
+    }
+    for (int iPass = 0; iPass < 2; ++iPass)
+    {
+        if (iPass == 1)
         {
-            /* For Preview group we have limited element width: */
-            elementSize.setWidth(iMaximumWidth - (iSpacing + iPreviewWidth));
-            /* Resize element to width to get corresponding height: */
-            pElement->resize(elementSize.width(), pElement->geometry().height());
-            /* Now we can get element height based on width above: */
-            elementSize.setHeight(pElement->minimumHeightHint());
-            /* Resize element to height based on width above: */
-            pElement->resize(pElement->geometry().width(), elementSize.height());
-
-            /* Calculate remaining vertical space: */
-            const int iRemainingSpace = (iPreviewHeight + iSpacing) - iPreviewGroupHeight;
-
-            /* If last element height is at least two times taller than the remaining space: */
-            if (elementSize.height() / 2 > iRemainingSpace)
+            int iPreviewGroupLeftColumnWidth = 0;
+            int iOutsideGroupLeftColumnWidth = 0;
+            foreach (UIDetailsItem *pItem, items())
             {
-                /* We should stop filling Preview group now: */
-                fPreviewGroupUnfinished = false;
-
-                /* Advance indent only if there is remaining space at all: */
-                if (iRemainingSpace > 0)
-                    iVerticalIndent += iRemainingSpace;
+                UIDetailsElement *pElement = pItem ? pItem->toElement() : 0;
+                if (!pElement || !pElement->isVisible() || pElement->elementType() == DetailsElementType_Preview)
+                    continue;
+                int &iGroupWidth = listPreviewGroup.contains(pElement) ? iPreviewGroupLeftColumnWidth : iOutsideGroupLeftColumnWidth;
+                iGroupWidth = qMax(iGroupWidth, pElement->textNaturalLeftColumnWidth());
             }
-            /* Otherwise last element can still be inserted to Preview group: */
-            else
+            foreach (UIDetailsItem *pItem, items())
             {
-                /* Advance Preview group height: */
-                iPreviewGroupHeight += (elementSize.height() + iSpacing);
-                /* Append last Preview group element: */
-                listPreviewGroup << pElement;
-                m_listPreviewGroup << enmElementType;
+                UIDetailsElement *pElement = pItem ? pItem->toElement() : 0;
+                if (!pElement || !pElement->isVisible() || pElement->elementType() == DetailsElementType_Preview)
+                    continue;
+                pElement->setTextMinimumLeftColumnWidth(listPreviewGroup.contains(pElement)
+                                                        ? iPreviewGroupLeftColumnWidth : iOutsideGroupLeftColumnWidth);
             }
         }
 
-        /* If we have finished filling Preview group: */
-        if (!fPreviewGroupUnfinished)
+        /* Start the pass from scratch: */
+        iVerticalIndent = iMargin;
+        iPreviewGroupHeight = 0;
+        fPreviewGroupUnfinished = fPreviewVisible;
+        listPreviewGroup.clear();
+        m_listPreviewGroup.clear();
+        m_listOutsideGroup.clear();
+
+        /* Layout all the items but Preview: */
+        foreach (UIDetailsItem *pItem, items())
         {
-            /* Calculate element width: */
-            elementSize.setWidth(iMaximumWidth);
-            /* Resize element to width to get corresponding height: */
-            pElement->resize(elementSize.width(), pElement->geometry().height());
-            /* Now we can get element height based on width above: */
-            elementSize.setHeight(pElement->minimumHeightHint());
-            /* Resize element to height based on width above: */
-            pElement->resize(pElement->geometry().width(), elementSize.height());
-            /* Append last Outside group element: */
-            m_listOutsideGroup << enmElementType;
+            /* Make sure item exists: */
+            AssertPtrReturnVoid(pItem);
+            /* Skip item if hidden: */
+            if (!pItem->isVisible())
+                continue;
+
+            /* Acquire element type: */
+            UIDetailsElement *pElement = pItem->toElement();
+            AssertPtrReturnVoid(pElement);
+            const DetailsElementType enmElementType = pElement->elementType();
+            /* Skip Preview element: */
+            if (enmElementType == DetailsElementType_Preview)
+                continue;
+
+            /* Calculate element size: */
+            QSizeF elementSize;
+
+            /* If we haven't finished filling Preview group: */
+            if (fPreviewGroupUnfinished)
+            {
+                /* For Preview group we have limited element width: */
+                elementSize.setWidth(iMaximumWidth - (iSpacing + iPreviewWidth));
+                /* Resize element to width to get corresponding height: */
+                pElement->resize(elementSize.width(), pElement->geometry().height());
+                /* Now we can get element height based on width above: */
+                elementSize.setHeight(pElement->minimumHeightHint());
+                /* Resize element to height based on width above: */
+                pElement->resize(pElement->geometry().width(), elementSize.height());
+
+                /* Calculate remaining vertical space: */
+                const int iRemainingSpace = (iPreviewHeight + iSpacing) - iPreviewGroupHeight;
+
+                /* If last element height is at least two times taller than the remaining space: */
+                if (elementSize.height() / 2 > iRemainingSpace)
+                {
+                    /* We should stop filling Preview group now: */
+                    fPreviewGroupUnfinished = false;
+
+                    /* Advance indent only if there is remaining space at all: */
+                    if (iRemainingSpace > 0)
+                        iVerticalIndent += iRemainingSpace;
+                }
+                /* Otherwise last element can still be inserted to Preview group: */
+                else
+                {
+                    /* Advance Preview group height: */
+                    iPreviewGroupHeight += (elementSize.height() + iSpacing);
+                    /* Append last Preview group element: */
+                    listPreviewGroup << pElement;
+                    m_listPreviewGroup << enmElementType;
+                }
+            }
+
+            /* If we have finished filling Preview group: */
+            if (!fPreviewGroupUnfinished)
+            {
+                /* Calculate element width: */
+                elementSize.setWidth(iMaximumWidth);
+                /* Resize element to width to get corresponding height: */
+                pElement->resize(elementSize.width(), pElement->geometry().height());
+                /* Now we can get element height based on width above: */
+                elementSize.setHeight(pElement->minimumHeightHint());
+                /* Resize element to height based on width above: */
+                pElement->resize(pElement->geometry().width(), elementSize.height());
+                /* Append last Outside group element: */
+                m_listOutsideGroup << enmElementType;
+            }
+
+            /* Move element: */
+            pElement->setPos(0, iVerticalIndent);
+            /* Layout element content: */
+            pElement->updateLayout();
+
+            /* Advance indent: */
+            iVerticalIndent += (elementSize.height() + iSpacing);
         }
-
-        /* Move element: */
-        pElement->setPos(0, iVerticalIndent);
-        /* Layout element content: */
-        pElement->updateLayout();
-
-        /* Advance indent: */
-        iVerticalIndent += (elementSize.height() + iSpacing);
     }
 
     /* Make sure last opened Preview group item, if exists, consumes rest of vertical space: */

@@ -65,6 +65,11 @@ public:
     /** Defines contained text. */
     void setText(const UITextTable &text);
 
+    /** Returns the width the left (name) column needs for the contained text, 0 if it has a single column. */
+    int naturalLeftColumnWidth() const { return m_iNaturalLeftColumnWidth; }
+    /** Defines the minimum @a iWidth of the left (name) column, so several text-panes can align their values. */
+    void setMinimumLeftColumnWidth(int iWidth);
+
     /** Defines whether passed @a strAnchorRole is @a fRestricted. */
     void setAnchorRoleRestricted(const QString &strAnchorRole, bool fRestricted);
 
@@ -122,6 +127,10 @@ private:
     int m_iMinimumTextWidth;
     /** Minimum text-height. */
     int m_iMinimumTextHeight;
+    /** Left column width needed by the contained text. */
+    int m_iNaturalLeftColumnWidth;
+    /** Minimum left column width requested by the owner. */
+    int m_iMinimumLeftColumnWidth;
 
     /** Contained text. */
     UITextTable m_text;

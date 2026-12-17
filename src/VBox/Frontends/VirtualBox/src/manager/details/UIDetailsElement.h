@@ -103,6 +103,10 @@ public:
         void setText(const UITextTable &text);
         /** Returns the reference to the text table. */
         UITextTable &text() const;
+        /** Returns the width the name column of the text needs. */
+        int textNaturalLeftColumnWidth() const;
+        /** Defines the minimum @a iWidth of the name column of the text. */
+        void setTextMinimumLeftColumnWidth(int iWidth);
 
         /** Closes group in @a fAnimated way if requested. */
         void close(bool fAnimated = true);
