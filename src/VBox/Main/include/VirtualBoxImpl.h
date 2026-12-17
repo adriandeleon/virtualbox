@@ -204,6 +204,7 @@ public:
 
     RWLockHandle *i_getNatNetLock() const;
     bool i_isNatNetStarted(const Utf8Str &aNetworkName) const;
+    bool i_isNATNetworkNameInUse(const Utf8Str &aNetworkName, const NATNetwork *aExclude);
 
     void i_onCloudProviderListChanged(BOOL aRegistered);
     void i_onCloudProviderRegistered(const Utf8Str &aProviderId, BOOL aRegistered);
