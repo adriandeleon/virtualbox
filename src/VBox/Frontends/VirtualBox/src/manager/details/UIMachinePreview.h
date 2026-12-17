@@ -209,6 +209,8 @@ private:
         QImage  *m_pPreviewImg;
         /** Holds the preview name. */
         QString  m_strPreviewName;
+        /** Holds whether to explain below the name that the preview appears once the VM runs. */
+        bool     m_fShowRunHint;
     /** @} */
 };
 

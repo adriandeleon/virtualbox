@@ -254,6 +254,17 @@
     </message>
 </context>
 <context>
+    <name>UIVirtualMachineItemLocal</name>
+    <message numerus="yes">
+        <source>%n CPU(s)</source>
+        <comment>VM CPU count</comment>
+        <translation>
+            <numerusform>%n CPU</numerusform>
+            <numerusform>%n CPUs</numerusform>
+        </translation>
+    </message>
+</context>
+<context>
     <name>VBoxTakeSnapshotDlg</name>
     <message numerus="yes">
         <source>Warning: You are taking a snapshot of a running machine which has %n immutable image(s) attached to it. As long as you are working from this snapshot the immutable image(s) will not be reset to avoid loss of data.</source>

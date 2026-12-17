@@ -55,6 +55,8 @@ UIVirtualMachineItemLocal::UIVirtualMachineItemLocal(const CMachine &comMachine)
     : UIVirtualMachineItem(UIVirtualMachineItemType_Local)
     , m_comMachine(comMachine)
     , m_cSnaphot(0)
+    , m_cMemorySizeMB(0)
+    , m_cCPUs(0)
     , m_enmMachineState(KMachineState_Null)
     , m_enmSessionState(KSessionState_Null)
 {
@@ -88,6 +90,10 @@ void UIVirtualMachineItemLocal::recache()
         m_strSnapshotName = comSnapshot.isNull() ? QString() : comSnapshot.GetName();
         m_lastStateChange.setSecsSinceEpoch(m_comMachine.GetLastStateChange() / 1000);
         m_cSnaphot = m_comMachine.GetSnapshotCount();
+
+        /* Determine hardware attributes: */
+        m_cMemorySizeMB = m_comMachine.GetMemorySize();
+        m_cCPUs = m_comMachine.GetCPUCount();
 
         /* Determine VM states: */
         m_enmMachineState = m_comMachine.GetState();
@@ -137,6 +143,10 @@ void UIVirtualMachineItemLocal::recache()
         m_strSnapshotName = QString();
         m_lastStateChange = QDateTime::currentDateTime();
         m_cSnaphot = 0;
+
+        /* Reset hardware attributes: */
+        m_cMemorySizeMB = 0;
+        m_cCPUs = 0;
 
         /* Reset VM states: */
         m_enmMachineState = KMachineState_Null;
@@ -276,6 +286,14 @@ void UIVirtualMachineItemLocal::sltRetranslateUI()
         m_strMachineStateName = gpConverter->toString(m_enmMachineState);
         m_strSessionStateName = gpConverter->toString(m_enmSessionState);
 
+        /* Compose hardware summary, memory in whole or half gigabytes is shown in GB: */
+        const QString strMemory = m_cMemorySizeMB >= _1K && m_cMemorySizeMB % (_1K / 2) == 0
+                                ? tr("%1 GB", "VM memory size in gigabytes")
+                                     .arg(QLocale::system().toString((double)m_cMemorySizeMB / _1K, 'g', 3))
+                                : tr("%1 MB", "VM memory size in megabytes").arg(m_cMemorySizeMB);
+        const QString strCPUs = tr("%n CPU(s)", "VM CPU count", (int)m_cCPUs);
+        m_strHardwareSummary = strMemory + QStringLiteral(" \u00b7 ") + strCPUs;
+
         /* Update tool-tip: */
         m_strToolTipText = QString("<b>%1</b>").arg(m_strName);
         if (!m_strSnapshotName.isNull())
@@ -295,6 +313,7 @@ void UIVirtualMachineItemLocal::sltRetranslateUI()
         /* We have our own translation for Null states: */
         m_strMachineStateName = tr("Inaccessible");
         m_strSessionStateName = tr("Inaccessible");
+        m_strHardwareSummary.clear();
 
         /* Update tool-tip: */
         m_strToolTipText = tr("<nobr><b>%1</b><br></nobr>"

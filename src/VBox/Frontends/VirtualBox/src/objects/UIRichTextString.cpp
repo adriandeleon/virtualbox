@@ -70,9 +70,15 @@ QString UIRichTextString::toString() const
     /* Add own string first: */
     QString strString = m_strString;
 
-    /* Add all the strings of children finally: */
+    /* Add all the strings of children finally; child positions are relative to the own string
+     * with all the children cut out, so shift each by the length of the ones inserted before: */
+    int iShift = 0;
     foreach (const int &iPosition, m_strings.keys())
-        strString.insert(iPosition, m_strings.value(iPosition)->toString());
+    {
+        const QString strChild = m_strings.value(iPosition)->toString();
+        strString.insert(iPosition + iShift, strChild);
+        iShift += strChild.size();
+    }
 
     /* Return result: */
     return strString;
@@ -92,15 +98,26 @@ QVector<QTextLayout::FormatRange> UIRichTextString::formatRanges(int iShift /* =
     if (!m_strAnchor.isNull())
     {
         range.format.setAnchorHref(m_strAnchor);
+        /* Action anchors (role starting with #action_) offer something to do rather than
+         * edit a shown value, so they always look like links and get underlined on hover: */
+        const bool fActionAnchor = m_strAnchor.startsWith(QLatin1String("#action_"));
+        const bool fHovered = range.format.anchorHref() == m_strHoveredAnchor;
         /* Highlight anchor if hovered: */
-        if (range.format.anchorHref() == m_strHoveredAnchor)
+        if (fHovered || fActionAnchor)
             range.format.setForeground(qApp->palette().color(QPalette::Link));
+        if (fHovered && fActionAnchor)
+            range.format.setFontUnderline(true);
     }
     ranges.append(range);
 
-    /* Add all the format ranges of children finally: */
+    /* Add all the format ranges of children finally, shifted like in toString(): */
+    int iChildShift = 0;
     foreach (const int &iPosition, m_strings.keys())
-        ranges.append(m_strings.value(iPosition)->formatRanges(iShift + iPosition));
+    {
+        const UIRichTextString *pChild = m_strings.value(iPosition);
+        ranges.append(pChild->formatRanges(iShift + iPosition + iChildShift));
+        iChildShift += pChild->toString().size();
+    }
 
     /* Return result: */
     return ranges;

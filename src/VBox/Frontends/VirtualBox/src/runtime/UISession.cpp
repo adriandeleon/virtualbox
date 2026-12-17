@@ -2093,7 +2093,8 @@ void UISession::generateMachineInformationStorage(const UIExtraDataMetaDefs::Det
                                                   UITextTable &returnTable)
 {
     CMachine comMachine = machine();
-    returnTable = UIDetailsGenerator::generateMachineInformationStorage(comMachine, fOptions);
+    /* The information dialog shows plain text, so no links: */
+    returnTable = UIDetailsGenerator::generateMachineInformationStorage(comMachine, fOptions, false /* fLink */);
 }
 
 void UISession::generateMachineInformationAudio(const UIExtraDataMetaDefs::DetailsElementOptionTypeAudio &fOptions,
@@ -2127,7 +2128,8 @@ void UISession::generateMachineInformationSharedFolders(const UIExtraDataMetaDef
                                                         UITextTable &returnTable)
 {
     CMachine comMachine = machine();
-    returnTable = UIDetailsGenerator::generateMachineInformationSharedFolders(comMachine, fOptions);
+    /* The information dialog shows plain text, so no links: */
+    returnTable = UIDetailsGenerator::generateMachineInformationSharedFolders(comMachine, fOptions, false /* fLink */);
 }
 
 bool UISession::setLogEnabled(bool fEnabled)

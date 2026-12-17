@@ -245,6 +245,8 @@ private:
         void updateVisibleSnapshotName();
         /** Updates state text size. */
         void updateStateTextSize();
+        /** Returns the text shown after the state icon: state name and, for local machines, memory and CPU count. */
+        QString stateText() const;
     /** @} */
 
     /** @name Painting stuff.

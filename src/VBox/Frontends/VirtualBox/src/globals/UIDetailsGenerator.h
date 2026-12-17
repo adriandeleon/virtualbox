@@ -80,7 +80,8 @@ namespace UIDetailsGenerator
                                                                    const UIExtraDataMetaDefs::DetailsElementOptionTypeUsb &fOptions);
 
     SHARED_LIBRARY_STUFF UITextTable generateMachineInformationSharedFolders(CMachine &comMachine,
-                                                                             const UIExtraDataMetaDefs::DetailsElementOptionTypeSharedFolders &fOptions);
+                                                                             const UIExtraDataMetaDefs::DetailsElementOptionTypeSharedFolders &fOptions,
+                                                                             bool fLink = true);
 
     SHARED_LIBRARY_STUFF UITextTable generateMachineInformationUI(CMachine &comMachine,
                                                                   const UIExtraDataMetaDefs::DetailsElementOptionTypeUserInterface &fOptions);
