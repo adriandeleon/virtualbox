@@ -78,6 +78,8 @@ private:
     const QVariant &value() const { return m_value; }
     /** Returns the item's icon. */
     const QIcon &icon() const { return m_icon; }
+    /** Returns the item's value as text, with flags as Yes/No rather than true/false. */
+    QString valueText() const;
 
     /** Prepares everything. */
     void prepare();
@@ -118,15 +120,22 @@ UIWizardNewVMSummaryItem::UIWizardNewVMSummaryItem(UIWizardNewVMSummaryItem *pPa
 QString UIWizardNewVMSummaryItem::defaultText() const
 {
     return   value().isValid()
-           ? QString("%1: %2").arg(name(), value().toString())
+           ? QString("%1: %2").arg(name(), valueText())
            : name();
+}
+
+QString UIWizardNewVMSummaryItem::valueText() const
+{
+    if (value().typeId() == QMetaType::Bool)
+        return value().toBool() ? UIWizardNewVM::tr("Yes") : UIWizardNewVM::tr("No");
+    return value().toString();
 }
 
 void UIWizardNewVMSummaryItem::prepare()
 {
     setText(0, name());
     if (value().isValid())
-        setText(1, value().toString());
+        setText(1, valueText());
     if (!icon().isNull())
         setIcon(0, icon());
     if (!parentItem())
@@ -263,13 +272,15 @@ void UIWizardNewVMSummaryPage::populateData()
         /* Name and OS Type page stuff: */
         new UIWizardNewVMSummaryItem(pItemNameAndOS, UIWizardNewVM::tr("VM Name"), pWizard->machineBaseName());
         new UIWizardNewVMSummaryItem(pItemNameAndOS, UIWizardNewVM::tr("VM Folder"), pWizard->machineFolder());
-        new UIWizardNewVMSummaryItem(pItemNameAndOS, UIWizardNewVM::tr("ISO Image"), pWizard->ISOFilePath());
+        new UIWizardNewVMSummaryItem(pItemNameAndOS, UIWizardNewVM::tr("ISO Image"),
+                                     pWizard->ISOFilePath().isEmpty() ? UIWizardNewVM::tr("None") : pWizard->ISOFilePath());
         new UIWizardNewVMSummaryItem(pItemNameAndOS, UIWizardNewVM::tr("Guest OS Type"),
                                      gpGlobalSession->guestOSTypeManager().getDescription(pWizard->guestOSTypeId()));
         const QString &strISOPath = pWizard->ISOFilePath();
         if (!strISOPath.isNull() && !strISOPath.isEmpty())
+            /* Report what will happen: unattended install also needs an ISO it supports, not only the check-box: */
             new UIWizardNewVMSummaryItem(pItemNameAndOS, UIWizardNewVM::tr("Proceed with Unattended Installation"),
-                                         !pWizard->skipUnattendedInstall());
+                                         pWizard->isUnattendedEnabled());
     }
 
     if (pWizard->isUnattendedEnabled())
@@ -292,7 +303,8 @@ void UIWizardNewVMSummaryPage::populateData()
                                          pWizard->installGuestAdditions());
             if (pWizard->installGuestAdditions())
                 new UIWizardNewVMSummaryItem(pItemUnattended, UIWizardNewVM::tr("Guest Additions ISO Image"),
-                                             pWizard->guestAdditionsISOPath());
+                                               pWizard->guestAdditionsISOPath().isEmpty()
+                                             ? UIWizardNewVM::tr("None") : pWizard->guestAdditionsISOPath());
         }
     }
 
@@ -304,7 +316,8 @@ void UIWizardNewVMSummaryPage::populateData()
     if (pItemHardware)
     {
         /* Disk related info: */
-        new UIWizardNewVMSummaryItem(pItemHardware, UIWizardNewVM::tr("Base Memory"), pWizard->memorySize());
+        new UIWizardNewVMSummaryItem(pItemHardware, UIWizardNewVM::tr("Base Memory"),
+                                     UIWizardNewVM::tr("%1 MB", "memory size").arg(pWizard->memorySize()));
         new UIWizardNewVMSummaryItem(pItemHardware, UIWizardNewVM::tr("Processors"), pWizard->CPUCount());
         new UIWizardNewVMSummaryItem(pItemHardware, UIWizardNewVM::tr("Use EFI"), pWizard->EFIEnabled());
 
