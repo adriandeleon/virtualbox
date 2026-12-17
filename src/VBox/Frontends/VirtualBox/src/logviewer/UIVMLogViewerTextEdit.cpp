@@ -375,7 +375,8 @@ void UIVMLogViewerTextEdit::lineNumberAreaPaintEvent(QPaintEvent *event)
     if (!m_bShowLineNumbers)
         return;
     QPainter painter(m_pLineNumberArea);
-    painter.fillRect(event->rect(), Qt::lightGray);
+    /* Take the colors from the palette so the line numbers stay readable in dark mode too: */
+    painter.fillRect(event->rect(), m_pLineNumberArea->palette().color(QPalette::AlternateBase));
     QTextBlock block = firstVisibleBlock();
     int blockNumber = block.blockNumber();
     int top = (int) blockBoundingGeometry(block).translated(contentOffset()).top();
@@ -399,7 +400,7 @@ void UIVMLogViewerTextEdit::lineNumberAreaPaintEvent(QPaintEvent *event)
                 painter.drawRect(0, top, m_pLineNumberArea->width(), m_pLineNumberArea->fontMetrics().lineSpacing());
             }
 
-            painter.setPen(Qt::black);
+            painter.setPen(m_pLineNumberArea->palette().color(QPalette::Text));
             painter.drawText(0, top, m_pLineNumberArea->width(), m_pLineNumberArea->fontMetrics().lineSpacing(),
                              Qt::AlignRight, number);
         }

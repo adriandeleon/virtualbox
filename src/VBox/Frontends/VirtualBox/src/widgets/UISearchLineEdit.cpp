@@ -67,7 +67,7 @@ void UISearchLineEdit::paintEvent(QPaintEvent *pEvent)
     const int iTopMargin = (height() - textSize.height()) / 2;
     const int iRightMargin = iTopMargin;
 
-    QColor fontColor(Qt::black);
+    const QColor fontColor = palette().color(QPalette::Text);
     painter.setPen(fontColor);
     painter.setFont(pfont);
 
