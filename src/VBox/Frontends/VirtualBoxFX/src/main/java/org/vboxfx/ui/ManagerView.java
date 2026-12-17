@@ -2,6 +2,7 @@ package org.vboxfx.ui;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -57,6 +58,9 @@ import atlantafx.base.theme.PrimerLight;
 import atlantafx.base.theme.Styles;
 
 import org.vboxfx.VBoxFxApp;
+import org.vboxfx.api.MachineSettings;
+import org.vboxfx.api.OsTypeInfo;
+import org.vboxfx.api.SettingsOptions;
 import org.vboxfx.api.SnapshotInfo;
 import org.vboxfx.api.VBoxApiException;
 import org.vboxfx.api.VBoxClient;
@@ -84,6 +88,7 @@ public final class ManagerView extends BorderPane
     private final Button acpiBtn = new Button("Shut Down");
     private final Button saveBtn = new Button("Save State");
     private final Button powerOffBtn = new Button("Power Off");
+    private final Button settingsBtn = new Button("Settings…");
     private final Button removeBtn = new Button("Remove…");
     private final Button refreshBtn = new Button("Refresh");
     private final ToggleButton darkToggle = new ToggleButton("Dark");
@@ -107,6 +112,7 @@ public final class ManagerView extends BorderPane
         saveBtn.setGraphic(Icons.of(Material2OutlinedMZ.SAVE));
         powerOffBtn.setGraphic(Icons.of(Material2OutlinedMZ.POWER_OFF));
         removeBtn.setGraphic(Icons.of(Material2OutlinedAL.DELETE));
+        settingsBtn.setGraphic(Icons.of(Material2OutlinedMZ.SETTINGS));
         refreshBtn.setGraphic(Icons.of(Material2OutlinedMZ.REFRESH));
         darkToggle.setGraphic(Icons.of(Material2OutlinedMZ.NIGHTS_STAY));
         activityToggle.setGraphic(Icons.of(Material2OutlinedMZ.NOTIFICATIONS));
@@ -115,17 +121,17 @@ public final class ManagerView extends BorderPane
         newBtn.getStyleClass().addAll(Styles.FLAT, Styles.ACCENT);
         startBtn.getStyleClass().addAll(Styles.FLAT, Styles.SUCCESS);
         powerOffBtn.getStyleClass().addAll(Styles.FLAT, Styles.DANGER);
-        for (Button b : new Button[] { acpiBtn, saveBtn, removeBtn, refreshBtn })
+        for (Button b : new Button[] { acpiBtn, saveBtn, settingsBtn, removeBtn, refreshBtn })
             b.getStyleClass().add(Styles.FLAT);
         darkToggle.setSelected(dark);
         applyTheme(dark);
-        darkToggle.selectedProperty().subscribe(on ->
-        {
-            applyTheme(on);
-            Preferences.userNodeForPackage(VBoxFxApp.class).putBoolean(PREF_DARK, on);
-        });
+        darkToggle.selectedProperty().subscribe(this::applyTheme);
+        /* Remember only the user's own changes, not a theme forced with -Dvboxfx.theme. */
+        darkToggle.selectedProperty().addListener((o, was, on) ->
+                Preferences.userNodeForPackage(VBoxFxApp.class).putBoolean(PREF_DARK, on));
         setTop(new ToolBar(newBtn, new Separator(Orientation.VERTICAL), startBtn, acpiBtn, saveBtn, powerOffBtn,
-                           new Separator(Orientation.VERTICAL), removeBtn, new Spacer(), refreshBtn, darkToggle));
+                           new Separator(Orientation.VERTICAL), settingsBtn, removeBtn, new Spacer(), refreshBtn,
+                           darkToggle));
 
         snapshots = new SnapshotsPane(() -> client, vm -> busy.contains(vm.id()), new SnapshotsPane.Actions()
         {
@@ -185,6 +191,7 @@ public final class ManagerView extends BorderPane
         powerOffBtn.setOnAction(e -> withMachine(vm -> run("Powering off " + vm.nameProperty().get(), vm,
                                                             p -> client.powerOff(vm.id(), p))));
         removeBtn.setOnAction(e -> withMachine(this::removeVm));
+        settingsBtn.setOnAction(e -> withMachine(this::openSettings));
         refreshBtn.setOnAction(e -> reload());
 
         updateActions();
@@ -395,6 +402,39 @@ public final class ManagerView extends BorderPane
                 });
     }
 
+    private void openSettings(VmItem vm)
+    {
+        String name = vm.nameProperty().get();
+        prepareSettingsDialog(vm).whenComplete((dialog, t) -> Platform.runLater(() ->
+        {
+            if (t != null)
+            {
+                operations.start("Opening the settings of " + name).fail(describe(t));
+                activityToggle.setSelected(true);
+                return;
+            }
+            MachineSettings before = dialog.original();
+            dialog.showAndWait().filter(after -> !after.equals(before)).ifPresent(after ->
+                    run("Saving the settings of " + name, vm, p -> client.applySettings(vm.id(), before, after))
+                            .thenRun(() -> refetch(vm.id())));
+        }));
+    }
+
+    /** Reads what the Settings dialog needs from VBoxSVC; completes on the FX thread. */
+    CompletableFuture<SettingsDialog> prepareSettingsDialog(VmItem vm)
+    {
+        String id = vm.id();
+        CompletableFuture<SettingsOptions> options = client.settingsOptions(id);
+        CompletableFuture<MachineSettings> settings = client.machineSettings(id);
+        CompletableFuture<List<OsTypeInfo>> types = client.guestOsTypes();
+        return CompletableFuture.allOf(options, settings, types).thenApplyAsync(v ->
+        {
+            Set<String> others = model.items().stream().filter(i -> !i.id().equals(id))
+                                      .map(i -> i.nameProperty().get()).collect(Collectors.toSet());
+            return new SettingsDialog(getScene().getWindow(), settings.join(), options.join(), types.join(), others);
+        }, Platform::runLater);
+    }
+
     /** Reads what the dialog needs from VBoxSVC; completes on the FX thread. */
     CompletableFuture<NewVmDialog> prepareNewVmDialog()
     {
@@ -412,6 +452,11 @@ public final class ManagerView extends BorderPane
     void selectTab(int index)
     {
         ((TabPane) ((SplitPane) getCenter()).getItems().get(1)).getSelectionModel().select(index);
+    }
+
+    VmItem selectedMachine()
+    {
+        return tree.selectedMachine();
     }
 
     boolean canDemoFailure()
@@ -526,6 +571,7 @@ public final class ManagerView extends BorderPane
                                 item("Save State", Material2OutlinedMZ.SAVE, null, saveBtn),
                                 item("Power Off", Material2OutlinedMZ.POWER_OFF, null, powerOffBtn),
                                 new SeparatorMenuItem(),
+                                item("Settings…", Material2OutlinedMZ.SETTINGS, "Shortcut+S", settingsBtn),
                                 snapshot,
                                 new SeparatorMenuItem(),
                                 item("Remove…", Material2OutlinedAL.DELETE, null, removeBtn));
@@ -583,15 +629,19 @@ public final class ManagerView extends BorderPane
         start.setOnAction(e -> startBtn.fire());
         MenuItem snapshot = new MenuItem("Take Snapshot…", Icons.of(Material2OutlinedAL.ADD_A_PHOTO));
         snapshot.setOnAction(e -> withMachine(this::takeSnapshot));
+        MenuItem settings = new MenuItem("Settings…", Icons.of(Material2OutlinedMZ.SETTINGS));
+        settings.setOnAction(e -> settingsBtn.fire());
         MenuItem remove = new MenuItem("Remove…", Icons.of(Material2OutlinedAL.DELETE));
         remove.setOnAction(e -> removeBtn.fire());
-        ContextMenu menu = new ContextMenu(start, snapshot, new SeparatorMenuItem(), remove);
+        ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, snapshot, new SeparatorMenuItem(),
+                                          remove);
         menu.setOnShowing(e ->
         {
             VmItem vm = tree.selectedMachine();
             boolean usable = vm != null && client != null && !busy.contains(vm.id());
             start.setDisable(startBtn.isDisabled());
             snapshot.setDisable(!(usable && vm.accessibleProperty().get()));
+            settings.setDisable(settingsBtn.isDisabled());
             remove.setDisable(removeBtn.isDisabled());
         });
         return menu;
@@ -611,6 +661,8 @@ public final class ManagerView extends BorderPane
         powerOffBtn.setDisable(!(accessible && s.isOnline()));
         /* Like the Qt manager: only machines that are not running can be removed. */
         removeBtn.setDisable(!(ok && (!vm.accessibleProperty().get() || s.canStart())));
+        /* Opens read-only, with the reason, when the machine cannot be changed now. */
+        settingsBtn.setDisable(!accessible);
         refreshBtn.setDisable(!connected);
         snapshots.updateActions();
     }

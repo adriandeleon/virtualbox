@@ -19,6 +19,17 @@ launches the existing Qt `VirtualBoxVM` window via
   memory, CPUs, optional new VDI and installer ISO. Uses
   `IMachine::applyDefaults`, then attaches the disk and ISO on the OS type's
   recommended buses.
+- **Settings** (Phase 2): General (name, OS type, description), System
+  (memory, CPUs, firmware, boot order, TPM, UTC clock), Display (controller,
+  VRAM, monitors, 3D), Storage (add optical drives and existing hard disks,
+  choose or eject images, remove devices), Audio, Network (four adapters:
+  attachment, interface or network name, adapter type, MAC, cable), USB
+  controller, Shared Folders. Choices and limits come from the machine's
+  platform and the host (`IPlatformProperties`, `ISystemProperties`, `IHost`).
+  Problems are listed in words at the bottom, by page, and block Save.
+  Only the settings that changed are written, under one write lock; if
+  VBoxSVC refuses any of them, none is kept (`discardSettings`). A machine
+  that is running, saved or locked opens read-only, with the reason.
 - **Remove**: Remove Only, or Delete All Files (settings, logs, snapshots, hard
   disks; ISO images are kept). Running machines cannot be removed.
 - **Activity** panel: every operation with its progress; failures show their
@@ -109,11 +120,13 @@ have (`os_linux22.png`), fall back to `os_other.png`.
 org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    (versioned package: it changes with every API bump).
                    VmInfo / VmEvent / VmState / SnapshotInfo / OsTypeInfo /
-                   NewVmSpec are plain values for the UI.
+                   NewVmSpec / MachineSettings / SettingsOptions are plain
+                   values for the UI.
 org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
                    GroupDefinitions: the Qt group layout format (unit-tested)
+                   SettingsCheck: settings validation, in words (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
-                   OperationsPane, NewVmDialog, DevCapture
+                   OperationsPane, NewVmDialog, SettingsDialog, DevCapture
 ```
 
 Threading: every Main call, including event polling, runs on one
@@ -152,6 +165,25 @@ while the app was checked with `vboxfx.snapshot` captures:
 | Failure path | Error text and result code in the Activity panel |
 | `mvn test` | 5 tests pass |
 
+Phase 2 (2026-12-17), same method:
+
+| Check | Result |
+|---|---|
+| Read settings + options | ~100 ms |
+| Change something on every page at once | Applied in 46 ms; read back equal on every page |
+| Refused change (VRAM 99999) together with a rename | Refused with Main's text ("Invalid VRAM size … [2, 256] MB"); nothing kept, not even the rename |
+| Eject an ISO, add a second DVD drive, then remove it | Correct; renaming moved the VM folder, as in the Qt GUI |
+| USB controller and shared folder add / remove | Correct |
+| Untouched dialog | Gives back exactly the settings it opened with, so Save writes nothing |
+| Running machine | Opens read-only: "The machine is in use. Shut it down to change its settings." |
+| Machine with the settings above | Boots (EFI, TPM 2.0) |
+| `mvn test` | 9 tests pass (4 for SettingsCheck) |
+
+This dev build runs without the vboxdrv kernel driver, so a VM with a bridged
+adapter does not start here ("Cannot attach to 'HostInterfaceNetworking-…'
+in driverless mode"); internal networking uses the same driver. The dialog
+still sets both correctly.
+
 The Qt manager writes `GUI/LastItemSelected` on every selection change, not
 only on exit. If it is open while machines are added or regrouped, its own
 selection moves and is saved, and this app restores that on its next start.
@@ -159,7 +191,8 @@ That is expected, and it explains a "wrong" restored selection seen during
 testing.
 
 Not tested: clicking through the dialogs by hand (they were rendered, not
-operated); a Qt manager and this one changing the layout at the same time
+operated; Settings changes went through `VBoxClient` directly, not through
+the dialog's controls); a Qt manager and this one changing the layout at the same time
 (last writer wins, as between two Qt managers); macOS and Windows.
 
 ## Open questions
@@ -168,5 +201,9 @@ operated); a Qt manager and this one changing the layout at the same time
 - `finalize()`-based cleanup in the bridge will break once the JDK removes
   finalization; it needs `Cleaner` or explicit release before that.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
-- Not yet: settings, media manager, network manager, import/export, drag and
-  drop between groups, keyboard shortcuts, translations, packaging (jlink).
+- Settings not yet: creating disks or adding/removing storage controllers,
+  serial ports, USB device filters, remote display, recording, disk
+  encryption, CPU and acceleration details, changes while the VM runs
+  (the Qt GUI allows some, such as shared folders and network attachment).
+- Not yet: media manager, network manager, import/export, drag and drop
+  between groups, translations, packaging (jlink).

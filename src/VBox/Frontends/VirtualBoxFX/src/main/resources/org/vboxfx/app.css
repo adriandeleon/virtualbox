@@ -118,3 +118,15 @@
     -fx-font-weight: bold;
 }
 .app-menu-bar .menu-item .ikonli-font-icon { -fx-icon-size: 16px; }
+
+/* ---- Settings dialog ---- */
+.settings-dialog .settings-sections .list-cell { -fx-padding: 7px 10px; }
+.settings-read-only {
+    -fx-padding: 8px 12px;
+    -fx-background-color: -color-warning-subtle;
+    -fx-text-fill: -color-warning-fg;
+}
+.settings-read-only .ikonli-font-icon { -fx-icon-color: -color-warning-fg; }
+.settings-problems { -fx-padding: 8px 20px 0 200px; }
+.settings-problems .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }
+.settings-toolbar { -fx-padding: 2px 4px; }

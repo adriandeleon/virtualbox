@@ -18,7 +18,8 @@ import javafx.util.Duration;
 
 /**
  * Development aid behind -Dvboxfx.snapshot=PREFIX: renders the main screens to
- * PREFIX-main.png, -snapshots.png, -activity.png and -newvm.png, then opens
+ * PREFIX-main.png, -snapshots.png, -activity.png and -newvm.png, the Settings
+ * dialog of the selected machine to -settings-<section>.png, then opens
  * the Machine menu, prints "vboxfx: menu open" and waits a few seconds, so a
  * screen grabber outside the app can capture the real window with its title
  * bar buttons and the open menu (scene snapshots show neither). Last it
@@ -57,6 +58,20 @@ public final class DevCapture
                 dialog.close();
             });
         }), 2500));
+        steps.add(new Step(() ->
+        {
+            if (view.selectedMachine() == null)
+                return;
+            view.prepareSettingsDialog(view.selectedMachine()).thenAccept(dialog ->
+            {
+                dialog.show();
+                /* An untouched dialog must give back exactly what it was opened with, or Save would write. */
+                System.out.println("vboxfx: settings round trip " + (dialog.collect().equals(dialog.original())
+                                                                    ? "unchanged" : "CHANGED:\n  " + dialog.original()
+                                                                                    + "\n  " + dialog.collect()));
+                captureSections(dialog, prefix, SETTINGS_SECTIONS, 0);
+            });
+        }, 1500L + 900L * SETTINGS_SECTIONS.size()));
         /* No javafx.scene.robot here: on a Wayland desktop it asks the user for screen-sharing permission. */
         steps.add(new Step(() ->
         {
@@ -74,6 +89,25 @@ public final class DevCapture
         steps.add(new Step(Platform::exit, 0));
 
         pause(firstDelayMs, () -> next(steps, 0));
+    }
+
+    private static final List<String> SETTINGS_SECTIONS = List.of("General", "System", "Display", "Storage",
+                                                                  "Network", "USB", "Shared Folders");
+
+    private static void captureSections(SettingsDialog dialog, String prefix, List<String> sections, int i)
+    {
+        if (i >= sections.size())
+        {
+            dialog.close();
+            return;
+        }
+        dialog.showSection(sections.get(i));
+        pause(800, () ->
+        {
+            String file = sections.get(i).toLowerCase().replace(' ', '-');
+            write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-settings-" + file + ".png");
+            captureSections(dialog, prefix, sections, i + 1);
+        });
     }
 
     private static void closeMenus(ManagerView view)
