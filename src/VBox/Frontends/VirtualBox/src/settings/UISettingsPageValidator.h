@@ -74,6 +74,8 @@ public:
 
     /** Defines title @a strPrefix. */
     void setTitlePrefix(const QString &strPrefix);
+    /** Returns title prefix, which is the page title. */
+    QString titlePrefix() const { return m_strPrefix; }
 
     /** Returns whether validator is valid. */
     bool isValid() const { return m_fIsValid; }

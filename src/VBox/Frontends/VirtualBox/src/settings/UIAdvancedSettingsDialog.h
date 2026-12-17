@@ -205,6 +205,10 @@ private slots:
     void sltHandleWarningPaneHovered(UISettingsPageValidator *pValidator);
     /** Handles hover leave for warning pane specified by @a pValidator. */
     void sltHandleWarningPaneUnhovered(UISettingsPageValidator *pValidator);
+    /** Handles the warning-pane icon of @a pValidator being clicked by showing its page. */
+    void sltHandleWarningPaneIconClicked(UISettingsPageValidator *pValidator);
+    /** Handles the warning-pane link to @a strLink being activated by showing the page it names. */
+    void sltHandleWarningPaneLinkActivated(const QString &strLink);
 
     /** Handles experience mode checkbox change. */
     void sltHandleExperienceModeCheckBoxChanged();

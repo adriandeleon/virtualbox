@@ -1039,9 +1039,6 @@ void UIAdvancedSettingsDialog::sltRetranslateUI()
     if (m_pEditorFilter)
         m_pEditorFilter->setPlaceholderText(tr("Search settings"));
 
-    /* Translate warning-pane stuff: */
-    m_pWarningPane->setWarningLabelText(tr("Invalid settings detected"));
-
     /* Translate page-frames: */
     foreach (int cId, m_frames.keys())
         m_frames.value(cId)->setName(m_pSelector->itemText(cId));
@@ -1310,6 +1307,7 @@ void UIAdvancedSettingsDialog::revalidate()
     /* Perform dialog revalidation: */
     m_fValid = true;
     m_fSilent = true;
+    QStringList pageLinks;
 
     /* Enumerating all the validators we have: */
     foreach (UISettingsPageValidator *pValidator, findChildren<UISettingsPageValidator*>())
@@ -1322,19 +1320,25 @@ void UIAdvancedSettingsDialog::revalidate()
             LogRelFlow(("Settings Dialog:  Dialog validation FAILED: Page *%s*\n",
                         pFailedSettingsPage->internalName().toUtf8().constData()));
 
-            /* Show error first: */
+            /* Errors block saving, anything else is a warning: */
             if (!pValidator->isValid())
                 m_fValid = false;
-            /* Show warning if message is not an error: */
             else
                 m_fSilent = false;
 
-            /* Stop dialog revalidation on first error/warning: */
-            break;
+            /* Name the page as a link leading to it: */
+            QString strTitle = pValidator->titlePrefix();
+            if (strTitle.isEmpty())
+                strTitle = m_pSelector->itemTextByPage(pFailedSettingsPage);
+            pageLinks << QString("<a href=\"#%1\">%2</a>").arg(pFailedSettingsPage->id()).arg(strTitle.toHtmlEscaped());
         }
     }
 
-    /* Update warning-pane visibility: */
+    /* Update warning-pane text and visibility; an error is worth mentioning even if there are warnings too: */
+    if (!m_fValid)
+        m_pWarningPane->setWarningLabelText(tr("Invalid settings on: %1", "list of page names").arg(pageLinks.join(", ")));
+    else if (!m_fSilent)
+        m_pWarningPane->setWarningLabelText(tr("Settings to check on: %1", "list of page names").arg(pageLinks.join(", ")));
     m_pWarningPane->setWarningLabelVisible(!m_fValid || !m_fSilent);
 
     /* Make sure warning-pane visible if necessary: */
@@ -1412,6 +1416,22 @@ void UIAdvancedSettingsDialog::sltHandleWarningPaneUnhovered(UISettingsPageValid
 
     /* Recall corresponding popup: */
     m_pPopupCenter->recall(m_pScrollArea, "SettingsDialogWarning");
+}
+
+void UIAdvancedSettingsDialog::sltHandleWarningPaneIconClicked(UISettingsPageValidator *pValidator)
+{
+    /* Show the page the icon stands for: */
+    if (pValidator && pValidator->page())
+        m_pSelector->selectById(pValidator->page()->id());
+}
+
+void UIAdvancedSettingsDialog::sltHandleWarningPaneLinkActivated(const QString &strLink)
+{
+    /* Links look like "#<page id>": */
+    bool fOk = false;
+    const int iPageId = strLink.mid(1).toInt(&fOk);
+    if (strLink.startsWith('#') && fOk)
+        m_pSelector->selectById(iPageId);
 }
 
 void UIAdvancedSettingsDialog::sltHandleExperienceModeCheckBoxChanged()
@@ -1659,6 +1679,10 @@ void UIAdvancedSettingsDialog::prepareButtonBox()
                         this, &UIAdvancedSettingsDialog::sltHandleWarningPaneHovered);
                 connect(m_pWarningPane, &UISettingsWarningPane::sigHoverLeave,
                         this, &UIAdvancedSettingsDialog::sltHandleWarningPaneUnhovered);
+                connect(m_pWarningPane, &UISettingsWarningPane::sigIconClicked,
+                        this, &UIAdvancedSettingsDialog::sltHandleWarningPaneIconClicked);
+                connect(m_pWarningPane, &UISettingsWarningPane::sigLinkActivated,
+                        this, &UIAdvancedSettingsDialog::sltHandleWarningPaneLinkActivated);
                 m_pStatusBar->addWidget(m_pWarningPane);
             }
 

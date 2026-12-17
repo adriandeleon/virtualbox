@@ -61,6 +61,11 @@ signals:
     /** Notifies about hover leave event.
       * @param  pValidator  Brings the validator reference. */
     void sigHoverLeave(UISettingsPageValidator *pValidator);
+    /** Notifies about the icon of @a pValidator being clicked. */
+    void sigIconClicked(UISettingsPageValidator *pValidator);
+    /** Notifies about a link in the warning-label being activated.
+      * @param  strLink  Brings the link target. */
+    void sigLinkActivated(const QString &strLink);
 
 public:
 
