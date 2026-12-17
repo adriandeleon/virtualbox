@@ -74,6 +74,9 @@ public:
                            const QString &strFilter,
                            const QMap<QString, QVariant> &flags);
 
+    /** Returns whether any sub-editor, at any depth, is shown in expert mode only. */
+    bool hasExpertOnlyEditors() const;
+
 protected slots:
 
     /** Handles translation event. */
