@@ -1,113 +1,204 @@
 package org.vboxfx.ui;
 
-import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.function.DoubleConsumer;
 import java.util.function.Function;
+import java.util.prefs.Preferences;
+import java.util.stream.Collectors;
 
 import javafx.application.Application;
 import javafx.application.Platform;
-import javafx.collections.transformation.SortedList;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.collections.ListChangeListener;
 import javafx.geometry.Insets;
+import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckMenuItem;
+import javafx.scene.control.ContextMenu;
+import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
-import javafx.scene.control.ListView;
-import javafx.scene.control.ProgressBar;
+import javafx.scene.control.Menu;
+import javafx.scene.control.MenuBar;
+import javafx.scene.control.MenuItem;
+import javafx.scene.control.Separator;
+import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.SplitPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToolBar;
+import javafx.scene.input.KeyCombination;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
+
+import org.kordamp.ikonli.Ikon;
+import org.kordamp.ikonli.material2.Material2OutlinedAL;
+import org.kordamp.ikonli.material2.Material2OutlinedMZ;
 
 import atlantafx.base.controls.Spacer;
 import atlantafx.base.theme.PrimerDark;
 import atlantafx.base.theme.PrimerLight;
 import atlantafx.base.theme.Styles;
 
+import org.vboxfx.VBoxFxApp;
+import org.vboxfx.api.MachineSettings;
+import org.vboxfx.api.OsTypeInfo;
+import org.vboxfx.api.SettingsOptions;
+import org.vboxfx.api.SnapshotInfo;
 import org.vboxfx.api.VBoxApiException;
 import org.vboxfx.api.VBoxClient;
 import org.vboxfx.api.VmEvent;
 import org.vboxfx.api.VmState;
+import org.vboxfx.model.GroupDefinitions;
+import org.vboxfx.model.Operation;
 import org.vboxfx.model.VmItem;
 import org.vboxfx.model.VmListModel;
 
-/** The manager window's content: toolbar, VM list, details and a status bar. */
+/** The manager window's content: toolbar, group tree, details/snapshots, Activity panel, status bar. */
 public final class ManagerView extends BorderPane
 {
-    private final VmListModel model = new VmListModel();
-    private final ListView<VmItem> list = new ListView<>();
-    private final DetailsPane details = new DetailsPane();
+    private static final String PREF_DARK = "dark";
 
+    private final VmListModel model = new VmListModel();
+    private final MachineTree tree = new MachineTree(model);
+    private final DetailsPane details = new DetailsPane();
+    private final SnapshotsPane snapshots;
+    private final OperationsPane operations = new OperationsPane();
+    private final Set<String> busy = new HashSet<>();
+
+    private final Button newBtn = new Button("New…");
     private final Button startBtn = new Button("Start");
     private final Button acpiBtn = new Button("Shut Down");
     private final Button saveBtn = new Button("Save State");
     private final Button powerOffBtn = new Button("Power Off");
+    private final Button settingsBtn = new Button("Settings…");
+    private final Button removeBtn = new Button("Remove…");
     private final Button refreshBtn = new Button("Refresh");
     private final ToggleButton darkToggle = new ToggleButton("Dark");
+    private final ToggleButton activityToggle = new ToggleButton("Activity");
 
     private final Label serverLabel = new Label("Connecting to VBoxSVC…");
-    private final Label opLabel = new Label();
-    private final ProgressBar opProgress = new ProgressBar();
     private final Label eventLabel = new Label();
     private long eventCount;
-    private boolean busy;
 
     private VBoxClient client;
+    private boolean definitionsLoaded;
+    private String lastItemStored;
 
     public ManagerView(boolean dark)
     {
         getStyleClass().add("manager-view");
 
+        newBtn.setGraphic(Icons.of(Material2OutlinedAL.ADD_CIRCLE_OUTLINE));
+        startBtn.setGraphic(Icons.of(Material2OutlinedMZ.PLAY_ARROW));
+        acpiBtn.setGraphic(Icons.of(Material2OutlinedMZ.POWER_SETTINGS_NEW));
+        saveBtn.setGraphic(Icons.of(Material2OutlinedMZ.SAVE));
+        powerOffBtn.setGraphic(Icons.of(Material2OutlinedMZ.POWER_OFF));
+        removeBtn.setGraphic(Icons.of(Material2OutlinedAL.DELETE));
+        settingsBtn.setGraphic(Icons.of(Material2OutlinedMZ.SETTINGS));
+        refreshBtn.setGraphic(Icons.of(Material2OutlinedMZ.REFRESH));
+        darkToggle.setGraphic(Icons.of(Material2OutlinedMZ.NIGHTS_STAY));
+        activityToggle.setGraphic(Icons.of(Material2OutlinedMZ.NOTIFICATIONS));
+
         /* Toolbar buttons are flat in AtlantaFX, so colour the text rather than the fill. */
-        startBtn.getStyleClass().addAll(Styles.FLAT, Styles.ACCENT);
+        newBtn.getStyleClass().addAll(Styles.FLAT, Styles.ACCENT);
+        startBtn.getStyleClass().addAll(Styles.FLAT, Styles.SUCCESS);
         powerOffBtn.getStyleClass().addAll(Styles.FLAT, Styles.DANGER);
+        for (Button b : new Button[] { acpiBtn, saveBtn, settingsBtn, removeBtn, refreshBtn })
+            b.getStyleClass().add(Styles.FLAT);
         darkToggle.setSelected(dark);
         applyTheme(dark);
         darkToggle.selectedProperty().subscribe(this::applyTheme);
+        /* Remember only the user's own changes, not a theme forced with -Dvboxfx.theme. */
+        darkToggle.selectedProperty().addListener((o, was, on) ->
+                Preferences.userNodeForPackage(VBoxFxApp.class).putBoolean(PREF_DARK, on));
+        setTop(new ToolBar(newBtn, new Separator(Orientation.VERTICAL), startBtn, acpiBtn, saveBtn, powerOffBtn,
+                           new Separator(Orientation.VERTICAL), settingsBtn, removeBtn, new Spacer(), refreshBtn,
+                           darkToggle));
 
-        ToolBar toolbar = new ToolBar(startBtn, acpiBtn, saveBtn, powerOffBtn, new Spacer(), refreshBtn, darkToggle);
-        setTop(toolbar);
-
-        SortedList<VmItem> sorted = new SortedList<>(model.items(),
-                Comparator.comparing((VmItem i) -> i.nameProperty().get(), String.CASE_INSENSITIVE_ORDER));
-        list.setItems(sorted);
-        list.setCellFactory(lv -> new VmListCell());
-        list.setPlaceholder(placeholder("No virtual machines"));
-        list.getSelectionModel().selectedItemProperty().subscribe(item ->
+        snapshots = new SnapshotsPane(() -> client, vm -> busy.contains(vm.id()), new SnapshotsPane.Actions()
         {
-            details.show(item);
-            updateActions();
+            @Override public void take(VmItem vm) { takeSnapshot(vm); }
+            @Override public void restore(VmItem vm, SnapshotInfo s) { restoreSnapshot(vm, s); }
+            @Override public void delete(VmItem vm, SnapshotInfo s) { deleteSnapshot(vm, s); }
         });
-        list.setMinWidth(240);
 
-        SplitPane split = new SplitPane(list, details);
-        split.setDividerPositions(0.32);
+        tree.setMinWidth(250);
+        tree.getSelectionModel().selectedItemProperty().subscribe(i -> onSelection());
+        tree.setContextMenu(buildContextMenu());
+        Label none = new Label("No virtual machines yet", Icons.of(Material2OutlinedAL.COMPUTER, 48));
+        none.setContentDisplay(javafx.scene.control.ContentDisplay.TOP);
+        none.getStyleClass().addAll(Styles.TITLE_4, Styles.TEXT_MUTED, "empty-state");
+        Button createFirst = new Button("Create one…");
+        createFirst.getStyleClass().add(Styles.ACCENT);
+        createFirst.setOnAction(e -> newVm());
+        javafx.scene.layout.VBox emptyBox = new javafx.scene.layout.VBox(12, none, createFirst);
+        emptyBox.setAlignment(Pos.CENTER);
+        StackPane treeHolder = new StackPane(tree, emptyBox);
+        emptyBox.visibleProperty().bind(javafx.beans.binding.Bindings.isEmpty(model.items())
+                                                                     .and(serverLabel.textProperty().isNotEqualTo("Connecting to VBoxSVC…")));
+
+        Tab detailsTab = new Tab("Details", details);
+        detailsTab.setGraphic(Icons.of(Material2OutlinedAL.INFO));
+        Tab snapshotsTab = new Tab("Snapshots", snapshots);
+        snapshotsTab.setGraphic(Icons.of(Material2OutlinedMZ.PHOTO_CAMERA));
+        TabPane tabs = new TabPane(detailsTab, snapshotsTab);
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.getStyleClass().add(Styles.TABS_CLASSIC);
+
+        SplitPane split = new SplitPane(treeHolder, tabs);
+        split.setDividerPositions(0.3);
         setCenter(split);
 
-        opProgress.setPrefWidth(140);
-        opProgress.setVisible(false);
-        opLabel.getStyleClass().add(Styles.TEXT_SMALL);
+        operations.visibleProperty().bind(activityToggle.selectedProperty());
+        operations.managedProperty().bind(activityToggle.selectedProperty());
+        setRight(operations);
+        operations.operations().addListener((ListChangeListener<Operation>) c -> updateActivityLabel());
+
+        activityToggle.getStyleClass().addAll(Styles.FLAT, Styles.SMALL);
         serverLabel.getStyleClass().addAll(Styles.TEXT_SMALL, Styles.TEXT_MUTED);
         eventLabel.getStyleClass().addAll(Styles.TEXT_SMALL, Styles.TEXT_MUTED);
-        HBox status = new HBox(12, serverLabel, new Spacer(), opLabel, opProgress, eventLabel);
+        HBox status = new HBox(12, serverLabel, new Spacer(), eventLabel, activityToggle);
         status.setAlignment(Pos.CENTER_LEFT);
-        status.setPadding(new Insets(4, 10, 4, 10));
+        status.setPadding(new Insets(2, 6, 2, 10));
         status.getStyleClass().add("status-bar");
         setBottom(status);
 
-        startBtn.setOnAction(e -> runOp("Starting", (id, p) -> client.start(id, "gui", p)));
-        acpiBtn.setOnAction(e -> runOp("Sending ACPI shutdown", (id, p) -> client.acpiShutdown(id)));
-        saveBtn.setOnAction(e -> runOp("Saving state", (id, p) -> client.saveState(id, p)));
-        powerOffBtn.setOnAction(e -> runOp("Powering off", (id, p) -> client.powerOff(id, p)));
+        newBtn.setOnAction(e -> newVm());
+        startBtn.setOnAction(e -> withMachine(vm -> run("Starting " + vm.nameProperty().get(), vm,
+                                                         p -> client.start(vm.id(), "gui", p))));
+        acpiBtn.setOnAction(e -> withMachine(vm -> run("Sending ACPI shutdown to " + vm.nameProperty().get(), vm,
+                                                        p -> client.acpiShutdown(vm.id()))));
+        saveBtn.setOnAction(e -> withMachine(vm -> run("Saving state of " + vm.nameProperty().get(), vm,
+                                                        p -> client.saveState(vm.id(), p))));
+        powerOffBtn.setOnAction(e -> withMachine(vm -> run("Powering off " + vm.nameProperty().get(), vm,
+                                                            p -> client.powerOff(vm.id(), p))));
+        removeBtn.setOnAction(e -> withMachine(this::removeVm));
+        settingsBtn.setOnAction(e -> withMachine(this::openSettings));
         refreshBtn.setOnAction(e -> reload());
 
         updateActions();
+        updateActivityLabel();
     }
 
-    /** Connects to VBoxSVC and loads the list. The future completes once the list is shown. */
+    /** Connects to VBoxSVC and loads the tree. The future completes once it is shown. */
     public CompletableFuture<Void> connect(String vboxHome)
     {
         return VBoxClient.connect(vboxHome, ev -> Platform.runLater(() -> onEvent(ev)))
@@ -119,11 +210,16 @@ public final class ManagerView extends BorderPane
                 .thenAcceptAsync(info -> serverLabel.setText("VirtualBox " + info.version() + " r" + info.revision()
                                                              + "  ·  API " + info.apiVersion()), Platform::runLater)
                 .thenCompose(v -> client.listMachines())
-                .thenAcceptAsync(vms ->
+                .thenAcceptAsync(model::replaceAll, Platform::runLater)
+                .thenCompose(v -> client.globalExtraData("GUI/"))
+                .thenAcceptAsync(extra ->
                 {
-                    model.replaceAll(vms);
-                    if (!list.getItems().isEmpty())
-                        list.getSelectionModel().selectFirst();
+                    definitionsLoaded = true;
+                    tree.setDefinitions(GroupDefinitions.parse(extra));
+                    lastItemStored = extra.get(GroupDefinitions.LAST_ITEM_KEY);
+                    if (!tree.select(lastItemStored))
+                        tree.selectFirstMachine();
+                    updateActions();
                 }, Platform::runLater)
                 .whenComplete((v, t) ->
                 {
@@ -131,24 +227,48 @@ public final class ManagerView extends BorderPane
                         Platform.runLater(() ->
                         {
                             serverLabel.setText("Not connected");
-                            list.setPlaceholder(placeholder("Could not connect to VBoxSVC"));
                             showError("Could not connect to VirtualBox", t);
                         });
                 });
     }
 
+    /**
+     * Saves the group layout and selection the way the Qt manager does when it
+     * exits, so the next start of either manager restores them; then disconnects.
+     */
     public void shutdown()
     {
-        if (client != null)
-            client.close();
+        if (client == null)
+            return;
+        if (definitionsLoaded)
+        {
+            Map<String, String> changes = new LinkedHashMap<>(tree.definitions().changedValues(tree.currentLayout()));
+            String selected = tree.selectedDefinition();
+            if (selected != null && !selected.equals(lastItemStored))
+                changes.put(GroupDefinitions.LAST_ITEM_KEY, selected);
+            if (!changes.isEmpty())
+            {
+                try
+                {
+                    client.setGlobalExtraData(changes).get(5, TimeUnit.SECONDS);
+                }
+                catch (Exception e)
+                {
+                    System.err.println("Could not save the group layout: " + e);
+                }
+            }
+        }
+        client.close();
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Events and selection                                               */
     /* ------------------------------------------------------------------ */
 
     private void onEvent(VmEvent ev)
     {
         eventCount++;
-        eventLabel.setText("events: " + eventCount);
+        eventLabel.setText(eventCount + " events");
         if (Boolean.getBoolean("vboxfx.trace"))
             System.out.printf("[%d] %s%n", System.currentTimeMillis(), ev);
 
@@ -168,12 +288,35 @@ public final class ManagerView extends BorderPane
                     model.remove(r.machineId());
             }
             case VmEvent.DataChanged d -> refetch(d.machineId());
+            case VmEvent.ExtraDataChanged x ->
+            {
+                /* The Qt manager rewrites the group layout when it exits: follow it. */
+                if (x.key().startsWith(GroupDefinitions.KEY_PREFIX) && client != null)
+                    client.globalExtraData(GroupDefinitions.KEY_PREFIX)
+                          .thenAcceptAsync(m -> tree.setDefinitions(GroupDefinitions.parse(m)), Platform::runLater);
+            }
         }
+        updateActions();
+    }
+
+    private void onSelection()
+    {
+        VmItem vm = tree.selectedMachine();
+        MachineTree.GroupNode group = tree.selectedGroup();
+        if (vm != null)
+            details.show(vm);
+        else if (group != null)
+            details.showGroup(group);
+        else
+            details.show(null);
+        snapshots.show(vm);
         updateActions();
     }
 
     private void refetch(String id)
     {
+        if (client == null)
+            return;
         client.machine(id).thenAcceptAsync(info ->
         {
             model.upsert(info);
@@ -185,60 +328,349 @@ public final class ManagerView extends BorderPane
     {
         if (client == null)
             return;
-        String selected = selectedId();
-        client.listMachines().thenAcceptAsync(vms ->
-        {
-            model.replaceAll(vms);
-            list.getItems().stream().filter(i -> i.id().equals(selected)).findFirst()
-                .ifPresent(i -> list.getSelectionModel().select(i));
-        }, Platform::runLater).exceptionally(t ->
-        {
-            Platform.runLater(() -> showError("Refresh failed", t));
-            return null;
-        });
+        client.listMachines().thenAcceptAsync(model::replaceAll, Platform::runLater)
+              .exceptionally(t ->
+              {
+                  Platform.runLater(() -> showError("Refresh failed", t));
+                  return null;
+              });
     }
 
-    private interface Op { CompletableFuture<Void> run(String id, DoubleConsumer percent); }
+    /* ------------------------------------------------------------------ */
+    /* Actions                                                            */
+    /* ------------------------------------------------------------------ */
 
-    private void runOp(String what, Op op)
+    private interface VmAction { void run(VmItem vm); }
+
+    private void withMachine(VmAction action)
     {
-        VmItem item = list.getSelectionModel().getSelectedItem();
-        if (item == null || client == null || busy)
-            return;
-        busy = true;
-        updateActions();
-        opLabel.setText(what + " " + item.nameProperty().get() + "…");
-        opProgress.setProgress(ProgressBar.INDETERMINATE_PROGRESS);
-        opProgress.setVisible(true);
+        VmItem vm = tree.selectedMachine();
+        if (vm != null && client != null && !busy.contains(vm.id()))
+            action.run(vm);
+    }
 
-        DoubleConsumer percent = p -> Platform.runLater(() -> opProgress.setProgress(p));
-        op.run(item.id(), percent).whenComplete((v, t) -> Platform.runLater(() ->
+    /**
+     * Runs work as an operation in the Activity panel. The machine, if any, is
+     * marked busy meanwhile; a failure opens the panel instead of a dialog.
+     */
+    private <T> CompletableFuture<T> run(String title, VmItem vm, Function<DoubleConsumer, CompletableFuture<T>> work)
+    {
+        Operation op = operations.start(title);
+        if (vm != null)
+            busy.add(vm.id());
+        updateActions();
+        DoubleConsumer percent = p -> Platform.runLater(() -> op.progressProperty().set(p));
+        CompletableFuture<T> f;
+        try
         {
-            busy = false;
-            opLabel.setText("");
-            opProgress.setVisible(false);
-            if (t != null)
-                showError(what + " failed", t);
+            f = work.apply(percent);
+        }
+        catch (RuntimeException e)
+        {
+            f = CompletableFuture.failedFuture(e);
+        }
+        return f.whenComplete((v, t) -> Platform.runLater(() ->
+        {
+            if (vm != null)
+                busy.remove(vm.id());
+            if (t == null)
+                op.succeed();
+            else
+            {
+                op.fail(describe(t));
+                activityToggle.setSelected(true);
+            }
             updateActions();
         }));
     }
 
-    private void updateActions()
+    private void newVm()
     {
-        VmItem item = list.getSelectionModel().getSelectedItem();
-        VmState s = item == null ? null : item.stateProperty().get();
-        boolean ok = item != null && client != null && !busy && item.accessibleProperty().get();
-        startBtn.setDisable(!(ok && s.canStart()));
-        acpiBtn.setDisable(!(ok && s == VmState.RUNNING));
-        saveBtn.setDisable(!(ok && (s == VmState.RUNNING || s == VmState.PAUSED)));
-        powerOffBtn.setDisable(!(ok && s.isOnline()));
-        refreshBtn.setDisable(client == null);
+        if (client == null)
+            return;
+        prepareNewVmDialog().thenAccept(dialog -> dialog.showAndWait().ifPresent(spec ->
+                run("Creating " + spec.name(), null, p -> client.createVm(spec, p))
+                        .thenAccept(id -> client.machine(id).thenAcceptAsync(info ->
+                        {
+                            model.upsert(info);
+                            tree.select(GroupDefinitions.itemDefinition(false, id));
+                        }, Platform::runLater))))
+                .exceptionally(t ->
+                {
+                    Platform.runLater(() -> showError("Could not read the guest OS types", t));
+                    return null;
+                });
     }
 
-    private String selectedId()
+    private void openSettings(VmItem vm)
     {
-        VmItem item = list.getSelectionModel().getSelectedItem();
-        return item == null ? null : item.id();
+        String name = vm.nameProperty().get();
+        prepareSettingsDialog(vm).whenComplete((dialog, t) -> Platform.runLater(() ->
+        {
+            if (t != null)
+            {
+                operations.start("Opening the settings of " + name).fail(describe(t));
+                activityToggle.setSelected(true);
+                return;
+            }
+            MachineSettings before = dialog.original();
+            dialog.showAndWait().filter(after -> !after.equals(before)).ifPresent(after ->
+                    run("Saving the settings of " + name, vm, p -> client.applySettings(vm.id(), before, after))
+                            .thenRun(() -> refetch(vm.id())));
+        }));
+    }
+
+    /** Reads what the Settings dialog needs from VBoxSVC; completes on the FX thread. */
+    CompletableFuture<SettingsDialog> prepareSettingsDialog(VmItem vm)
+    {
+        String id = vm.id();
+        CompletableFuture<SettingsOptions> options = client.settingsOptions(id);
+        CompletableFuture<MachineSettings> settings = client.machineSettings(id);
+        CompletableFuture<List<OsTypeInfo>> types = client.guestOsTypes();
+        return CompletableFuture.allOf(options, settings, types).thenApplyAsync(v ->
+        {
+            Set<String> others = model.items().stream().filter(i -> !i.id().equals(id))
+                                      .map(i -> i.nameProperty().get()).collect(Collectors.toSet());
+            return new SettingsDialog(getScene().getWindow(), settings.join(), options.join(), types.join(), others);
+        }, Platform::runLater);
+    }
+
+    /** Reads what the dialog needs from VBoxSVC; completes on the FX thread. */
+    CompletableFuture<NewVmDialog> prepareNewVmDialog()
+    {
+        return client.guestOsTypes().thenCombine(client.defaultMachineFolder(), Map::entry)
+                     .thenApplyAsync(e ->
+                     {
+                         Set<String> names = model.items().stream().map(i -> i.nameProperty().get().toLowerCase())
+                                                  .collect(Collectors.toSet());
+                         return new NewVmDialog(getScene().getWindow(), e.getKey(), e.getValue(), names);
+                     }, Platform::runLater);
+    }
+
+    /* Hooks for DevCapture (package-private, used only by -Dvboxfx.snapshot). */
+
+    void selectTab(int index)
+    {
+        ((TabPane) ((SplitPane) getCenter()).getItems().get(1)).getSelectionModel().select(index);
+    }
+
+    VmItem selectedMachine()
+    {
+        return tree.selectedMachine();
+    }
+
+    boolean canDemoFailure()
+    {
+        VmItem vm = tree.selectedMachine();
+        return vm != null && vm.accessibleProperty().get() && vm.stateProperty().get().canStart();
+    }
+
+    /** Powers off the selected machine even if it is off, to exercise the failure path. */
+    CompletableFuture<Void> powerOffSelectedUnchecked()
+    {
+        VmItem vm = tree.selectedMachine();
+        return run("Powering off " + vm.nameProperty().get(), vm, p -> client.powerOff(vm.id(), p));
+    }
+
+    private void removeVm(VmItem vm)
+    {
+        ButtonType deleteAll = new ButtonType("Delete All Files", ButtonBar.ButtonData.OTHER);
+        ButtonType removeOnly = new ButtonType("Remove Only", ButtonBar.ButtonData.OK_DONE);
+        Alert ask = new Alert(Alert.AlertType.CONFIRMATION, "", deleteAll, removeOnly, ButtonType.CANCEL);
+        ask.initOwner(getScene().getWindow());
+        ask.setTitle("Remove Virtual Machine");
+        ask.setHeaderText("Remove \"" + vm.nameProperty().get() + "\"?");
+        ask.setContentText("Remove Only takes it off the list and keeps its files, so you can add it back later.\n\n"
+                           + "Delete All Files also deletes its settings, logs, snapshots and virtual hard disks. "
+                           + "ISO images are kept. This cannot be undone.");
+        ask.getDialogPane().lookupButton(deleteAll).getStyleClass().add(Styles.DANGER);
+        ask.setGraphic(dialogIcon(Material2OutlinedAL.DELETE_FOREVER, Styles.DANGER));
+        ask.showAndWait().filter(b -> b != ButtonType.CANCEL).ifPresent(b ->
+        {
+            boolean delete = b == deleteAll;
+            run((delete ? "Deleting " : "Removing ") + vm.nameProperty().get(), vm,
+                p -> client.removeVm(vm.id(), delete, p));
+        });
+    }
+
+    private void takeSnapshot(VmItem vm)
+    {
+        TextField name = new TextField("Snapshot " + (vm.snapshotCountProperty().get() + 1));
+        TextArea description = new TextArea();
+        description.setPrefRowCount(3);
+        description.setPromptText("Optional");
+        GridPane grid = new GridPane();
+        grid.setHgap(12);
+        grid.setVgap(10);
+        grid.setPadding(new Insets(12, 16, 4, 16));
+        grid.addRow(0, new Label("Name"), name);
+        grid.addRow(1, new Label("Description"), description);
+
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.initOwner(getScene().getWindow());
+        dialog.setTitle("Take Snapshot");
+        dialog.setHeaderText("Take a snapshot of \"" + vm.nameProperty().get() + "\"");
+        dialog.setGraphic(dialogIcon(Material2OutlinedAL.ADD_A_PHOTO, Styles.ACCENT));
+        dialog.getDialogPane().setContent(grid);
+        ButtonType take = new ButtonType("Take", ButtonBar.ButtonData.OK_DONE);
+        dialog.getDialogPane().getButtonTypes().setAll(take, ButtonType.CANCEL);
+        dialog.getDialogPane().lookupButton(take).disableProperty().bind(name.textProperty().isEmpty());
+        dialog.setOnShown(e -> name.selectAll());
+        dialog.showAndWait().filter(b -> b == take).ifPresent(b ->
+                run("Taking snapshot of " + vm.nameProperty().get(), vm,
+                    p -> client.takeSnapshot(vm.id(), name.getText().trim(), description.getText(), p)));
+    }
+
+    private void restoreSnapshot(VmItem vm, SnapshotInfo s)
+    {
+        if (confirm(Material2OutlinedMZ.SETTINGS_BACKUP_RESTORE, "Restore Snapshot", "Restore \"" + s.name() + "\"?",
+                    vm.currentStateModifiedProperty().get()
+                    ? "Changes made since the last snapshot will be lost."
+                    : "The machine returns to the state it had when this snapshot was taken.", "Restore"))
+            run("Restoring " + s.name(), vm, p -> client.restoreSnapshot(vm.id(), s.id(), p));
+    }
+
+    private void deleteSnapshot(VmItem vm, SnapshotInfo s)
+    {
+        if (confirm(Material2OutlinedAL.DELETE_FOREVER, "Delete Snapshot", "Delete \"" + s.name() + "\"?",
+                    "The snapshot's saved state goes away; its disk changes are merged. This cannot be undone.",
+                    "Delete"))
+            run("Deleting snapshot " + s.name(), vm, p -> client.deleteSnapshot(vm.id(), s.id(), p));
+    }
+
+    /** True while the dark theme is on; the window follows it for its own buttons. */
+    public ReadOnlyBooleanProperty darkProperty()
+    {
+        return darkToggle.selectedProperty();
+    }
+
+    /**
+     * The application menus. Machine items fire the toolbar buttons and share
+     * their enabled state, so the menus and the toolbar never disagree. A new
+     * MenuBar is made for every window, see VBoxFxApp.
+     *
+     * @param titleBarMenus bound to View > Menus in Title Bar
+     * @param quit          runs File > Quit
+     */
+    public MenuBar createMenuBar(BooleanProperty titleBarMenus, Runnable quit)
+    {
+        MenuItem quitItem = new MenuItem("Quit");
+        quitItem.setAccelerator(KeyCombination.keyCombination("Shortcut+Q"));
+        quitItem.setOnAction(e -> quit.run());
+        Menu file = new Menu("File", null,
+                             item("New Machine…", Material2OutlinedAL.ADD_CIRCLE_OUTLINE, "Shortcut+N", newBtn),
+                             item("Refresh", Material2OutlinedMZ.REFRESH, "F5", refreshBtn),
+                             new SeparatorMenuItem(),
+                             quitItem);
+
+        MenuItem snapshot = new MenuItem("Take Snapshot…", Icons.of(Material2OutlinedAL.ADD_A_PHOTO));
+        snapshot.setOnAction(e -> withMachine(this::takeSnapshot));
+        Menu machine = new Menu("Machine", null,
+                                item("Start", Material2OutlinedMZ.PLAY_ARROW, null, startBtn),
+                                item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, null, acpiBtn),
+                                item("Save State", Material2OutlinedMZ.SAVE, null, saveBtn),
+                                item("Power Off", Material2OutlinedMZ.POWER_OFF, null, powerOffBtn),
+                                new SeparatorMenuItem(),
+                                item("Settings…", Material2OutlinedMZ.SETTINGS, "Shortcut+S", settingsBtn),
+                                snapshot,
+                                new SeparatorMenuItem(),
+                                item("Remove…", Material2OutlinedAL.DELETE, null, removeBtn));
+        machine.setOnShowing(e ->
+        {
+            VmItem vm = tree.selectedMachine();
+            snapshot.setDisable(!(vm != null && client != null && !busy.contains(vm.id())
+                                  && vm.accessibleProperty().get()));
+        });
+
+        CheckMenuItem dark = new CheckMenuItem("Dark Theme");
+        dark.selectedProperty().bindBidirectional(darkToggle.selectedProperty());
+        CheckMenuItem activity = new CheckMenuItem("Activity Panel");
+        activity.selectedProperty().bindBidirectional(activityToggle.selectedProperty());
+        CheckMenuItem inTitleBar = new CheckMenuItem("Menus in Title Bar");
+        inTitleBar.selectedProperty().bindBidirectional(titleBarMenus);
+        Menu view = new Menu("View", null, dark, activity, new SeparatorMenuItem(), inTitleBar);
+
+        MenuItem about = new MenuItem("About VirtualBoxFX", Icons.of(Material2OutlinedAL.INFO));
+        about.setOnAction(e -> showAbout());
+        Menu help = new Menu("Help", null, about);
+
+        MenuBar bar = new MenuBar(file, machine, view, help);
+        bar.getStyleClass().add("app-menu-bar");
+        return bar;
+    }
+
+    /** A menu item that fires source and is enabled exactly when source is. */
+    private static MenuItem item(String text, Ikon icon, String accelerator, Button source)
+    {
+        MenuItem item = new MenuItem(text, Icons.of(icon));
+        if (accelerator != null)
+            item.setAccelerator(KeyCombination.keyCombination(accelerator));
+        item.setOnAction(e -> source.fire());
+        item.disableProperty().bind(source.disableProperty());
+        return item;
+    }
+
+    private void showAbout()
+    {
+        Alert a = new Alert(Alert.AlertType.INFORMATION);
+        a.initOwner(getScene().getWindow());
+        a.setTitle("About VirtualBoxFX");
+        a.setHeaderText("VirtualBoxFX");
+        a.setGraphic(dialogIcon(Material2OutlinedAL.COMPUTER, Styles.ACCENT));
+        a.setContentText("A JavaFX virtual machine manager for VirtualBox.\n\n"
+                         + serverLabel.getText() + "\n"
+                         + "JavaFX " + System.getProperty("javafx.runtime.version") + ", Java " + Runtime.version());
+        a.showAndWait();
+    }
+
+    private ContextMenu buildContextMenu()
+    {
+        MenuItem start = new MenuItem("Start", Icons.of(Material2OutlinedMZ.PLAY_ARROW));
+        start.setOnAction(e -> startBtn.fire());
+        MenuItem snapshot = new MenuItem("Take Snapshot…", Icons.of(Material2OutlinedAL.ADD_A_PHOTO));
+        snapshot.setOnAction(e -> withMachine(this::takeSnapshot));
+        MenuItem settings = new MenuItem("Settings…", Icons.of(Material2OutlinedMZ.SETTINGS));
+        settings.setOnAction(e -> settingsBtn.fire());
+        MenuItem remove = new MenuItem("Remove…", Icons.of(Material2OutlinedAL.DELETE));
+        remove.setOnAction(e -> removeBtn.fire());
+        ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, snapshot, new SeparatorMenuItem(),
+                                          remove);
+        menu.setOnShowing(e ->
+        {
+            VmItem vm = tree.selectedMachine();
+            boolean usable = vm != null && client != null && !busy.contains(vm.id());
+            start.setDisable(startBtn.isDisabled());
+            snapshot.setDisable(!(usable && vm.accessibleProperty().get()));
+            settings.setDisable(settingsBtn.isDisabled());
+            remove.setDisable(removeBtn.isDisabled());
+        });
+        return menu;
+    }
+
+    private void updateActions()
+    {
+        VmItem vm = tree.selectedMachine();
+        VmState s = vm == null ? null : vm.stateProperty().get();
+        boolean connected = client != null;
+        boolean ok = vm != null && connected && !busy.contains(vm.id());
+        boolean accessible = ok && vm.accessibleProperty().get();
+        newBtn.setDisable(!connected);
+        startBtn.setDisable(!(accessible && s.canStart()));
+        acpiBtn.setDisable(!(accessible && s == VmState.RUNNING));
+        saveBtn.setDisable(!(accessible && (s == VmState.RUNNING || s == VmState.PAUSED)));
+        powerOffBtn.setDisable(!(accessible && s.isOnline()));
+        /* Like the Qt manager: only machines that are not running can be removed. */
+        removeBtn.setDisable(!(ok && (!vm.accessibleProperty().get() || s.canStart())));
+        /* Opens read-only, with the reason, when the machine cannot be changed now. */
+        settingsBtn.setDisable(!accessible);
+        refreshBtn.setDisable(!connected);
+        snapshots.updateActions();
+    }
+
+    private void updateActivityLabel()
+    {
+        long running = operations.runningCount();
+        activityToggle.setText(running == 0 ? "Activity" : "Activity (" + running + " running)");
     }
 
     private void applyTheme(boolean dark)
@@ -247,32 +679,41 @@ public final class ManagerView extends BorderPane
                                                 : new PrimerLight().getUserAgentStylesheet());
     }
 
-    private static StackPane placeholder(String text)
+    private boolean confirm(Ikon icon, String title, String header, String text, String yes)
     {
-        Label l = new Label(text);
-        l.getStyleClass().addAll(Styles.TITLE_4, Styles.TEXT_MUTED);
-        return new StackPane(l);
+        ButtonType ok = new ButtonType(yes, ButtonBar.ButtonData.OK_DONE);
+        Alert a = new Alert(Alert.AlertType.CONFIRMATION, text, ok, ButtonType.CANCEL);
+        a.setGraphic(dialogIcon(icon, icon == Material2OutlinedAL.DELETE_FOREVER ? Styles.DANGER : Styles.ACCENT));
+        a.initOwner(getScene().getWindow());
+        a.setTitle(title);
+        a.setHeaderText(header);
+        return a.showAndWait().filter(b -> b == ok).isPresent();
+    }
+
+    /** Large coloured icon for a dialog header. */
+    private static javafx.scene.Node dialogIcon(Ikon icon, String colorClass)
+    {
+        var node = Icons.of(icon, 40);
+        node.getStyleClass().addAll("dialog-icon", colorClass);
+        return node;
     }
 
     private static void showError(String header, Throwable t)
     {
-        Throwable cause = unwrap(t);
         Alert alert = new Alert(Alert.AlertType.ERROR);
         alert.setTitle("VirtualBoxFX");
         alert.setHeaderText(header);
-        String text = cause.getMessage() != null ? cause.getMessage() : cause.toString();
-        if (cause instanceof VBoxApiException e)
-            text += String.format("%n%nResult code: 0x%08X", e.resultCode());
-        alert.setContentText(text);
+        alert.setContentText(describe(t));
         alert.show();
     }
 
-    private static Throwable unwrap(Throwable t)
+    private static String describe(Throwable t)
     {
-        Function<Throwable, Boolean> wrapper = x -> x instanceof java.util.concurrent.CompletionException
-                                                    || x instanceof java.util.concurrent.ExecutionException;
-        while (wrapper.apply(t) && t.getCause() != null)
+        while ((t instanceof CompletionException || t instanceof ExecutionException) && t.getCause() != null)
             t = t.getCause();
-        return t;
+        String text = t.getMessage() != null ? t.getMessage() : t.toString();
+        if (t instanceof VBoxApiException e && e.resultCode() != 0)
+            text += String.format(" (0x%08X)", e.resultCode());
+        return text;
     }
 }

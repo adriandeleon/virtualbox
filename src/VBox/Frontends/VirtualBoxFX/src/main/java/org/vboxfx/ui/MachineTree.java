@@ -1,0 +1,324 @@
+package org.vboxfx.ui;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+
+import javafx.collections.ListChangeListener;
+import javafx.scene.control.Label;
+import javafx.scene.control.TreeCell;
+import javafx.scene.control.TreeItem;
+import javafx.scene.control.TreeView;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
+
+import org.kordamp.ikonli.javafx.FontIcon;
+import org.kordamp.ikonli.material2.Material2OutlinedAL;
+
+import atlantafx.base.theme.Styles;
+
+import org.vboxfx.model.GroupDefinitions;
+import org.vboxfx.model.GroupDefinitions.Child;
+import org.vboxfx.model.VmItem;
+import org.vboxfx.model.VmListModel;
+
+/**
+ * The machine list as a tree of VM groups (IMachine::groups), ordered and
+ * opened/closed like the Qt manager via GroupDefinitions. Groups come before
+ * machines, as in the Qt chooser. A machine in several groups appears in each.
+ */
+final class MachineTree extends TreeView<Object>
+{
+    /** A group row. */
+    record GroupNode(String path, String name, int machineCount) {}
+
+    private final VmListModel model;
+    private GroupDefinitions defs = GroupDefinitions.empty();
+    /** Groups the user opened or closed in this session; these win over the stored definitions. */
+    private final Map<String, Boolean> expandedOverride = new HashMap<>();
+    private String signature = "";
+
+    MachineTree(VmListModel model)
+    {
+        this.model = model;
+        getStyleClass().add("machine-tree");
+        setShowRoot(false);
+        setCellFactory(tv -> new MachineTreeCell());
+        model.items().addListener((ListChangeListener<VmItem>) c -> onModelChanged());
+        setRoot(new TreeItem<>(new GroupNode("/", "", 0)));
+    }
+
+    void setDefinitions(GroupDefinitions definitions)
+    {
+        defs = definitions;
+        rebuild();
+    }
+
+    /** Selects a Qt-style item definition ("m=uuid" / "g=/path"); returns false if not found. */
+    boolean select(String definition)
+    {
+        if (definition == null || definition.length() < 3)
+            return false;
+        boolean group = definition.startsWith("g=");
+        String key = definition.substring(2);
+        TreeItem<Object> found = find(getRoot(), group, key);
+        if (found == null)
+            return false;
+        for (TreeItem<Object> p = found.getParent(); p != null; p = p.getParent())
+            p.setExpanded(true);
+        getSelectionModel().select(found);
+        return true;
+    }
+
+    void selectFirstMachine()
+    {
+        TreeItem<Object> first = firstMachine(getRoot());
+        if (first != null)
+            getSelectionModel().select(first);
+    }
+
+    /** The selection in Qt LastItemSelected form, or null. */
+    String selectedDefinition()
+    {
+        TreeItem<Object> item = getSelectionModel().getSelectedItem();
+        if (item == null)
+            return null;
+        if (item.getValue() instanceof VmItem vm)
+            return GroupDefinitions.itemDefinition(false, vm.id());
+        return GroupDefinitions.itemDefinition(true, ((GroupNode) item.getValue()).path());
+    }
+
+    VmItem selectedMachine()
+    {
+        TreeItem<Object> item = getSelectionModel().getSelectedItem();
+        return item != null && item.getValue() instanceof VmItem vm ? vm : null;
+    }
+
+    GroupNode selectedGroup()
+    {
+        TreeItem<Object> item = getSelectionModel().getSelectedItem();
+        return item != null && item.getValue() instanceof GroupNode g ? g : null;
+    }
+
+    /** What the tree shows now, per group path, for GroupDefinitions.changedValues. */
+    Map<String, List<Child>> currentLayout()
+    {
+        Map<String, List<Child>> layout = new LinkedHashMap<>();
+        collectLayout(getRoot(), layout);
+        return layout;
+    }
+
+    GroupDefinitions definitions()
+    {
+        return defs;
+    }
+
+    /* ------------------------------------------------------------------ */
+
+    private void onModelChanged()
+    {
+        String sig = model.items().stream()
+                          .sorted(Comparator.comparing(VmItem::id))
+                          .map(i -> i.id() + "|" + i.nameProperty().get() + "|" + i.groupPaths())
+                          .collect(Collectors.joining(";"));
+        if (sig.equals(signature))
+        {
+            refresh(); /* Only state or details changed: redraw rows. */
+            return;
+        }
+        signature = sig;
+        rebuild();
+    }
+
+    private void rebuild()
+    {
+        String selected = selectedDefinition();
+
+        TreeSet<String> paths = new TreeSet<>();
+        paths.add("/");
+        for (VmItem vm : model.items())
+            for (String p : vm.groupPaths())
+                for (String q = p; !q.equals("/"); q = parentOf(q))
+                    paths.add(q);
+
+        TreeItem<Object> root = new TreeItem<>(new GroupNode("/", "", model.items().size()));
+        build(root, "/", paths);
+        root.setExpanded(true);
+        setRoot(root);
+
+        if (selected == null || !select(selected))
+            selectFirstMachine();
+    }
+
+    private void build(TreeItem<Object> parent, String path, TreeSet<String> paths)
+    {
+        List<String> subgroups = paths.stream().filter(p -> !p.equals("/") && parentOf(p).equals(path))
+                                      .map(MachineTree::nameOf)
+                                      .sorted(Comparator.comparingInt((String n) -> orderOf(defs.groupPosition(path, n)))
+                                                        .thenComparing(String.CASE_INSENSITIVE_ORDER))
+                                      .toList();
+        for (String name : subgroups)
+        {
+            String childPath = path.equals("/") ? "/" + name : path + "/" + name;
+            TreeItem<Object> item = new TreeItem<>(new GroupNode(childPath, name, countMachines(childPath)));
+            Boolean stored = defs.isOpened(path, name);
+            item.setExpanded(expandedOverride.getOrDefault(childPath, stored == null || stored));
+            item.expandedProperty().addListener((o, was, open) ->
+            {
+                expandedOverride.put(childPath, open);
+                refresh(); /* Swap the open/closed folder icon. */
+            });
+            build(item, childPath, paths);
+            parent.getChildren().add(item);
+        }
+
+        List<VmItem> machines = new ArrayList<>(model.items().stream().filter(vm -> vm.groupPaths().contains(path))
+                                                     .toList());
+        machines.sort(Comparator.comparingInt((VmItem vm) -> orderOf(defs.machinePosition(path, vm.id())))
+                                .thenComparing(vm -> vm.nameProperty().get(), String.CASE_INSENSITIVE_ORDER));
+        for (VmItem vm : machines)
+            parent.getChildren().add(new TreeItem<>(vm));
+    }
+
+    private int countMachines(String path)
+    {
+        String prefix = path + "/";
+        return (int) model.items().stream()
+                          .filter(vm -> vm.groupPaths().stream().anyMatch(p -> p.equals(path) || p.startsWith(prefix)))
+                          .count();
+    }
+
+    private static void collectLayout(TreeItem<Object> group, Map<String, List<Child>> layout)
+    {
+        GroupNode node = (GroupNode) group.getValue();
+        List<Child> children = new ArrayList<>();
+        for (TreeItem<Object> c : group.getChildren())
+        {
+            if (c.getValue() instanceof GroupNode g)
+            {
+                children.add(new Child(true, g.name(), c.isExpanded()));
+                collectLayout(c, layout);
+            }
+            else
+                children.add(new Child(false, ((VmItem) c.getValue()).id(), false));
+        }
+        layout.put(node.path(), children);
+    }
+
+    private static TreeItem<Object> find(TreeItem<Object> from, boolean group, String key)
+    {
+        for (TreeItem<Object> c : from.getChildren())
+        {
+            if (group && c.getValue() instanceof GroupNode g && g.path().equals(key))
+                return c;
+            if (!group && c.getValue() instanceof VmItem vm && vm.id().equalsIgnoreCase(key))
+                return c;
+            TreeItem<Object> deeper = find(c, group, key);
+            if (deeper != null)
+                return deeper;
+        }
+        return null;
+    }
+
+    private static TreeItem<Object> firstMachine(TreeItem<Object> from)
+    {
+        for (TreeItem<Object> c : from.getChildren())
+        {
+            if (c.getValue() instanceof VmItem)
+                return c;
+            TreeItem<Object> deeper = firstMachine(c);
+            if (deeper != null)
+                return deeper;
+        }
+        return null;
+    }
+
+    private static int orderOf(int position)
+    {
+        return position < 0 ? Integer.MAX_VALUE : position;
+    }
+
+    static String parentOf(String path)
+    {
+        int i = path.lastIndexOf('/');
+        return i <= 0 ? "/" : path.substring(0, i);
+    }
+
+    private static String nameOf(String path)
+    {
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+
+    /** Group rows show name and machine count; machine rows a state dot, name, and state. */
+    private static final class MachineTreeCell extends TreeCell<Object>
+    {
+        private final StackPane osHolder = new StackPane();
+        private final Label name = new Label();
+        private final Label detail = new Label();
+        private final HBox vmBox;
+        private final FontIcon folder = Icons.of(Material2OutlinedAL.FOLDER);
+        private final Label groupName = new Label();
+        private final Label groupCount = new Label();
+        private final HBox groupBox;
+
+        MachineTreeCell()
+        {
+            name.getStyleClass().add(Styles.TEXT_BOLD);
+            detail.getStyleClass().addAll(Styles.TEXT_SMALL, Styles.TEXT_MUTED);
+            vmBox = new HBox(osHolder, new VBox(2, name, detail));
+            vmBox.getStyleClass().add("vm-cell");
+
+            groupName.getStyleClass().add(Styles.TEXT_BOLD);
+            groupCount.getStyleClass().addAll(Styles.TEXT_SMALL, Styles.TEXT_MUTED);
+            folder.getStyleClass().add("group-icon");
+            groupBox = new HBox(8, folder, groupName, groupCount);
+            groupBox.getStyleClass().add("group-cell");
+        }
+
+        @Override
+        protected void updateItem(Object value, boolean empty)
+        {
+            super.updateItem(value, empty);
+            if (empty || value == null)
+            {
+                setGraphic(null);
+                return;
+            }
+            if (value instanceof GroupNode g)
+            {
+                TreeItem<Object> ti = getTreeItem();
+                folder.setIconCode(ti != null && ti.isExpanded() ? Material2OutlinedAL.FOLDER_OPEN
+                                                                 : Material2OutlinedAL.FOLDER);
+                groupName.setText(g.name());
+                groupCount.setText(g.machineCount() == 1 ? "1 machine" : g.machineCount() + " machines");
+                setGraphic(groupBox);
+                return;
+            }
+            VmItem vm = (VmItem) value;
+            name.setText(vm.nameProperty().get());
+            String detailText = vm.stateProperty().get().label();
+            if (vm.accessibleProperty().get())
+                detailText += "  ·  " + formatMemory(vm.memoryMbProperty().get()) + "  ·  "
+                              + vm.cpuCountProperty().get() + (vm.cpuCountProperty().get() == 1 ? " CPU" : " CPUs");
+            detail.setText(detailText);
+            osHolder.getChildren().setAll(Icons.machine(vm, 30));
+            setGraphic(vmBox);
+        }
+    }
+
+    static String formatMemory(long mb)
+    {
+        if (mb >= 1024 && mb % 512 == 0)
+        {
+            double gb = mb / 1024.0;
+            return (gb == Math.rint(gb) ? String.valueOf((long) gb) : String.valueOf(gb)) + " GB";
+        }
+        return mb + " MB";
+    }
+}

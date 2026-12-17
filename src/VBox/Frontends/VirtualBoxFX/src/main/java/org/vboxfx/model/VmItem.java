@@ -3,9 +3,11 @@ package org.vboxfx.model;
 import java.util.List;
 
 import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.IntegerProperty;
 import javafx.beans.property.LongProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.property.SimpleIntegerProperty;
 import javafx.beans.property.SimpleLongProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
@@ -29,6 +31,11 @@ public final class VmItem
     private final StringProperty description = new SimpleStringProperty();
     private final StringProperty settingsFile = new SimpleStringProperty();
     private final StringProperty accessError = new SimpleStringProperty();
+    private final LongProperty snapshotCount = new SimpleLongProperty();
+    private final StringProperty currentSnapshotName = new SimpleStringProperty();
+    private final BooleanProperty currentStateModified = new SimpleBooleanProperty();
+    /** Bumped on every update from VBoxSVC, so views like the snapshot tree know to re-read. */
+    private final IntegerProperty revision = new SimpleIntegerProperty();
 
     public VmItem(VmInfo info)
     {
@@ -49,6 +56,10 @@ public final class VmItem
         description.set(info.description());
         settingsFile.set(info.settingsFile());
         accessError.set(info.accessError());
+        snapshotCount.set(info.snapshotCount());
+        currentSnapshotName.set(info.currentSnapshotName());
+        currentStateModified.set(info.currentStateModified());
+        revision.set(revision.get() + 1);
     }
 
     public String id() { return id; }
@@ -63,6 +74,17 @@ public final class VmItem
     public StringProperty descriptionProperty() { return description; }
     public StringProperty settingsFileProperty() { return settingsFile; }
     public StringProperty accessErrorProperty() { return accessError; }
+    public LongProperty snapshotCountProperty() { return snapshotCount; }
+    public StringProperty currentSnapshotNameProperty() { return currentSnapshotName; }
+    public BooleanProperty currentStateModifiedProperty() { return currentStateModified; }
+    public IntegerProperty revisionProperty() { return revision; }
+
+    /** The machine's groups, with "/" for machines in no group. */
+    public List<String> groupPaths()
+    {
+        List<String> g = groups.get();
+        return g == null || g.isEmpty() ? List.of("/") : g;
+    }
 
     /** Group path for display: "/" is the root group and is shown as nothing. */
     public String groupLabel()

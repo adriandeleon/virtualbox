@@ -14,7 +14,7 @@ import org.vboxfx.api.VmState;
 public final class VmListModel
 {
     private final ObservableList<VmItem> items = FXCollections.observableArrayList(
-            item -> new javafx.beans.Observable[] { item.nameProperty(), item.stateProperty() });
+            item -> new javafx.beans.Observable[] { item.nameProperty(), item.stateProperty(), item.groupsProperty() });
     private final Map<String, VmItem> byId = new HashMap<>();
 
     public ObservableList<VmItem> items() { return items; }
@@ -62,4 +62,6 @@ public final class VmListModel
     }
 
     public boolean contains(String id) { return byId.containsKey(id); }
+
+    public VmItem get(String id) { return byId.get(id); }
 }
