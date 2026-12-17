@@ -879,14 +879,14 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return box;
     }
 
-    private static Label muted(String text)
+    static Label muted(String text)
     {
         Label l = new Label(text);
         l.getStyleClass().add(Styles.TEXT_MUTED);
         return l;
     }
 
-    private static <T> TableColumn<T, String> column(String title, double width,
+    static <T> TableColumn<T, String> column(String title, double width,
                                                      java.util.function.Function<T, String> value)
     {
         TableColumn<T, String> c = new TableColumn<>(title);
@@ -896,7 +896,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
     }
 
     /** A spinner that also takes typed values as they are typed, not only on Enter. */
-    private static Spinner<Integer> intSpinner(long min, long max, long value, int step)
+    static Spinner<Integer> intSpinner(long min, long max, long value, int step)
     {
         int lo = (int) Math.min(min, value), hi = (int) Math.max(max, value);
         Spinner<Integer> s = new Spinner<>(new SpinnerValueFactory.IntegerSpinnerValueFactory(lo, hi, (int) value, step));

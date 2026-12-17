@@ -30,6 +30,21 @@ launches the existing Qt `VirtualBoxVM` window via
   Only the settings that changed are written, under one write lock; if
   VBoxSVC refuses any of them, none is kept (`discardSettings`). A machine
   that is running, saved or locked opens read-only, with the reason.
+- **Tools** (Phase 3), a separate window from the toolbar or the Tools menu
+  (Ctrl+D, Ctrl+H, Ctrl+T as in the Qt manager):
+  - *Media*: hard disks, optical and floppy images, with snapshot
+    differencing disks under their parent and the machines using each.
+    Add an existing image, create a disk (VDI, VMDK or VHD by extension,
+    dynamic or pre-allocated), grow a disk, release it from the machines
+    using it now (snapshots keep theirs), remove it from the list or delete
+    its file. Media are checked (`refreshState`) when listed, as the Qt GUI
+    does; Main reports them inaccessible until then.
+  - *Networks*: create, change and remove NAT networks (name, IPv4 prefix,
+    DHCP); create, change (address, mask, DHCP server) and remove host-only
+    interfaces.
+  - *Extension Packs*: the installed packs and whether they are usable.
+  Mistakes are listed in words before anything is sent. Results show in the
+  window's status line and the Activity panel.
 - **Remove**: Remove Only, or Delete All Files (settings, logs, snapshots, hard
   disks; ISO images are kept). Running machines cannot be removed.
 - **Activity** panel: every operation with its progress; failures show their
@@ -120,13 +135,16 @@ have (`os_linux22.png`), fall back to `os_other.png`.
 org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    (versioned package: it changes with every API bump).
                    VmInfo / VmEvent / VmState / SnapshotInfo / OsTypeInfo /
-                   NewVmSpec / MachineSettings / SettingsOptions are plain
-                   values for the UI.
+                   NewVmSpec / MachineSettings / SettingsOptions / MediumInfo /
+                   MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo
+                   are plain values for the UI.
 org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
                    GroupDefinitions: the Qt group layout format (unit-tested)
                    SettingsCheck: settings validation, in words (unit-tested)
+                   ToolsCheck: disk, NAT and host-only validation (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
-                   OperationsPane, NewVmDialog, SettingsDialog, DevCapture
+                   OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
+                   MediaPane, NetworksPane, DevCapture
 ```
 
 Threading: every Main call, including event polling, runs on one
@@ -179,6 +197,33 @@ Phase 2 (2026-12-17), same method:
 | Machine with the settings above | Boots (EFI, TPM 2.0) |
 | `mvn test` | 9 tests pass (4 for SettingsCheck) |
 
+Phase 3 (2026-12-17), same method:
+
+| Check | Result |
+|---|---|
+| List all media (none registered) | 5 ms |
+| Create 1 GB VDI / 8 MB pre-allocated VMDK | 22 ms / 108 ms |
+| Grow to 2 GB / shrink | 3 ms / refused: "Shrinking is not yet supported" |
+| Same file name again | Refused (`VERR_ALREADY_EXISTS`) |
+| After a snapshot | Base shows "fxp3-Media (snapshot)", the differencing disk under it shows "fxp3-Media" |
+| Remove a disk still in use | Refused: "… still attached to 1 virtual machines" |
+| Release an ISO also used by a snapshot | Ejected, drive kept; the snapshot still lists it |
+| Release a hard disk, then delete it | Detached; file gone and unregistered |
+| Remove a floppy image | Unregistered; file kept |
+| NAT network create / rename + new prefix + DHCP off | 9 ms; read back equal, gateway follows the prefix |
+| NAT network with a name already in use | Refused by `VBoxClient` (Main accepts it, see below) |
+| Create a host-only interface | Fails here: "failed to open /dev/vboxnetctl: Permission denied" (driverless build) |
+| Extension packs | Lists the build's VBoxDTrace pack as usable |
+| `mvn test` | 13 tests pass (4 for ToolsCheck) |
+
+Main accepts a second NAT network with an existing name unless a running
+machine uses the first one: `VirtualBox::i_registerNATNetwork` tests the
+name's reference count, not whether the name exists. `VBoxClient` checks
+the name itself.
+
+Main also reports a resized disk's old size until `refreshState()`, so
+`resizeMedium` calls it, as VBoxManage does before showing a medium.
+
 This dev build runs without the vboxdrv kernel driver, so a VM with a bridged
 adapter does not start here ("Cannot attach to 'HostInterfaceNetworking-…'
 in driverless mode"); internal networking uses the same driver. The dialog
@@ -205,5 +250,11 @@ the dialog's controls); a Qt manager and this one changing the layout at the sam
   serial ports, USB device filters, remote display, recording, disk
   encryption, CPU and acceleration details, changes while the VM runs
   (the Qt GUI allows some, such as shared folders and network attachment).
-- Not yet: media manager, network manager, import/export, drag and drop
-  between groups, translations, packaging (jlink).
+- Tools not yet: copying, moving or compacting disks, changing a disk's type
+  (normal, immutable, …), NAT port forwarding and IPv6, host-only networks
+  on macOS (`IHostOnlyNetwork`), installing extension packs (it needs
+  administrator rights through a helper), cloud profiles.
+- Host-only interface changes (create, edit, remove) are untested here: this
+  build cannot load the vboxnetadp driver.
+- Not yet: import/export, drag and drop between groups, translations,
+  packaging (jlink).
