@@ -466,7 +466,15 @@ void UISettingsSelectorListWidget::sltHandleItemPainted(QListWidgetItem *pItem, 
     const QIcon itemIcon = pItem->icon();
     const qreal fDpr = m_pListWidget->window() && m_pListWidget->window()->windowHandle()
                      ? m_pListWidget->window()->windowHandle()->devicePixelRatio() : 1;
-    const QPixmap itemPixmap = itemIcon.pixmap(QSize(iIconSize, iIconSize), fDpr);
+    QPixmap itemPixmap = itemIcon.pixmap(QSize(iIconSize, iIconSize), fDpr);
+    /* On the selected item the accent-coloured icon would vanish into the highlight,
+     * so draw its shape in the same colour as the item name instead: */
+    if (m_pListWidget->currentItem() == pItem)
+    {
+        QPainter tintPainter(&itemPixmap);
+        tintPainter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        tintPainter.fillRect(itemPixmap.rect(), suitableForegroundColor(pal, backColor));
+    }
     pPainter->save();
     pPainter->translate(itemRectangle.topLeft());
     pPainter->drawPixmap(itemPixmapRect, itemPixmap);
