@@ -267,6 +267,9 @@ private:
 
         /** Updates toolbar. */
         void updateToolbar();
+        /** Adds the current machine's actions to the tool-bar: Start or Show first, then Settings, then
+          * Discard if there is a saved state, or Terminate for a cloud machine if @a fWithCloudTerminate. */
+        void addMachineToolBarActions(bool fWithCloudTerminate);
 
         /** Cleanups connections. */
         void cleanupConnections();
