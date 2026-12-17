@@ -291,6 +291,12 @@ public:
     /** Defines @a strName. */
     void setName(const QString &strName);
 
+    /** Filters out contents, see UIEditor::filterOut().
+      * In basic mode, the advanced options of this page can be shown on request. */
+    virtual void filterOut(bool fExpertMode,
+                           const QString &strFilter,
+                           const QMap<QString, QVariant> &flags) RT_OVERRIDE;
+
 protected:
 
     /** Handles paint @a pEvent. */
@@ -301,10 +307,16 @@ private slots:
     /** Handles translation event. */
     virtual void sltRetranslateUI() RT_OVERRIDE RT_FINAL;
 
+    /** Handles the advanced options link being activated: shows or hides them. */
+    void sltToggleAdvancedOptions();
+
 private:
 
     /** Prepares all. */
     void prepare();
+
+    /** Updates the advanced options link text and visibility. */
+    void updateAdvancedLink();
 
     /** Holds the page reference. */
     UISettingsPage *m_pPage;
@@ -318,6 +330,15 @@ private:
     QWidget *m_pWidget;
     /** Holds the contents layout instance. */
     QLayout *m_pLayout;
+    /** Holds the label with the link showing or hiding the advanced options. */
+    QLabel  *m_pLabelAdvanced;
+
+    /** Holds whether the dialog asked for expert mode at the last filtering. */
+    bool     m_fExpertModeRequested;
+    /** Holds the filter the dialog asked for at the last filtering. */
+    QString  m_strFilter;
+    /** Holds whether the advanced options of this page are shown in basic mode. */
+    bool     m_fShowAdvanced;
 };
 
 #endif /* !FEQT_INCLUDED_SRC_settings_UISettingsPage_h */

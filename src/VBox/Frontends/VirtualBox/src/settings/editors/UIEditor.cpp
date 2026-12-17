@@ -126,6 +126,17 @@ void UIEditor::filterOut(bool fExpertMode, const QString &strFilter, const QMap<
     handleFilterChange();
 }
 
+bool UIEditor::hasExpertOnlyEditors() const
+{
+    /* Containers follow their children, so only the leaves decide: */
+    foreach (UIEditor *pEditor, m_editors)
+        if (  pEditor->m_editors.isEmpty()
+            ? !pEditor->m_fShowInBasicMode
+            : pEditor->hasExpertOnlyEditors())
+            return true;
+    return false;
+}
+
 QStringList UIEditor::description() const
 {
     QStringList result;

@@ -174,8 +174,23 @@ UISettingsPageFrame::UISettingsPageFrame(UISettingsPage *pPage, QWidget *pParent
     , m_pLabelName(0)
     , m_pWidget(0)
     , m_pLayout(0)
+    , m_pLabelAdvanced(0)
+    , m_fExpertModeRequested(true)
+    , m_fShowAdvanced(false)
 {
     prepare();
+}
+
+void UISettingsPageFrame::filterOut(bool fExpertMode, const QString &strFilter, const QMap<QString, QVariant> &flags)
+{
+    /* Remember the request, to repeat it when the advanced options are toggled: */
+    m_fExpertModeRequested = fExpertMode;
+    m_strFilter = strFilter;
+
+    /* In basic mode the page shows its advanced options too if asked to: */
+    UIEditor::filterOut(fExpertMode || m_fShowAdvanced, strFilter, flags);
+
+    updateAdvancedLink();
 }
 
 void UISettingsPageFrame::setName(const QString &strName)
@@ -190,7 +205,25 @@ void UISettingsPageFrame::setName(const QString &strName)
 
 void UISettingsPageFrame::sltRetranslateUI()
 {
-    // No NLS tags for now; We are receiving our name through the getter.
+    // No NLS tags for the name; We are receiving it through the getter.
+    updateAdvancedLink();
+}
+
+void UISettingsPageFrame::sltToggleAdvancedOptions()
+{
+    m_fShowAdvanced = !m_fShowAdvanced;
+    filterOut(m_fExpertModeRequested, m_strFilter, m_flags);
+}
+
+void UISettingsPageFrame::updateAdvancedLink()
+{
+    if (!m_pLabelAdvanced)
+        return;
+
+    /* Offer the link only in basic mode, when not searching, and if the page has advanced options at all: */
+    m_pLabelAdvanced->setVisible(!m_fExpertModeRequested && m_strFilter.isEmpty() && hasExpertOnlyEditors());
+    m_pLabelAdvanced->setText(QString("<a href=\"#advanced\">%1</a>")
+                              .arg(m_fShowAdvanced ? tr("Hide advanced options") : tr("Show advanced options")));
 }
 
 void UISettingsPageFrame::paintEvent(QPaintEvent *pPaintEvent)
@@ -271,5 +304,19 @@ void UISettingsPageFrame::prepare()
             }
             pLayoutMain->addWidget(m_pWidget);
         }
+
+        /* Create advanced options label: */
+        m_pLabelAdvanced = new QLabel(this);
+        if (m_pLabelAdvanced)
+        {
+            m_pLabelAdvanced->setTextFormat(Qt::RichText);
+            m_pLabelAdvanced->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+            m_pLabelAdvanced->setVisible(false);
+            connect(m_pLabelAdvanced, &QLabel::linkActivated, this, &UISettingsPageFrame::sltToggleAdvancedOptions);
+            pLayoutMain->addWidget(m_pLabelAdvanced);
+        }
     }
+
+    /* Translate finally: */
+    sltRetranslateUI();
 }
