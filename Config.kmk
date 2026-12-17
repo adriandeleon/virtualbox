@@ -9670,6 +9670,8 @@ ifndef VBOX_SVN_REV
  else
   ifneq ($(VBOX_GIT_DEP),)
 	-$(REDIRECT) -E 'LC_ALL=C' -wo $@.tmp -- $(GIT) log -1 $(PATH_ROOT)
+  # Append fallback for HEAD commits lacking the sync trailer (e.g. local merges).
+	$(QUIET)$(APPEND) $@.tmp 'svn:sync-xref-src-repo-rev: r$(VBOX_SVN_REV_FALLBACK)'
 	$(SED) -e 's/^[ \t]*//' -e '/svn:sync-xref-src-repo-rev\: r/!d' -e 's/svn:sync-xref-src-repo-rev\: r*/export VBOX_SVN_REV=/; t a; :a q' --output $@ $@.tmp
 	$(QUIET)$(RM) -f $@.tmp
   else
