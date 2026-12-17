@@ -74,6 +74,12 @@ public:
         ULONG snapshotCount() const { return m_cSnaphot; }
     /** @} */
 
+    /** @name Hardware attributes.
+      * @{ */
+        /** Returns cached short hardware summary, like "4 GB · 2 CPUs". */
+        QString hardwareSummary() const { return m_strHardwareSummary; }
+    /** @} */
+
     /** @name State attributes.
       * @{ */
         /** Returns cached machine state. */
@@ -148,6 +154,16 @@ private:
         QDateTime  m_lastStateChange;
         /** Holds cached snapshot children count. */
         ULONG      m_cSnaphot;
+    /** @} */
+
+    /** @name Hardware attributes.
+      * @{ */
+        /** Holds cached base memory size in megabytes. */
+        ULONG    m_cMemorySizeMB;
+        /** Holds cached virtual CPU count. */
+        ULONG    m_cCPUs;
+        /** Holds cached short hardware summary. */
+        QString  m_strHardwareSummary;
     /** @} */
 
     /** @name State attributes.

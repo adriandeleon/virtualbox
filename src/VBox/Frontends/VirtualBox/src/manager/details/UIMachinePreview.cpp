@@ -59,6 +59,7 @@ UIMachinePreview::UIMachinePreview(QIGraphicsWidget *pParent)
     , m_iMargin(0)
     , m_enmPreset(AspectRatioPreset_16x9)
     , m_pPreviewImg(0)
+    , m_fShowRunHint(false)
 {
     prepare();
 }
@@ -175,8 +176,12 @@ void UIMachinePreview::paint(QPainter *pPainter, const QStyleOptionGraphicsItem*
         /* Paint preview name: */
         QFont font = pPainter->font();
         font.setBold(true);
-        int fFlags = Qt::AlignCenter | Qt::TextWordWrap;
-        float h = m_vRect.size().height() * .2;
+        int fFlags = (m_fShowRunHint ? Qt::AlignHCenter | Qt::AlignBottom : Qt::AlignCenter) | Qt::TextWordWrap;
+        /* The name takes the upper part of the screen if there is a hint to show below: */
+        const QRect nameRect = m_fShowRunHint
+                             ? QRect(m_vRect.topLeft(), QSize(m_vRect.width(), (int)(m_vRect.height() * .62)))
+                             : m_vRect;
+        float h = nameRect.size().height() * (m_fShowRunHint ? .32 : .2);
         QRect r;
         /* Make a little magic to find out if the given text fits into our rectangle.
          * Decrease the font pixel size as long as it doesn't fit. */
@@ -186,11 +191,25 @@ void UIMachinePreview::paint(QPainter *pPainter, const QStyleOptionGraphicsItem*
             h = h * .8;
             font.setPixelSize((int)h);
             pPainter->setFont(font);
-            r = pPainter->boundingRect(m_vRect, fFlags, m_strPreviewName);
+            r = pPainter->boundingRect(nameRect, fFlags, m_strPreviewName);
         }
-        while ((r.height() > m_vRect.height() || r.width() > m_vRect.width()) && cMax-- != 0);
+        while ((r.height() > nameRect.height() || r.width() > nameRect.width()) && cMax-- != 0);
         pPainter->setPen(Qt::white);
-        pPainter->drawText(m_vRect, fFlags, m_strPreviewName);
+        pPainter->drawText(nameRect, fFlags, m_strPreviewName);
+
+        /* Explain the empty screen under the name for a VM which is not running: */
+        if (m_fShowRunHint)
+        {
+            QFont hintFont = pPainter->font();
+            hintFont.setBold(false);
+            hintFont.setPixelSize(qMax(9, (int)(m_vRect.height() * .11)));
+            pPainter->setFont(hintFont);
+            pPainter->setPen(QColor(255, 255, 255, 170));
+            const QRect hintRect(m_vRect.left(), nameRect.bottom() + 1,
+                                 m_vRect.width(), m_vRect.bottom() - nameRect.bottom());
+            pPainter->drawText(hintRect, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap,
+                               tr("Preview appears when the VM runs"));
+        }
     }
 }
 
@@ -510,6 +529,13 @@ void UIMachinePreview::restart()
 {
     /* Fetch the latest machine-state: */
     KMachineState enmMachineState = m_comMachine.isNull() ? KMachineState_Null : m_comMachine.GetState();
+
+    /* Only a VM which is switched off has no screen to show yet: */
+    m_fShowRunHint =    !m_comMachine.isNull()
+                     && m_comMachine.GetAccessible()
+                     && (   enmMachineState == KMachineState_PoweredOff
+                         || enmMachineState == KMachineState_Aborted
+                         || enmMachineState == KMachineState_Teleported);
 
     /* Reopen session if necessary: */
     if (m_comSession.GetState() == KSessionState_Locked)

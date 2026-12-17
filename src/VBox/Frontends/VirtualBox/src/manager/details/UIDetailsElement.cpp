@@ -518,6 +518,14 @@ void UIDetailsElement::sltHandleAnchorClicked(const QString &strAnchor)
     const QString strRole = strAnchor.section(',', 0, 0);
     QString strData = strAnchor.section(',', 1);
 
+    /* Action anchors of empty sections open the settings page that fixes them,
+     * like a click on the element header does; the data names the page: */
+    if (strRole == "#action_settings")
+    {
+        emit sigLinkClicked(QString("#%1").arg(strData.section(',', 0, 0)), QString(), machine().GetId());
+        return;
+    }
+
     /* Hack anchor data, just for editor representation: */
     strData.replace("&lt;", "<").replace("&gt;", ">");
 

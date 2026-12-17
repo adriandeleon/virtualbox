@@ -566,6 +566,7 @@ UITextTable UIDetailsGenerator::generateMachineInformationStorage(CMachine &comM
     }
 
     /* Iterate over all the machine controllers: */
+    bool fAttachmentFound = false;
     foreach (const CStorageController &comController, comMachine.GetStorageControllers())
     {
         /* Add controller information: */
@@ -638,11 +639,30 @@ UITextTable UIDetailsGenerator::generateMachineInformationStorage(CMachine &comM
         /* Iterate over the sorted map: */
         const QList<StorageSlot> storageSlots = attachmentsMap.keys();
         const QList<QString> storageInfo = attachmentsMap.values();
+        if (!storageSlots.isEmpty())
+            fAttachmentFound = true;
         for (int i = 0; i < storageSlots.size(); ++i)
             table << UITextTableLine(QString("  ") + gpConverter->toString(storageSlots[i]), storageInfo[i]);
     }
-    if (table.isEmpty())
-        table << UITextTableLine(QApplication::translate("UIDetails", "Not Attached", "details (storage)"), QString());
+    /* Nothing attached at all, controllers alone do not count: */
+    if (!fAttachmentFound)
+    {
+        table.clear();
+        /* Say what is missing and offer the fix where hard disks and optical drives are both shown: */
+        if (   fLink
+            && (fOptions & UIExtraDataMetaDefs::DetailsElementOptionTypeStorage_HardDisks)
+            && (fOptions & UIExtraDataMetaDefs::DetailsElementOptionTypeStorage_OpticalDevices))
+        {
+            table << UITextTableLine(QApplication::translate("UIDetails", "No disk or optical drive attached, so this VM has nothing to boot from.",
+                                                             "details (storage)"), QString());
+            table << UITextTableLine(QString("<a href=#action_settings,storage,disk>%1</a>   <a href=#action_settings,storage,iso>%2</a>")
+                                         .arg(QApplication::translate("UIDetails", "Add disk", "details (storage)"),
+                                              QApplication::translate("UIDetails", "Insert ISO", "details (storage)")),
+                                     QString());
+        }
+        else
+            table << UITextTableLine(QApplication::translate("UIDetails", "Not Attached", "details (storage)"), QString());
+    }
 
     return table;
 }
@@ -1036,7 +1056,8 @@ UITextTable UIDetailsGenerator::generateMachineInformationUSB(CMachine &comMachi
 }
 
 UITextTable UIDetailsGenerator::generateMachineInformationSharedFolders(CMachine &comMachine,
-                                                                        const UIExtraDataMetaDefs::DetailsElementOptionTypeSharedFolders &fOptions)
+                                                                        const UIExtraDataMetaDefs::DetailsElementOptionTypeSharedFolders &fOptions,
+                                                                        bool fLink /* = true */)
 {
     Q_UNUSED(fOptions);
 
@@ -1055,6 +1076,10 @@ UITextTable UIDetailsGenerator::generateMachineInformationSharedFolders(CMachine
     const ulong uCount = comMachine.GetSharedFolders().size();
     if (uCount > 0)
         table << UITextTableLine(QApplication::translate("UIDetails", "Shared Folders", "details (shared folders)"), QString::number(uCount));
+    else if (fLink)
+        table << UITextTableLine(QString("<a href=#action_settings,sharedFolders,add>%1</a>")
+                                     .arg(QApplication::translate("UIDetails", "Add a shared folder", "details (shared folders)")),
+                                 QString());
     else
         table << UITextTableLine(QApplication::translate("UIDetails", "None", "details (shared folders)"), QString());
 
@@ -1214,7 +1239,9 @@ UITextTable UIDetailsGenerator::generateMachineInformationDescription(CMachine &
     if (!strDescription.isEmpty())
         table << UITextTableLine(strDescription, QString());
     else
-        table << UITextTableLine(QApplication::translate("UIDetails", "None", "details (description)"), QString());
+        table << UITextTableLine(QString("<a href=#action_settings,description%%m_pEditorDescription,add>%1</a>")
+                                     .arg(QApplication::translate("UIDetails", "Add a description", "details (description)")),
+                                 QString());
 
     return table;
 }

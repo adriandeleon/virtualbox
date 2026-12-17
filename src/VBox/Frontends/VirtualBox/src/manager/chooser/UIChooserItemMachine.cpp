@@ -879,7 +879,7 @@ void UIChooserItemMachine::updateStateTextSize()
 {
     /* Get new state-text and state-text size: */
     AssertPtrReturnVoid(cache());
-    const QSize stateTextSize = textSize(m_stateTextFont, model()->paintDevice(), cache()->machineStateName());
+    const QSize stateTextSize = textSize(m_stateTextFont, model()->paintDevice(), stateText());
 
     /* Update linked values: */
     if (m_stateTextSize != stateTextSize)
@@ -887,6 +887,16 @@ void UIChooserItemMachine::updateStateTextSize()
         m_stateTextSize = stateTextSize;
         updateGeometry();
     }
+}
+
+QString UIChooserItemMachine::stateText() const
+{
+    /* Local machines also show memory and CPU count after the state: */
+    QString strStateText = cache()->machineStateName();
+    if (   cacheType() == UIVirtualMachineItemType_Local
+        && !cache()->toLocal()->hardwareSummary().isEmpty())
+        strStateText += QStringLiteral(" \u00b7 ") + cache()->toLocal()->hardwareSummary();
+    return strStateText;
 }
 
 void UIChooserItemMachine::paintBackground(QPainter *pPainter, const QRect &rectangle)
@@ -1175,13 +1185,22 @@ void UIChooserItemMachine::paintMachineInfo(QPainter *pPainter, const QRect &rec
                 /* Prepare variables: */
                 int iMachineStatePixmapX = iMiddleColumnIndent;
                 int iMachineStatePixmapY = iBottomLineIndent;
+                /* On the selected item the state icon would fade into the highlight,
+                 * so draw its shape in the same colour as the text instead: */
+                QPixmap statePixmap = m_statePixmap;
+                if (model()->selectedItems().contains(this))
+                {
+                    QPainter tintPainter(&statePixmap);
+                    tintPainter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+                    tintPainter.fillRect(statePixmap.rect(), pPainter->pen().color());
+                }
                 /* Paint state pixmap: */
                 paintPixmap(/* Painter: */
                             pPainter,
                             /* Point to paint in: */
                             QPoint(iMachineStatePixmapX, iMachineStatePixmapY),
                             /* Pixmap to paint: */
-                            m_statePixmap);
+                            statePixmap);
             }
 
             /* Calculate indents: */
@@ -1205,7 +1224,7 @@ void UIChooserItemMachine::paintMachineInfo(QPainter *pPainter, const QRect &rec
                           /* Paint device: */
                           model()->paintDevice(),
                           /* Text to paint: */
-                          cache()->machineStateName());
+                          stateText());
             }
         }
     }
