@@ -130,7 +130,8 @@ public:
     /** Passes the @p fError to QILineEdit::mark(bool) effectively marking it for error. */
     void markNameEditor(bool fError, const QString &strErrorMessage, const QString &strNoErrorMessage);
     /** Passes the @p fError and @a strErrorMessage to UIFilePathSelector::mark(bool)
-      *  effectively changing the background color and error-text. */
+      *  effectively changing the background color and error-text.
+      *  Hides the marker instead while no image is selected. */
     void markImageEditor(bool fError, const QString &strErrorMessage, const QString &strNoErrorMessage);
 
     /** @p names and @p indices are parallel array storing edition names and their indices, respectively.*/

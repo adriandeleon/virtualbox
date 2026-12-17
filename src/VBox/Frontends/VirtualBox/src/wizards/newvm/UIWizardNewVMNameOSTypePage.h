@@ -59,6 +59,8 @@ namespace UIWizardNewVMNameOSTypeCommon
     bool checkISOFile(const QString &strPath);
     void setUnattendedCheckBoxEnable(QCheckBox *pUnattendedCheckBox,
                                      const QString &strISOPath, bool fIsUnattendedInstallSupported);
+    /** Sets the tool-tip of @a pUnattendedCheckBox, explaining what is missing while it is disabled. */
+    void updateUnattendedCheckBoxToolTip(QCheckBox *pUnattendedCheckBox);
 }
 
 /** 1st page of the New Virtual Machine wizard (basic extension). */
