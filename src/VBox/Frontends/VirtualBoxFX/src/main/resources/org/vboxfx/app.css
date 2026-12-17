@@ -54,3 +54,50 @@
     -fx-background-color: transparent;
     -fx-border-width: 0;
 }
+
+/* ---- Icons (Ikonli font icons follow the theme's colours) ---- */
+.ikonli-font-icon {
+    -fx-icon-size: 16px;
+    -fx-icon-color: -color-fg-default;
+}
+.tool-bar .button .ikonli-font-icon,
+.tool-bar .toggle-button .ikonli-font-icon {
+    -fx-icon-size: 18px;
+}
+.button.flat.accent .ikonli-font-icon  { -fx-icon-color: -color-accent-fg; }
+.button.flat.success .ikonli-font-icon { -fx-icon-color: -color-success-fg; }
+.button.flat.danger .ikonli-font-icon  { -fx-icon-color: -color-danger-fg; }
+.button:disabled .ikonli-font-icon     { -fx-opacity: 0.45; }
+.toggle-button:selected .ikonli-font-icon { -fx-icon-color: -color-fg-emphasis; }
+
+.detail-key .ikonli-font-icon,
+.group-icon,
+.snapshot-icon {
+    -fx-icon-color: -color-fg-muted;
+    -fx-icon-size: 18px;
+}
+.group-icon { -fx-icon-color: -color-accent-fg; }
+.snapshot-icon.current { -fx-icon-color: -color-accent-fg; }
+.details-title .ikonli-font-icon { -fx-icon-color: -color-accent-fg; }
+.empty-state .ikonli-font-icon { -fx-icon-color: -color-fg-subtle; }
+
+.dialog-icon         { -fx-icon-size: 40px; }
+.dialog-icon.accent  { -fx-icon-color: -color-accent-fg; }
+.dialog-icon.danger  { -fx-icon-color: -color-danger-fg; }
+
+.op-icon            { -fx-icon-size: 20px; }
+.op-icon.running    { -fx-icon-color: -color-accent-fg; }
+.op-icon.succeeded  { -fx-icon-color: -color-success-fg; }
+.op-icon.failed     { -fx-icon-color: -color-danger-fg; }
+
+/* State dot as a badge on the OS icon in machine rows. */
+.state-dot.badge {
+    -fx-min-width: 12;
+    -fx-min-height: 12;
+    -fx-max-width: 12;
+    -fx-max-height: 12;
+    -fx-background-radius: 6;
+    -fx-border-color: -color-bg-default;
+    -fx-border-width: 2;
+    -fx-border-radius: 6;
+}

@@ -17,6 +17,9 @@ import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 
 import atlantafx.base.controls.Spacer;
+import org.kordamp.ikonli.javafx.FontIcon;
+import org.kordamp.ikonli.material2.Material2OutlinedAL;
+
 import atlantafx.base.theme.Styles;
 
 import org.vboxfx.model.Operation;
@@ -37,7 +40,7 @@ final class OperationsPane extends VBox
         setPrefWidth(300);
         setMinWidth(240);
 
-        Label title = new Label("Activity");
+        Label title = new Label("Activity", Icons.of(org.kordamp.ikonli.material2.Material2OutlinedMZ.NOTIFICATIONS));
         title.getStyleClass().add(Styles.TITLE_4);
         Button clear = new Button("Clear finished");
         clear.getStyleClass().addAll(Styles.FLAT, Styles.SMALL);
@@ -83,7 +86,9 @@ final class OperationsPane extends VBox
         private final Label title = new Label();
         private final Label detail = new Label();
         private final ProgressBar bar = new ProgressBar();
-        private final VBox box = new VBox(4, title, bar, detail);
+        private final FontIcon icon = Icons.of(Material2OutlinedAL.HOURGLASS_TOP);
+        private final VBox text = new VBox(4, title, bar, detail);
+        private final HBox box = new HBox(10, icon, text);
 
         OperationCell()
         {
@@ -93,13 +98,13 @@ final class OperationsPane extends VBox
             for (Label l : new Label[] { title, detail })
             {
                 l.setWrapText(true);
-                l.setMaxWidth(250);
+                l.setMaxWidth(225);
                 l.setMinHeight(Region.USE_PREF_SIZE);
             }
             bar.setMaxWidth(Double.MAX_VALUE);
             bar.getStyleClass().add(Styles.SMALL);
             box.setPadding(new Insets(4, 2, 4, 2));
-            box.setMaxWidth(260);
+            text.setMaxWidth(230);
             setPrefWidth(0);
         }
 
@@ -114,10 +119,12 @@ final class OperationsPane extends VBox
             }
             title.setText(op.titleProperty().get());
             detail.getStyleClass().removeAll(Styles.DANGER, Styles.SUCCESS, Styles.TEXT_MUTED);
+            icon.getStyleClass().setAll("ikonli-font-icon", "op-icon", op.statusProperty().get().name().toLowerCase());
             switch (op.statusProperty().get())
             {
                 case RUNNING ->
                 {
+                    icon.setIconCode(Material2OutlinedAL.HOURGLASS_TOP);
                     double p = op.progressProperty().get();
                     bar.setProgress(p < 0 ? ProgressBar.INDETERMINATE_PROGRESS : p);
                     bar.setVisible(true);
@@ -127,6 +134,7 @@ final class OperationsPane extends VBox
                 }
                 case SUCCEEDED ->
                 {
+                    icon.setIconCode(Material2OutlinedAL.CHECK_CIRCLE);
                     bar.setVisible(false);
                     bar.setManaged(false);
                     detail.setText(String.format("Done in %.1f s", op.elapsedMs() / 1000.0));
@@ -134,6 +142,7 @@ final class OperationsPane extends VBox
                 }
                 case FAILED ->
                 {
+                    icon.setIconCode(Material2OutlinedAL.ERROR_OUTLINE);
                     bar.setVisible(false);
                     bar.setManaged(false);
                     detail.setText(op.messageProperty().get());

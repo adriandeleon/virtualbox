@@ -20,6 +20,10 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.VBox;
 
+import org.kordamp.ikonli.javafx.FontIcon;
+import org.kordamp.ikonli.material2.Material2OutlinedAL;
+import org.kordamp.ikonli.material2.Material2OutlinedMZ;
+
 import atlantafx.base.theme.Styles;
 
 import org.vboxfx.api.SnapshotInfo;
@@ -63,6 +67,9 @@ final class SnapshotsPane extends BorderPane
         tree.setCellFactory(tv -> new SnapshotCell());
         tree.getSelectionModel().selectedItemProperty().subscribe(i -> updateActions());
 
+        takeBtn.setGraphic(Icons.of(Material2OutlinedAL.ADD_A_PHOTO));
+        restoreBtn.setGraphic(Icons.of(Material2OutlinedMZ.SETTINGS_BACKUP_RESTORE));
+        deleteBtn.setGraphic(Icons.of(Material2OutlinedAL.DELETE));
         takeBtn.setOnAction(e -> handler.take(current));
         restoreBtn.setOnAction(e -> handler.restore(current, selectedSnapshot()));
         deleteBtn.setOnAction(e -> handler.delete(current, selectedSnapshot()));
@@ -160,14 +167,18 @@ final class SnapshotsPane extends BorderPane
 
     private static final class SnapshotCell extends TreeCell<Object>
     {
+        private final FontIcon icon = Icons.of(Material2OutlinedMZ.PHOTO_CAMERA);
         private final Label name = new Label();
         private final Label detail = new Label();
-        private final VBox box = new VBox(1, name, detail);
+        private final VBox text = new VBox(1, name, detail);
+        private final HBox box = new HBox(10, icon, text);
 
         SnapshotCell()
         {
             detail.getStyleClass().addAll(Styles.TEXT_SMALL, Styles.TEXT_MUTED);
             box.setPadding(new Insets(3, 0, 3, 0));
+            box.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+            icon.getStyleClass().add("snapshot-icon");
         }
 
         @Override
@@ -182,16 +193,21 @@ final class SnapshotsPane extends BorderPane
             name.getStyleClass().removeAll(Styles.TEXT_BOLD, Styles.TEXT_ITALIC);
             if (value instanceof SnapshotInfo s)
             {
+                icon.setIconCode(s.online() ? Material2OutlinedMZ.PLAY_CIRCLE_OUTLINE : Material2OutlinedMZ.PHOTO_CAMERA);
+                icon.getStyleClass().remove("current");
                 name.setText(s.name());
                 if (s.current())
                     name.getStyleClass().add(Styles.TEXT_BOLD);
                 String when = TIME.format(Instant.ofEpochMilli(s.timeStampMs()));
                 detail.setText(s.online() ? when + "  ·  taken while running" : when);
-                setGraphic(new HBox(box));
+                setGraphic(box);
             }
             else
             {
                 CurrentState cs = (CurrentState) value;
+                icon.setIconCode(Material2OutlinedAL.LOCATION_ON);
+                if (!icon.getStyleClass().contains("current"))
+                    icon.getStyleClass().add("current");
                 name.setText("Current State");
                 name.getStyleClass().add(Styles.TEXT_ITALIC);
                 detail.setText(!cs.hasSnapshots() ? "No snapshots yet"

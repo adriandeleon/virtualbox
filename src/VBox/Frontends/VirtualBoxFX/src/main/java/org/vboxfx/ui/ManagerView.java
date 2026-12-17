@@ -41,6 +41,10 @@ import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 
+import org.kordamp.ikonli.Ikon;
+import org.kordamp.ikonli.material2.Material2OutlinedAL;
+import org.kordamp.ikonli.material2.Material2OutlinedMZ;
+
 import atlantafx.base.controls.Spacer;
 import atlantafx.base.theme.PrimerDark;
 import atlantafx.base.theme.PrimerLight;
@@ -91,6 +95,16 @@ public final class ManagerView extends BorderPane
     {
         getStyleClass().add("manager-view");
 
+        newBtn.setGraphic(Icons.of(Material2OutlinedAL.ADD_CIRCLE_OUTLINE));
+        startBtn.setGraphic(Icons.of(Material2OutlinedMZ.PLAY_ARROW));
+        acpiBtn.setGraphic(Icons.of(Material2OutlinedMZ.POWER_SETTINGS_NEW));
+        saveBtn.setGraphic(Icons.of(Material2OutlinedMZ.SAVE));
+        powerOffBtn.setGraphic(Icons.of(Material2OutlinedMZ.POWER_OFF));
+        removeBtn.setGraphic(Icons.of(Material2OutlinedAL.DELETE));
+        refreshBtn.setGraphic(Icons.of(Material2OutlinedMZ.REFRESH));
+        darkToggle.setGraphic(Icons.of(Material2OutlinedMZ.NIGHTS_STAY));
+        activityToggle.setGraphic(Icons.of(Material2OutlinedMZ.NOTIFICATIONS));
+
         /* Toolbar buttons are flat in AtlantaFX, so colour the text rather than the fill. */
         newBtn.getStyleClass().addAll(Styles.FLAT, Styles.ACCENT);
         startBtn.getStyleClass().addAll(Styles.FLAT, Styles.SUCCESS);
@@ -117,8 +131,9 @@ public final class ManagerView extends BorderPane
         tree.setMinWidth(250);
         tree.getSelectionModel().selectedItemProperty().subscribe(i -> onSelection());
         tree.setContextMenu(buildContextMenu());
-        Label none = new Label("No virtual machines yet");
-        none.getStyleClass().addAll(Styles.TITLE_4, Styles.TEXT_MUTED);
+        Label none = new Label("No virtual machines yet", Icons.of(Material2OutlinedAL.COMPUTER, 48));
+        none.setContentDisplay(javafx.scene.control.ContentDisplay.TOP);
+        none.getStyleClass().addAll(Styles.TITLE_4, Styles.TEXT_MUTED, "empty-state");
         Button createFirst = new Button("Create one…");
         createFirst.getStyleClass().add(Styles.ACCENT);
         createFirst.setOnAction(e -> newVm());
@@ -128,7 +143,11 @@ public final class ManagerView extends BorderPane
         emptyBox.visibleProperty().bind(javafx.beans.binding.Bindings.isEmpty(model.items())
                                                                      .and(serverLabel.textProperty().isNotEqualTo("Connecting to VBoxSVC…")));
 
-        TabPane tabs = new TabPane(new Tab("Details", details), new Tab("Snapshots", snapshots));
+        Tab detailsTab = new Tab("Details", details);
+        detailsTab.setGraphic(Icons.of(Material2OutlinedAL.INFO));
+        Tab snapshotsTab = new Tab("Snapshots", snapshots);
+        snapshotsTab.setGraphic(Icons.of(Material2OutlinedMZ.PHOTO_CAMERA));
+        TabPane tabs = new TabPane(detailsTab, snapshotsTab);
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         tabs.getStyleClass().add(Styles.TABS_CLASSIC);
 
@@ -414,6 +433,7 @@ public final class ManagerView extends BorderPane
                            + "Delete All Files also deletes its settings, logs, snapshots and virtual hard disks. "
                            + "ISO images are kept. This cannot be undone.");
         ask.getDialogPane().lookupButton(deleteAll).getStyleClass().add(Styles.DANGER);
+        ask.setGraphic(dialogIcon(Material2OutlinedAL.DELETE_FOREVER, Styles.DANGER));
         ask.showAndWait().filter(b -> b != ButtonType.CANCEL).ifPresent(b ->
         {
             boolean delete = b == deleteAll;
@@ -439,6 +459,7 @@ public final class ManagerView extends BorderPane
         dialog.initOwner(getScene().getWindow());
         dialog.setTitle("Take Snapshot");
         dialog.setHeaderText("Take a snapshot of \"" + vm.nameProperty().get() + "\"");
+        dialog.setGraphic(dialogIcon(Material2OutlinedAL.ADD_A_PHOTO, Styles.ACCENT));
         dialog.getDialogPane().setContent(grid);
         ButtonType take = new ButtonType("Take", ButtonBar.ButtonData.OK_DONE);
         dialog.getDialogPane().getButtonTypes().setAll(take, ButtonType.CANCEL);
@@ -451,7 +472,7 @@ public final class ManagerView extends BorderPane
 
     private void restoreSnapshot(VmItem vm, SnapshotInfo s)
     {
-        if (confirm("Restore Snapshot", "Restore \"" + s.name() + "\"?",
+        if (confirm(Material2OutlinedMZ.SETTINGS_BACKUP_RESTORE, "Restore Snapshot", "Restore \"" + s.name() + "\"?",
                     vm.currentStateModifiedProperty().get()
                     ? "Changes made since the last snapshot will be lost."
                     : "The machine returns to the state it had when this snapshot was taken.", "Restore"))
@@ -460,7 +481,7 @@ public final class ManagerView extends BorderPane
 
     private void deleteSnapshot(VmItem vm, SnapshotInfo s)
     {
-        if (confirm("Delete Snapshot", "Delete \"" + s.name() + "\"?",
+        if (confirm(Material2OutlinedAL.DELETE_FOREVER, "Delete Snapshot", "Delete \"" + s.name() + "\"?",
                     "The snapshot's saved state goes away; its disk changes are merged. This cannot be undone.",
                     "Delete"))
             run("Deleting snapshot " + s.name(), vm, p -> client.deleteSnapshot(vm.id(), s.id(), p));
@@ -468,11 +489,11 @@ public final class ManagerView extends BorderPane
 
     private ContextMenu buildContextMenu()
     {
-        MenuItem start = new MenuItem("Start");
+        MenuItem start = new MenuItem("Start", Icons.of(Material2OutlinedMZ.PLAY_ARROW));
         start.setOnAction(e -> startBtn.fire());
-        MenuItem snapshot = new MenuItem("Take Snapshot…");
+        MenuItem snapshot = new MenuItem("Take Snapshot…", Icons.of(Material2OutlinedAL.ADD_A_PHOTO));
         snapshot.setOnAction(e -> withMachine(this::takeSnapshot));
-        MenuItem remove = new MenuItem("Remove…");
+        MenuItem remove = new MenuItem("Remove…", Icons.of(Material2OutlinedAL.DELETE));
         remove.setOnAction(e -> removeBtn.fire());
         ContextMenu menu = new ContextMenu(start, snapshot, new SeparatorMenuItem(), remove);
         menu.setOnShowing(e ->
@@ -516,14 +537,23 @@ public final class ManagerView extends BorderPane
                                                 : new PrimerLight().getUserAgentStylesheet());
     }
 
-    private boolean confirm(String title, String header, String text, String yes)
+    private boolean confirm(Ikon icon, String title, String header, String text, String yes)
     {
         ButtonType ok = new ButtonType(yes, ButtonBar.ButtonData.OK_DONE);
         Alert a = new Alert(Alert.AlertType.CONFIRMATION, text, ok, ButtonType.CANCEL);
+        a.setGraphic(dialogIcon(icon, icon == Material2OutlinedAL.DELETE_FOREVER ? Styles.DANGER : Styles.ACCENT));
         a.initOwner(getScene().getWindow());
         a.setTitle(title);
         a.setHeaderText(header);
         return a.showAndWait().filter(b -> b == ok).isPresent();
+    }
+
+    /** Large coloured icon for a dialog header. */
+    private static javafx.scene.Node dialogIcon(Ikon icon, String colorClass)
+    {
+        var node = Icons.of(icon, 40);
+        node.getStyleClass().addAll("dialog-icon", colorClass);
+        return node;
     }
 
     private static void showError(String header, Throwable t)

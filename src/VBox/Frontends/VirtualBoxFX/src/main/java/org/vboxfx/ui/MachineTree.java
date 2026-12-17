@@ -15,8 +15,11 @@ import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
 import javafx.scene.layout.HBox;
-import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+
+import org.kordamp.ikonli.javafx.FontIcon;
+import org.kordamp.ikonli.material2.Material2OutlinedAL;
 
 import atlantafx.base.theme.Styles;
 
@@ -166,7 +169,11 @@ final class MachineTree extends TreeView<Object>
             TreeItem<Object> item = new TreeItem<>(new GroupNode(childPath, name, countMachines(childPath)));
             Boolean stored = defs.isOpened(path, name);
             item.setExpanded(expandedOverride.getOrDefault(childPath, stored == null || stored));
-            item.expandedProperty().addListener((o, was, open) -> expandedOverride.put(childPath, open));
+            item.expandedProperty().addListener((o, was, open) ->
+            {
+                expandedOverride.put(childPath, open);
+                refresh(); /* Swap the open/closed folder icon. */
+            });
             build(item, childPath, paths);
             parent.getChildren().add(item);
         }
@@ -251,25 +258,26 @@ final class MachineTree extends TreeView<Object>
     /** Group rows show name and machine count; machine rows a state dot, name, and state. */
     private static final class MachineTreeCell extends TreeCell<Object>
     {
-        private final Region dot = new Region();
+        private final StackPane osHolder = new StackPane();
         private final Label name = new Label();
         private final Label detail = new Label();
         private final HBox vmBox;
+        private final FontIcon folder = Icons.of(Material2OutlinedAL.FOLDER);
         private final Label groupName = new Label();
         private final Label groupCount = new Label();
         private final HBox groupBox;
 
         MachineTreeCell()
         {
-            dot.getStyleClass().add("state-dot");
             name.getStyleClass().add(Styles.TEXT_BOLD);
             detail.getStyleClass().addAll(Styles.TEXT_SMALL, Styles.TEXT_MUTED);
-            vmBox = new HBox(dot, new VBox(2, name, detail));
+            vmBox = new HBox(osHolder, new VBox(2, name, detail));
             vmBox.getStyleClass().add("vm-cell");
 
             groupName.getStyleClass().add(Styles.TEXT_BOLD);
             groupCount.getStyleClass().addAll(Styles.TEXT_SMALL, Styles.TEXT_MUTED);
-            groupBox = new HBox(8, groupName, groupCount);
+            folder.getStyleClass().add("group-icon");
+            groupBox = new HBox(8, folder, groupName, groupCount);
             groupBox.getStyleClass().add("group-cell");
         }
 
@@ -284,6 +292,9 @@ final class MachineTree extends TreeView<Object>
             }
             if (value instanceof GroupNode g)
             {
+                TreeItem<Object> ti = getTreeItem();
+                folder.setIconCode(ti != null && ti.isExpanded() ? Material2OutlinedAL.FOLDER_OPEN
+                                                                 : Material2OutlinedAL.FOLDER);
                 groupName.setText(g.name());
                 groupCount.setText(g.machineCount() == 1 ? "1 machine" : g.machineCount() + " machines");
                 setGraphic(groupBox);
@@ -296,7 +307,7 @@ final class MachineTree extends TreeView<Object>
                 detailText += "  ·  " + formatMemory(vm.memoryMbProperty().get()) + "  ·  "
                               + vm.cpuCountProperty().get() + (vm.cpuCountProperty().get() == 1 ? " CPU" : " CPUs");
             detail.setText(detailText);
-            dot.getStyleClass().setAll("state-dot", vm.stateProperty().get().kind().name().toLowerCase());
+            osHolder.getChildren().setAll(Icons.machine(vm, 30));
             setGraphic(vmBox);
         }
     }

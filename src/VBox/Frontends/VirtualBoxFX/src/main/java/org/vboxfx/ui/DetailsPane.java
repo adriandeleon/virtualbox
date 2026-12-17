@@ -5,9 +5,14 @@ import javafx.geometry.Insets;
 import javafx.scene.control.Label;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+
+import org.kordamp.ikonli.Ikon;
+import org.kordamp.ikonli.material2.Material2OutlinedAL;
+import org.kordamp.ikonli.material2.Material2OutlinedMZ;
 
 import atlantafx.base.theme.Styles;
 
@@ -74,8 +79,9 @@ final class DetailsPane extends StackPane
     {
         if (current == null && group != null)
         {
-            Label title = new Label(group.name());
-            title.getStyleClass().add(Styles.TITLE_2);
+            Label title = new Label(group.name(), Icons.of(Material2OutlinedAL.FOLDER_OPEN, 36));
+            title.getStyleClass().addAll(Styles.TITLE_2, "details-title");
+            title.setGraphicTextGap(12);
             Label count = new Label(group.machineCount() == 1 ? "1 virtual machine"
                                                               : group.machineCount() + " virtual machines");
             count.getStyleClass().add(Styles.TEXT_MUTED);
@@ -100,6 +106,9 @@ final class DetailsPane extends StackPane
 
         Label state = new Label(current.stateProperty().get().label());
         state.getStyleClass().addAll("state-chip", current.stateProperty().get().kind().name().toLowerCase());
+        /* Big OS icon beside the name and state, like the Qt details header. */
+        HBox header = new HBox(16, Icons.os(current.osTypeIdProperty().get(), 56), new VBox(6, title, state));
+        header.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
 
         GridPane grid = new GridPane();
         grid.setHgap(24);
@@ -113,37 +122,43 @@ final class DetailsPane extends StackPane
         int row = 0;
         if (!current.accessibleProperty().get())
         {
-            addRow(grid, row++, "Error", current.accessErrorProperty().get());
+            addRow(grid, row++, Material2OutlinedAL.ERROR_OUTLINE, "Error", current.accessErrorProperty().get());
         }
         else
         {
-            addRow(grid, row++, "Guest OS", current.osTypeIdProperty().get());
-            addRow(grid, row++, "Memory", MachineTree.formatMemory(current.memoryMbProperty().get()));
-            addRow(grid, row++, "Processors", Long.toString(current.cpuCountProperty().get()));
+            addRow(grid, row++, Material2OutlinedAL.COMPUTER, "Guest OS", current.osTypeIdProperty().get());
+            addRow(grid, row++, Material2OutlinedMZ.MEMORY, "Memory",
+                   MachineTree.formatMemory(current.memoryMbProperty().get()));
+            addRow(grid, row++, Material2OutlinedAL.DEVELOPER_BOARD, "Processors",
+                   Long.toString(current.cpuCountProperty().get()));
             String groups = current.groupLabel();
-            addRow(grid, row++, "Group", groups.isEmpty() ? "—" : groups);
-            addRow(grid, row++, "Session", current.sessionStateProperty().get());
+            addRow(grid, row++, Material2OutlinedAL.FOLDER, "Group", groups.isEmpty() ? "—" : groups);
+            boolean locked = "Locked".equals(current.sessionStateProperty().get());
+            addRow(grid, row++, locked ? Material2OutlinedAL.LOCK : Material2OutlinedAL.LOCK_OPEN, "Session",
+                   current.sessionStateProperty().get());
             long snaps = current.snapshotCountProperty().get();
-            addRow(grid, row++, "Snapshots", snaps == 0 ? "None"
+            addRow(grid, row++, Material2OutlinedMZ.PHOTO_CAMERA, "Snapshots", snaps == 0 ? "None"
                    : snaps + " (current: " + current.currentSnapshotNameProperty().get() + ")");
             String desc = current.descriptionProperty().get();
             if (desc != null && !desc.isBlank())
-                addRow(grid, row++, "Description", desc);
+                addRow(grid, row++, Material2OutlinedAL.DESCRIPTION, "Description", desc);
         }
-        addRow(grid, row++, "Settings file", current.settingsFileProperty().get());
-        addRow(grid, row, "UUID", current.id());
+        addRow(grid, row++, Material2OutlinedAL.INSERT_DRIVE_FILE, "Settings file",
+               current.settingsFileProperty().get());
+        addRow(grid, row, Material2OutlinedAL.FINGERPRINT, "UUID", current.id());
 
-        VBox box = new VBox(12, title, state, grid);
+        VBox box = new VBox(18, header, grid);
         box.setPadding(new Insets(24));
         box.setFillWidth(true);
         getChildren().setAll(box);
         StackPane.setAlignment(box, javafx.geometry.Pos.TOP_LEFT);
     }
 
-    private static void addRow(GridPane grid, int row, String key, String value)
+    private static void addRow(GridPane grid, int row, Ikon icon, String key, String value)
     {
-        Label k = new Label(key);
-        k.getStyleClass().add(Styles.TEXT_MUTED);
+        Label k = new Label(key, Icons.of(icon));
+        k.setGraphicTextGap(8);
+        k.getStyleClass().addAll(Styles.TEXT_MUTED, "detail-key");
         Label v = new Label(value == null ? "" : value);
         v.setWrapText(true);
         grid.addRow(row, k, v);

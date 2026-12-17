@@ -24,6 +24,9 @@ launches the existing Qt `VirtualBoxVM` window via
 - **Activity** panel: every operation with its progress; failures show their
   error text there instead of a modal dialog.
 - Light/dark Primer theme; the choice is remembered (Java preferences).
+- Icons: Material Design 2 (outlined) icons from Ikonli for actions, tabs,
+  detail rows, snapshots and activity status; they follow the theme's colours.
+  Machines show the Qt GUI's own guest OS images, with a state badge.
 
 ## Prerequisites
 
@@ -69,6 +72,18 @@ Options (Maven properties passed through to the app):
 
 The `-activity` capture powers off the selected machine when it is not
 running, which fails harmlessly and shows an error in the Activity panel.
+
+Guest OS icons are not copied: Maven packages `../VirtualBox/images/os_*.png`
+directly, and `src/main/resources/org/vboxfx/os/os-icons.properties` maps each
+OS type id to its image. That map is generated from the Qt GUI's
+`UIIconPool.cpp`; regenerate it when that file changes:
+
+```bash
+python3 scripts/gen-os-icons.py
+```
+
+Unknown types, and the one image `UIIconPool.cpp` names that the tree does not
+have (`os_linux22.png`), fall back to `os_other.png`.
 
 `vboxjxpcom.jar` is a `system`-scoped dependency pointing into `out/`, so a
 `kmk` rebuild is picked up without a reinstall; Maven warns about the scope.
@@ -122,6 +137,12 @@ while the app was checked with `vboxfx.snapshot` captures:
 | Failure path | Error text and result code in the Activity panel |
 | `mvn test` | 5 tests pass |
 
+The Qt manager writes `GUI/LastItemSelected` on every selection change, not
+only on exit. If it is open while machines are added or regrouped, its own
+selection moves and is saved, and this app restores that on its next start.
+That is expected, and it explains a "wrong" restored selection seen during
+testing.
+
 Not tested: clicking through the dialogs by hand (they were rendered, not
 operated); a Qt manager and this one changing the layout at the same time
 (last writer wins, as between two Qt managers); macOS and Windows.
@@ -132,7 +153,5 @@ operated); a Qt manager and this one changing the layout at the same time
 - `finalize()`-based cleanup in the bridge will break once the JDK removes
   finalization; it needs `Cleaner` or explicit release before that.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
-- In one early run the restored selection landed on the next machine; two
-  later runs from the same stored state were correct. Watch for it.
 - Not yet: settings, media manager, network manager, import/export, drag and
   drop between groups, keyboard shortcuts, translations, packaging (jlink).

@@ -7,6 +7,8 @@ module org.vboxfx
 {
     requires javafx.controls;
     requires atlantafx.base;
+    requires org.kordamp.ikonli.javafx;
+    requires org.kordamp.ikonli.material2;
     requires java.desktop;   /* ImageIO for window snapshots. */
     requires java.prefs;     /* App-only preferences (theme). */
     requires vboxjxpcom;

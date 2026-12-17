@@ -76,6 +76,7 @@ final class NewVmDialog extends Dialog<NewVmSpec>
         {
             if (t == null)
                 return;
+            setGraphic(Icons.os(t.id(), 48));
             memory.getValueFactory().setValue((int) Math.max(4, t.recommendedRamMb()));
             cpus.getValueFactory().setValue((int) Math.max(1, t.recommendedCpus()));
             diskGb.getValueFactory().setValue((int) Math.max(1, t.recommendedHddBytes() / GIB));
