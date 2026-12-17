@@ -32,10 +32,8 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QStyle>
-#include <QUrl>
 
 /* GUI includes */
-#include "QIRichTextLabel.h"
 #include "UICommon.h"
 #include "UIDesktopWidgetWatchdog.h"
 #include "UIExtraDataManager.h"
@@ -54,6 +52,8 @@
 UIHomePane::UIHomePane(QWidget *pParent /* = 0 */)
     : QWidget(pParent)
     , m_pLabelGreetings(0)
+    , m_pButtonCreate(0)
+    , m_pLabelTasks(0)
     , m_pLabelMode(0)
     , m_pLabelIcon(0)
 {
@@ -70,7 +70,6 @@ bool UIHomePane::event(QEvent *pEvent)
         {
             /* Update stuff: */
             updatePixmap();
-            updateTextLabels();
             break;
         }
         default:
@@ -86,36 +85,37 @@ void UIHomePane::sltRetranslateUI()
     /* Translate greetings text: */
     if (m_pLabelGreetings)
         m_pLabelGreetings->setText(tr("<h3>Get started with VirtualBox</h3>"
-                                      "<p><a href=#configure#>Configure VirtualBox Manager to work with your computer</a></p>"
-                                      "<p><a href=#create#>Create a new virtual machine (VM)</a></p>"
-                                      "<p><a href=#open#>Open a saved VirtualBox VM</a></p>"
-                                      "<p><a href=#import#>Import a VM from open virtualization or cloud formats</a></p>"
-                                      "<p>Refer to the "
-                                      "<a href=https://docs.oracle.com/en/virtualization/virtualbox/index.html>"
-                                      "VirtualBox documentation</a> or press %1 for help.</p>"
-                                      "<p>Visit "
-                                      "<a href=https://www.virtualbox.org>"
-                                      "virtualbox.org</a> to download test builds, access the source code, and more.</p>")
-                                      .arg(QKeySequence(QKeySequence::HelpContents).toString(QKeySequence::NativeText)));
+                                      "<p>A virtual machine (VM) runs another operating system in a window on this computer. "
+                                      "Pick an installer ISO and VirtualBox suggests memory, processors and disk size for it. "
+                                      "You can change everything later.</p>"));
+
+    /* Translate the primary first step: */
+    if (m_pButtonCreate)
+        m_pButtonCreate->setText(tr("&New Virtual Machine..."));
+
+    /* Translate the other first steps: */
+    if (m_pLabelTasks)
+        m_pLabelTasks->setText(tr("<p>Or <a href=#open#>add an existing VM</a>, "
+                                  "<a href=#import#>import an appliance</a> "
+                                  "or <a href=#configure#>set up preferences</a>.</p>"
+                                  "<p>Press %1 for help, or read the "
+                                  "<a href=https://docs.oracle.com/en/virtualization/virtualbox/index.html>"
+                                  "VirtualBox documentation</a> and "
+                                  "<a href=https://www.virtualbox.org>virtualbox.org</a>.</p>")
+                                  .arg(QKeySequence(QKeySequence::HelpContents).toString(QKeySequence::NativeText)));
 
     /* Translate experience mode stuff: */
     if (m_pLabelMode)
-        m_pLabelMode->setText(tr("<h3>Please choose Experience Mode!</h3>"
-                                 "By default, the VirtualBox GUI is hiding some options, tools and wizards. "
-                                 "<p>The <b>Basic Mode</b> is intended for those users who are not interested in advanced "
-                                 "functionality and prefer a simpler, cleaner interface.</p>"
-                                 "<p>The <b>Expert Mode</b> is intended for experienced users who wish to utilize all "
-                                 "VirtualBox functionality.</p>"
-                                 "<p>You can choose whether you are a beginner or experienced user by selecting required "
-                                 "option at the right. This choice can always be changed in Global Preferences or Machine "
-                                 "Settings windows.</p>"));
+        m_pLabelMode->setText(tr("<p><b>How much should VirtualBox show?</b> "
+                                 "Basic mode hides advanced options, tools and wizards. Expert mode shows everything. "
+                                 "You can switch any time in Preferences or in a VM's Settings.</p>"));
     if (m_buttons.contains(false))
         m_buttons.value(false)->setText(tr("Basic Mode"));
     if (m_buttons.contains(true))
         m_buttons.value(true)->setText(tr("Expert Mode"));
 }
 
-void UIHomePane::sltHandleLinkActivated(const QUrl &urlLink)
+void UIHomePane::sltHandleLinkActivated(const QString &strLink)
 {
     /* Compose a list of tasks mentioned in the sltRetranslateUI(): */
     QMap<QString, HomeTask> tasks;
@@ -126,12 +126,16 @@ void UIHomePane::sltHandleLinkActivated(const QUrl &urlLink)
     tasks["#export#"]    = HomeTask_Export;
 
     /* Handle known tasks first of all: */
-    const QString strKey = urlLink.url();
-    if (tasks.contains(strKey))
-        emit sigHomeTask(tasks.value(strKey));
+    if (tasks.contains(strLink))
+        emit sigHomeTask(tasks.value(strLink));
     /* Otherwise throw it to a browser: */
     else
-        uiCommon().openURL(urlLink.toString());
+        uiCommon().openURL(strLink);
+}
+
+void UIHomePane::sltHandleCreateClicked()
+{
+    emit sigHomeTask(HomeTask_Create);
 }
 
 void UIHomePane::sltHandleButtonClicked(QAbstractButton *pButton)
@@ -172,16 +176,89 @@ void UIHomePane::prepare()
 #endif
         pMainLayout->setContentsMargins(iL, iT, iR, iB);
         pMainLayout->setSpacing(iSpacing);
-        pMainLayout->setRowStretch(2, 1);
 
-        /* Prepare greetings label: */
-        m_pLabelGreetings = new QIRichTextLabel(this);
-        if (m_pLabelGreetings)
+        /* Prepare the left column holding the text and the actions: */
+        QVBoxLayout *pLayoutText = new QVBoxLayout;
+        if (pLayoutText)
         {
-            m_pLabelGreetings->setFocusPolicy(Qt::TabFocus);
-            m_pLabelGreetings->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Minimum);
-            connect(m_pLabelGreetings, &QIRichTextLabel::sigLinkClicked, this, &UIHomePane::sltHandleLinkActivated);
-            pMainLayout->addWidget(m_pLabelGreetings, 0, 0);
+            pLayoutText->setSpacing(iSpacing);
+
+            /* Prepare greetings label: */
+            m_pLabelGreetings = createTextLabel();
+            if (m_pLabelGreetings)
+                pLayoutText->addWidget(m_pLabelGreetings);
+
+            /* Prepare the primary first step, creating a VM: */
+            m_pButtonCreate = new QPushButton(this);
+            if (m_pButtonCreate)
+            {
+                m_pButtonCreate->setIcon(UIIconPool::iconSet(":/vm_new_32px.png"));
+                m_pButtonCreate->setIconSize(QSize(24, 24));
+                m_pButtonCreate->setDefault(true);
+                connect(m_pButtonCreate, &QPushButton::clicked, this, &UIHomePane::sltHandleCreateClicked);
+                pLayoutText->addWidget(m_pButtonCreate, 0, Qt::AlignLeft);
+            }
+
+            /* Prepare the label with the other first steps: */
+            m_pLabelTasks = createTextLabel();
+            if (m_pLabelTasks)
+            {
+                m_pLabelTasks->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+                connect(m_pLabelTasks, &QLabel::linkActivated, this, &UIHomePane::sltHandleLinkActivated);
+                pLayoutText->addWidget(m_pLabelTasks);
+            }
+
+            /* This block for the case if experienced mode is NOT defined yet: */
+            if (gEDataManager->extraDataString(UIExtraDataDefs::GUI_Settings_ExpertMode).isNull())
+            {
+                /* Prepare experience mode label: */
+                m_pLabelMode = createTextLabel();
+                if (m_pLabelMode)
+                {
+                    pLayoutText->addSpacing(iSpacing);
+                    pLayoutText->addWidget(m_pLabelMode);
+                }
+
+                /* Prepare button layout: */
+                QHBoxLayout *pLayoutButton = new QHBoxLayout;
+                if (pLayoutButton)
+                {
+                    pLayoutButton->setSpacing(iSpacing / 2);
+
+                    /* Prepare button group: */
+                    QButtonGroup *pButtonGroup = new QButtonGroup(this);
+                    if (pButtonGroup)
+                    {
+                        /* Prepare Basic button ('false' means 'not Expert'): */
+                        m_buttons[false] = new QPushButton(this);
+                        QAbstractButton *pButtonBasic = m_buttons.value(false);
+                        if (pButtonBasic)
+                        {
+                            pButtonGroup->addButton(pButtonBasic);
+                            pLayoutButton->addWidget(pButtonBasic);
+                        }
+
+                        /* Prepare Expert button ('true' means 'is Expert'): */
+                        m_buttons[true] = new QPushButton(this);
+                        QAbstractButton *pButtonExpert = m_buttons[true];
+                        if (pButtonExpert)
+                        {
+                            pButtonGroup->addButton(pButtonExpert);
+                            pLayoutButton->addWidget(pButtonExpert);
+                        }
+
+                        connect(pButtonGroup, &QButtonGroup::buttonClicked,
+                                this, &UIHomePane::sltHandleButtonClicked);
+                    }
+
+                    pLayoutButton->addStretch();
+                    pLayoutText->addLayout(pLayoutButton);
+                }
+            }
+
+            /* Keep everything at the top: */
+            pLayoutText->addStretch();
+            pMainLayout->addLayout(pLayoutText, 0, 0);
         }
 
         /* Prepare icon label: */
@@ -189,55 +266,7 @@ void UIHomePane::prepare()
         if (m_pLabelIcon)
         {
             m_pLabelIcon->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-            pMainLayout->addWidget(m_pLabelIcon, 0, 1);
-        }
-
-        /* This block for the case if experienced mode is NOT defined yet: */
-        if (gEDataManager->extraDataString(UIExtraDataDefs::GUI_Settings_ExpertMode).isNull())
-        {
-            /* Prepare experience mode label: */
-            m_pLabelMode = new QIRichTextLabel(this);
-            if (m_pLabelMode)
-            {
-                m_pLabelMode->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Minimum);
-                pMainLayout->addWidget(m_pLabelMode, 1, 0);
-            }
-
-            /* Prepare button layout: */
-            QVBoxLayout *pLayoutButton = new QVBoxLayout;
-            if (pLayoutButton)
-            {
-                pLayoutButton->setSpacing(iSpacing / 2);
-
-                /* Prepare button group: */
-                QButtonGroup *pButtonGroup = new QButtonGroup(this);
-                if (pButtonGroup)
-                {
-                    /* Prepare Basic button ('false' means 'not Expert'): */
-                    m_buttons[false] = new QPushButton(this);
-                    QAbstractButton *pButtonBasic = m_buttons.value(false);
-                    if (pButtonBasic)
-                    {
-                        pButtonGroup->addButton(pButtonBasic);
-                        pLayoutButton->addWidget(pButtonBasic);
-                    }
-
-                    /* Prepare Expert button ('true' means 'is Expert'): */
-                    m_buttons[true] = new QPushButton(this);
-                    QAbstractButton *pButtonExpert = m_buttons[true];
-                    if (pButtonExpert)
-                    {
-                        pButtonGroup->addButton(pButtonExpert);
-                        pLayoutButton->addWidget(pButtonExpert);
-                    }
-
-                    connect(pButtonGroup, &QButtonGroup::buttonClicked,
-                            this, &UIHomePane::sltHandleButtonClicked);
-                }
-
-                pLayoutButton->addStretch();
-                pMainLayout->addLayout(pLayoutButton, 1, 1);
-            }
+            pMainLayout->addWidget(m_pLabelIcon, 0, 1, Qt::AlignTop);
         }
     }
 
@@ -251,7 +280,6 @@ void UIHomePane::prepare()
 
     /* Update stuff: */
     updatePixmap();
-    updateTextLabels();
 }
 
 void UIHomePane::updatePixmap()
@@ -268,17 +296,11 @@ void UIHomePane::updatePixmap()
     }
 }
 
-void UIHomePane::updateTextLabels()
+QLabel *UIHomePane::createTextLabel()
 {
-    /* For all the text-labels: */
-    QList<QIRichTextLabel*> labels = findChildren<QIRichTextLabel*>();
-    if (!labels.isEmpty())
-    {
-        /* Make sure their minimum width is around icon label width: */
-        foreach (QIRichTextLabel *pLabel, labels)
-        {
-            pLabel->setMinimumTextWidth(m_pLabelIcon->minimumSizeHint().width() * 1.1);
-            pLabel->resize(pLabel->minimumSizeHint());
-        }
-    }
+    QLabel *pLabel = new QLabel(this);
+    pLabel->setTextFormat(Qt::RichText);
+    pLabel->setWordWrap(true);
+    pLabel->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
+    return pLabel;
 }
