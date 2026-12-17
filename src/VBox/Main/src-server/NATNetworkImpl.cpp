@@ -244,7 +244,10 @@ HRESULT NATNetwork::setNetworkName(const com::Utf8Str &aNetworkName)
         if (m->pVirtualBox->i_isNatNetStarted(m->s.strNetworkName))
             return setErrorBusy();
 
-        /** @todo r=uwe who ensures there's no other network with that name? */
+        if (m->pVirtualBox->i_isNATNetworkNameInUse(aNetworkName, this))
+            return setError(E_INVALIDARG,
+                            tr("A NAT network named '%s' already exists"),
+                            aNetworkName.c_str());
 
         AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
         if (aNetworkName == m->s.strNetworkName)
