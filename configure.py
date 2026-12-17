@@ -1856,7 +1856,15 @@ class LibraryCheck(CheckBase):
             _, sPathBin = getPackageVar(sPkgName, PkgMgrVar.BINDIR);
             _, sPathInc = getPackageVar(sPkgName, PkgMgrVar.INCDIR);
             if isinstance(sPathInc, list):
-                sPathInc = sPathInc[0]; # Only use the first include path.
+                # pkg-config lists the QtCore module directory first (e.g. <qt6>/QtCore), but the kBuild
+                # qt6 unit wants the parent directory and appends the module subdirectories itself.
+                # So pick the include path containing QtCore/QtGlobal, falling back to the first one.
+                asPathInc = sPathInc;
+                sPathInc  = asPathInc[0] if asPathInc else None;
+                for sCurPathInc in asPathInc:
+                    if isFile(os.path.join(sCurPathInc, 'QtCore', 'QtGlobal')):
+                        sPathInc = sCurPathInc;
+                        break;
             _, sPathLib = getPackageVar(sPkgName, PkgMgrVar.LIBDIR);
 
         if isDir(sPathBin):
