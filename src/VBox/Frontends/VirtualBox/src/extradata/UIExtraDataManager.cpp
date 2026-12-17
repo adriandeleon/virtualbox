@@ -1199,14 +1199,15 @@ bool UIExtraDataManager::setDetachedTools(const QList<UIToolType> &tools)
 
 bool UIExtraDataManager::isToolTextVisible()
 {
-    /* 'False' unless feature allowed: */
-    return isFeatureAllowed(GUI_Tools_Text);
+    /* 'True' unless feature restricted, so the tool names are shown by default.
+     * Users who turned them on before have 'true' stored, which still means visible: */
+    return !isFeatureRestricted(GUI_Tools_Text);
 }
 
 bool UIExtraDataManager::setToolTextVisible(bool fVisible)
 {
-    /* 'True' if feature allowed, null-string otherwise: */
-    return setExtraDataString(GUI_Tools_Text, toFeatureAllowed(fVisible));
+    /* 'False' if feature restricted, null-string otherwise: */
+    return setExtraDataString(GUI_Tools_Text, toFeatureRestricted(!fVisible));
 }
 
 bool UIExtraDataManager::selectorWindowStatusBarVisible()
