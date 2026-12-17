@@ -43,7 +43,7 @@
 /* Forward declarations: */
 class QAbstractButton;
 class QLabel;
-class QIRichTextLabel;
+class QPushButton;
 
 /** QWidget subclass holding Home information about VirtualBox. */
 class UIHomePane : public QWidget
@@ -67,9 +67,11 @@ protected:
 
 private slots:
 
-    /** Handles activated @a urlLink. */
-    void sltHandleLinkActivated(const QUrl &urlLink);
+    /** Handles activated @a strLink. */
+    void sltHandleLinkActivated(const QString &strLink);
 
+    /** Handles the New Virtual Machine button click. */
+    void sltHandleCreateClicked();
     /** Handles @a pButton click. */
     void sltHandleButtonClicked(QAbstractButton *pButton);
 
@@ -83,16 +85,20 @@ private:
 
     /** Updates pixmap. */
     void updatePixmap();
-    /** Updates text labels. */
-    void updateTextLabels();
+    /** Creates a word-wrapping rich-text label. */
+    QLabel *createTextLabel();
 
     /** Holds the icon instance. */
     QIcon  m_icon;
 
     /** Holds the greetings label instance. */
-    QIRichTextLabel              *m_pLabelGreetings;
+    QLabel                       *m_pLabelGreetings;
+    /** Holds the button creating a new VM, the primary first step. */
+    QPushButton                  *m_pButtonCreate;
+    /** Holds the label linking to the other first steps. */
+    QLabel                       *m_pLabelTasks;
     /** Holds the mode label instance. */
-    QIRichTextLabel              *m_pLabelMode;
+    QLabel                       *m_pLabelMode;
     /** Holds a list of experience mode button instances. */
     QMap<bool, QAbstractButton*>  m_buttons;
     /** Holds the icon label instance. */
