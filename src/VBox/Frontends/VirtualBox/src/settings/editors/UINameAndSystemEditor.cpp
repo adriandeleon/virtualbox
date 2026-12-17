@@ -249,7 +249,12 @@ void UINameAndSystemEditor::markNameEditor(bool fError, const QString &strErrorM
 
 void UINameAndSystemEditor::markImageEditor(bool fError, const QString &strErrorMessage, const QString &strNoErrorMessage)
 {
-    if (m_pSelectorImage)
+    if (!m_pSelectorImage)
+        return;
+    /* No image selected yet is neither an error nor a valid choice, so show no marker at all: */
+    if (ISOImagePath().isEmpty())
+        m_pSelectorImage->setMarkable(false);
+    else
         m_pSelectorImage->mark(fError, strErrorMessage, strNoErrorMessage);
 }
 

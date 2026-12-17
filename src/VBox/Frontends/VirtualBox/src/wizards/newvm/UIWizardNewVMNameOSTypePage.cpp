@@ -480,6 +480,18 @@ void UIWizardNewVMNameOSTypeCommon::setUnattendedCheckBoxEnable(QCheckBox *pUnat
         pUnattendedCheckBox->setEnabled(UIWizardNewVMNameOSTypeCommon::checkISOFile(strISOPath));
         pUnattendedCheckBox->setChecked(true);
     }
+    updateUnattendedCheckBoxToolTip(pUnattendedCheckBox);
+}
+
+void UIWizardNewVMNameOSTypeCommon::updateUnattendedCheckBoxToolTip(QCheckBox *pUnattendedCheckBox)
+{
+    AssertReturnVoid(pUnattendedCheckBox);
+
+    if (pUnattendedCheckBox->isEnabled())
+        pUnattendedCheckBox->setToolTip(UIWizardNewVM::tr("The ISO is attached to the VM, so you can install the OS automatically"));
+    else
+        pUnattendedCheckBox->setToolTip(UIWizardNewVM::tr("Select an ISO image of an operating system that supports "
+                                                          "unattended installation to enable this option"));
 }
 
 UIWizardNewVMNameOSTypePage::UIWizardNewVMNameOSTypePage(const QString strHelpKeyword /* = QString() */)
@@ -587,7 +599,7 @@ void UIWizardNewVMNameOSTypePage::sltRetranslateUI()
     if (m_pUnattendedCheckBox)
     {
         m_pUnattendedCheckBox->setText(UIWizardNewVM::tr("&Proceed with Unattended Installation"));
-        m_pUnattendedCheckBox->setToolTip(UIWizardNewVM::tr("The ISO is attached to the VM, so you can install the OS automatically"));
+        UIWizardNewVMNameOSTypeCommon::updateUnattendedCheckBoxToolTip(m_pUnattendedCheckBox);
     }
 
     if (m_pNameAndSystemLayout && m_pNameAndSystemEditor)
