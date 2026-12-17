@@ -472,6 +472,26 @@ void UIVirtualBoxWidget::loadSettings()
     m_pToolBar->setUseTextLabels(gEDataManager->selectorWindowToolBarTextVisible());
 }
 
+void UIVirtualBoxWidget::addMachineToolBarActions(bool fWithCloudTerminate)
+{
+    /* Start, or Show when running, comes first as the main action: */
+    if (   currentItem()
+        && currentItem()->isItemPoweredOff())
+        m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_M_Start));
+    else
+        m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Show));
+    m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Settings));
+
+    /* Discarding a saved state is rare, so offer it only when there is one; it stays in the Machine menu.
+     * The toolbar is rebuilt when the current machine changes state, so this follows the state: */
+    if (fWithCloudTerminate && isCloudMachineItemSelected())
+        m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_M_Stop_S_Terminate));
+    else if (   isLocalMachineItemSelected()
+             && currentItem()
+             && currentItem()->isItemSaved())
+        m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Discard));
+}
+
 void UIVirtualBoxWidget::updateToolbar()
 {
     /* Make sure stuff exists: */
@@ -527,16 +547,17 @@ void UIVirtualBoxWidget::updateToolbar()
                     m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Group_S_AddCloud));
                     m_pToolBar->addSeparator();
                 }
-                if (isSingleLocalGroupSelected())
-                    m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Group_S_Discard));
-                else if (   isSingleCloudProviderGroupSelected()
-                         || isSingleCloudProfileGroupSelected())
-                    m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Group_M_Stop_S_Terminate));
+                /* Start, or Show when running, comes first as the main action: */
                 if (   currentItem()
                     && currentItem()->isItemPoweredOff())
                     m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Group_M_Start));
                 else
                     m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Group_S_Show));
+                if (isSingleLocalGroupSelected())
+                    m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Group_S_Discard));
+                else if (   isSingleCloudProviderGroupSelected()
+                         || isSingleCloudProfileGroupSelected())
+                    m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Group_M_Stop_S_Terminate));
             }
             else
             {
@@ -549,16 +570,7 @@ void UIVirtualBoxWidget::updateToolbar()
                     m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_AddCloud));
                     m_pToolBar->addSeparator();
                 }
-                m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Settings));
-                if (isLocalMachineItemSelected())
-                    m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Discard));
-                else if (isCloudMachineItemSelected())
-                    m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_M_Stop_S_Terminate));
-                if (   currentItem()
-                    && currentItem()->isItemPoweredOff())
-                    m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_M_Start));
-                else
-                    m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Show));
+                addMachineToolBarActions(true /* fWithCloudTerminate */);
             }
             break;
         }
@@ -571,13 +583,7 @@ void UIVirtualBoxWidget::updateToolbar()
             if (gEDataManager->isSettingsInExpertMode())
                 m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Snapshot_S_Clone));
             m_pToolBar->addSeparator();
-            m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Settings));
-            m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Discard));
-            if (   currentItem()
-                && currentItem()->isItemPoweredOff())
-                m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_M_Start));
-            else
-                m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Show));
+            addMachineToolBarActions(false /* fWithCloudTerminate */);
             break;
         }
         case UIToolType_Logs:
@@ -590,13 +596,7 @@ void UIVirtualBoxWidget::updateToolbar()
             m_pToolBar->addAction(actionPool()->action(UIActionIndex_M_Log_S_Refresh));
             m_pToolBar->addAction(actionPool()->action(UIActionIndex_M_Log_S_Reload));
             m_pToolBar->addSeparator();
-            m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Settings));
-            m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Discard));
-            if (   currentItem()
-                && currentItem()->isItemPoweredOff())
-                m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_M_Start));
-            else
-                m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Show));
+            addMachineToolBarActions(false /* fWithCloudTerminate */);
             break;
         }
         case UIToolType_ResourceUse:
@@ -605,13 +605,7 @@ void UIVirtualBoxWidget::updateToolbar()
             m_pToolBar->addAction(actionPool()->action(UIActionIndex_M_Activity_S_ToVMActivityOverview));
             m_pToolBar->addAction(actionPool()->action(UIActionIndex_M_Activity_T_Preferences));
             m_pToolBar->addSeparator();
-            m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Settings));
-            m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Discard));
-            if (   currentItem()
-                && currentItem()->isItemPoweredOff())
-                m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_M_Start));
-            else
-                m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Show));
+            addMachineToolBarActions(false /* fWithCloudTerminate */);
             break;
         }
         case UIToolType_FileManager:
@@ -620,13 +614,7 @@ void UIVirtualBoxWidget::updateToolbar()
             m_pToolBar->addAction(actionPool()->action(UIActionIndex_M_FileManager_T_Operations));
             m_pToolBar->addAction(actionPool()->action(UIActionIndex_M_FileManager_T_Log));
             m_pToolBar->addSeparator();
-            m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Settings));
-            m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Discard));
-            if (   currentItem()
-                && currentItem()->isItemPoweredOff())
-                m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_M_Start));
-            else
-                m_pToolBar->addAction(actionPool()->action(UIActionIndexMN_M_Machine_S_Show));
+            addMachineToolBarActions(false /* fWithCloudTerminate */);
             break;
         }
         case UIToolType_Error:
