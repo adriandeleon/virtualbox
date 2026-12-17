@@ -17,6 +17,9 @@ public record VmInfo(String id,
                      List<String> groups,
                      String description,
                      String settingsFile,
-                     String accessError)
+                     String accessError,
+                     long snapshotCount,
+                     String currentSnapshotName,
+                     boolean currentStateModified)
 {
 }

@@ -40,3 +40,17 @@
     -fx-background-color: -color-bg-subtle;
     -fx-border-color: -color-border-default transparent transparent transparent;
 }
+
+.group-cell {
+    -fx-padding: 6 8 6 2;
+    -fx-alignment: center-left;
+}
+
+.operations-pane {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: transparent transparent transparent -color-border-default;
+}
+.operations-pane .list-view {
+    -fx-background-color: transparent;
+    -fx-border-width: 0;
+}

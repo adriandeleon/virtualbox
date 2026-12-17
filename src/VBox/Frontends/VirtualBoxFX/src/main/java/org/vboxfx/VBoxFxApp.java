@@ -1,20 +1,14 @@
 package org.vboxfx;
 
-import java.awt.image.BufferedImage;
-import java.io.File;
 import java.util.Objects;
+import java.util.prefs.Preferences;
 
-import javax.imageio.ImageIO;
-
-import javafx.animation.PauseTransition;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.Scene;
-import javafx.scene.image.PixelReader;
-import javafx.scene.image.WritableImage;
 import javafx.stage.Stage;
-import javafx.util.Duration;
 
+import org.vboxfx.ui.DevCapture;
 import org.vboxfx.ui.ManagerView;
 
 /**
@@ -22,9 +16,9 @@ import org.vboxfx.ui.ManagerView;
  *
  * System properties:
  *   vbox.home         VirtualBox install / kmk bin directory (required by the XPCOM bridge)
- *   vboxfx.theme      "light" (default) or "dark"
- *   vboxfx.snapshot   if set, write a PNG of the window to this path once loaded, then exit
- *   vboxfx.snapshotDelayMs  how long after loading to take that snapshot (default 1500)
+ *   vboxfx.theme      "light" or "dark"; default: the last choice of the Dark toggle
+ *   vboxfx.snapshot   if set, write PNGs of the main screens to <value>-*.png, then exit (see DevCapture)
+ *   vboxfx.snapshotDelayMs  how long after loading to take the first one (default 1500)
  *   vboxfx.trace      if true, print every Main event with a timestamp
  */
 public class VBoxFxApp extends Application
@@ -34,12 +28,15 @@ public class VBoxFxApp extends Application
     @Override
     public void start(Stage stage)
     {
-        boolean dark = "dark".equalsIgnoreCase(System.getProperty("vboxfx.theme"));
+        /* -Dvboxfx.theme wins; otherwise the theme last chosen with the Dark toggle. */
+        String theme = System.getProperty("vboxfx.theme", "");
+        boolean dark = theme.isBlank() ? Preferences.userNodeForPackage(VBoxFxApp.class).getBoolean("dark", false)
+                                       : "dark".equalsIgnoreCase(theme);
         view = new ManagerView(dark);
 
-        Scene scene = new Scene(view, 1040, 660);
+        Scene scene = new Scene(view, 1120, 700);
         scene.getStylesheets().add(Objects.requireNonNull(getClass().getResource("app.css")).toExternalForm());
-        stage.setTitle("VirtualBoxFX — Manager (spike)");
+        stage.setTitle("VirtualBoxFX");
         stage.setScene(scene);
         stage.show();
 
@@ -47,17 +44,7 @@ public class VBoxFxApp extends Application
         view.connect(System.getProperty("vbox.home")).whenComplete((v, t) -> Platform.runLater(() ->
         {
             if (!snapshot.isBlank())
-            {
-                /* Give layout and the first events a moment before capturing. */
-                long delayMs = Long.getLong("vboxfx.snapshotDelayMs", 1500);
-                PauseTransition pause = new PauseTransition(Duration.millis(delayMs));
-                pause.setOnFinished(e ->
-                {
-                    writePng(scene.snapshot(null), new File(snapshot));
-                    Platform.exit();
-                });
-                pause.play();
-            }
+                DevCapture.run(view, snapshot, Long.getLong("vboxfx.snapshotDelayMs", 1500));
         }));
     }
 
@@ -66,25 +53,5 @@ public class VBoxFxApp extends Application
     {
         if (view != null)
             view.shutdown();
-    }
-
-    private static void writePng(WritableImage image, File file)
-    {
-        int w = (int) image.getWidth();
-        int h = (int) image.getHeight();
-        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
-        PixelReader reader = image.getPixelReader();
-        for (int y = 0; y < h; y++)
-            for (int x = 0; x < w; x++)
-                out.setRGB(x, y, reader.getArgb(x, y));
-        try
-        {
-            ImageIO.write(out, "png", file);
-            System.out.println("snapshot written to " + file);
-        }
-        catch (Exception e)
-        {
-            System.err.println("snapshot failed: " + e);
-        }
     }
 }

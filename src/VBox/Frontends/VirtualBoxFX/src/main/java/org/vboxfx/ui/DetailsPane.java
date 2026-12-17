@@ -18,6 +18,7 @@ final class DetailsPane extends StackPane
 {
     private final InvalidationListener rebuild = o -> rebuild();
     private VmItem current;
+    private MachineTree.GroupNode group;
 
     DetailsPane()
     {
@@ -25,8 +26,16 @@ final class DetailsPane extends StackPane
         show(null);
     }
 
+    void showGroup(MachineTree.GroupNode node)
+    {
+        show(null);
+        group = node;
+        rebuild();
+    }
+
     void show(VmItem item)
     {
+        group = null;
         if (current != null)
             unwatch(current);
         current = item;
@@ -45,6 +54,7 @@ final class DetailsPane extends StackPane
         i.cpuCountProperty().addListener(rebuild);
         i.groupsProperty().addListener(rebuild);
         i.descriptionProperty().addListener(rebuild);
+        i.revisionProperty().addListener(rebuild);
     }
 
     private void unwatch(VmItem i)
@@ -57,10 +67,26 @@ final class DetailsPane extends StackPane
         i.cpuCountProperty().removeListener(rebuild);
         i.groupsProperty().removeListener(rebuild);
         i.descriptionProperty().removeListener(rebuild);
+        i.revisionProperty().removeListener(rebuild);
     }
 
     private void rebuild()
     {
+        if (current == null && group != null)
+        {
+            Label title = new Label(group.name());
+            title.getStyleClass().add(Styles.TITLE_2);
+            Label count = new Label(group.machineCount() == 1 ? "1 virtual machine"
+                                                              : group.machineCount() + " virtual machines");
+            count.getStyleClass().add(Styles.TEXT_MUTED);
+            Label path = new Label("Group " + group.path());
+            path.getStyleClass().addAll(Styles.TEXT_SMALL, Styles.TEXT_MUTED);
+            VBox box = new VBox(8, title, count, path);
+            box.setPadding(new Insets(24));
+            getChildren().setAll(box);
+            StackPane.setAlignment(box, javafx.geometry.Pos.TOP_LEFT);
+            return;
+        }
         if (current == null)
         {
             Label hint = new Label("Select a virtual machine");
@@ -92,11 +118,14 @@ final class DetailsPane extends StackPane
         else
         {
             addRow(grid, row++, "Guest OS", current.osTypeIdProperty().get());
-            addRow(grid, row++, "Memory", current.memoryMbProperty().get() + " MB");
+            addRow(grid, row++, "Memory", MachineTree.formatMemory(current.memoryMbProperty().get()));
             addRow(grid, row++, "Processors", Long.toString(current.cpuCountProperty().get()));
             String groups = current.groupLabel();
             addRow(grid, row++, "Group", groups.isEmpty() ? "—" : groups);
             addRow(grid, row++, "Session", current.sessionStateProperty().get());
+            long snaps = current.snapshotCountProperty().get();
+            addRow(grid, row++, "Snapshots", snaps == 0 ? "None"
+                   : snaps + " (current: " + current.currentSnapshotNameProperty().get() + ")");
             String desc = current.descriptionProperty().get();
             if (desc != null && !desc.isBlank())
                 addRow(grid, row++, "Description", desc);

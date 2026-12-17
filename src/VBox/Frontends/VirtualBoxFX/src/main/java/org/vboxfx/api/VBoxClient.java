@@ -1,7 +1,10 @@
 package org.vboxfx.api;
 
+import java.io.File;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -12,20 +15,33 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 
+import org.virtualbox_7_3.AccessMode;
+import org.virtualbox_7_3.CleanupMode;
+import org.virtualbox_7_3.DeviceType;
+import org.virtualbox_7_3.Holder;
 import org.virtualbox_7_3.IConsole;
 import org.virtualbox_7_3.IEvent;
 import org.virtualbox_7_3.IEventListener;
 import org.virtualbox_7_3.IEventSource;
+import org.virtualbox_7_3.IExtraDataChangedEvent;
+import org.virtualbox_7_3.IGuestOSType;
 import org.virtualbox_7_3.IMachine;
 import org.virtualbox_7_3.IMachineEvent;
 import org.virtualbox_7_3.IMachineRegisteredEvent;
 import org.virtualbox_7_3.IMachineStateChangedEvent;
+import org.virtualbox_7_3.IMedium;
+import org.virtualbox_7_3.IMediumAttachment;
 import org.virtualbox_7_3.IProgress;
 import org.virtualbox_7_3.ISession;
 import org.virtualbox_7_3.ISessionStateChangedEvent;
+import org.virtualbox_7_3.ISnapshot;
+import org.virtualbox_7_3.IStorageController;
 import org.virtualbox_7_3.IVirtualBox;
 import org.virtualbox_7_3.IVirtualBoxErrorInfo;
 import org.virtualbox_7_3.LockType;
+import org.virtualbox_7_3.MediumVariant;
+import org.virtualbox_7_3.PlatformArchitecture;
+import org.virtualbox_7_3.StorageBus;
 import org.virtualbox_7_3.VBoxEventType;
 import org.virtualbox_7_3.VBoxException;
 import org.virtualbox_7_3.VirtualBoxManager;
@@ -35,10 +51,9 @@ import org.virtualbox_7_3.VirtualBoxManager;
  *
  * Threading model: every Main API call, including event polling, runs on one
  * dedicated "vbox-api" thread. Results come back as CompletableFutures holding
- * plain values (VmInfo, VmEvent), which callers hand to the JavaFX thread.
+ * plain values (VmInfo, VmEvent, ...), which callers hand to the JavaFX thread.
  * This keeps the XPCOM bridge single-threaded, which is the configuration the
- * glue is known to handle; whether it is safe to call from several threads is
- * still an open question for later phases.
+ * glue is known to handle.
  *
  * Events use a passive listener drained every EVENT_POLL_MS, the same model as
  * the Qt GUI's UIMainEventListener, but without a second thread.
@@ -59,7 +74,8 @@ public final class VBoxClient implements AutoCloseable
             VBoxEventType.OnSnapshotTaken,
             VBoxEventType.OnSnapshotDeleted,
             VBoxEventType.OnSnapshotRestored,
-            VBoxEventType.OnSnapshotChanged);
+            VBoxEventType.OnSnapshotChanged,
+            VBoxEventType.OnExtraDataChanged);
 
     /** Server identity, shown in the status bar. */
     public record ServerInfo(String version, long revision, String apiVersion, String homeFolder) {}
@@ -104,6 +120,10 @@ public final class VBoxClient implements AutoCloseable
         });
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Reading                                                            */
+    /* ------------------------------------------------------------------ */
+
     public CompletableFuture<ServerInfo> serverInfo()
     {
         return call(() -> new ServerInfo(vbox.getVersion(), vbox.getRevision(), vbox.getAPIVersion(),
@@ -126,6 +146,65 @@ public final class VBoxClient implements AutoCloseable
         return call(() -> toInfo(vbox.findMachine(id)));
     }
 
+    /** The snapshot tree's root, or null if the machine has no snapshots. */
+    public CompletableFuture<SnapshotInfo> snapshots(String id)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            if (m.getSnapshotCount() == 0)
+                return null;
+            ISnapshot current = m.getCurrentSnapshot();
+            return toSnapshot(m.findSnapshot(""), current != null ? current.getId() : "");
+        });
+    }
+
+    public CompletableFuture<List<OsTypeInfo>> guestOsTypes()
+    {
+        return call(() ->
+        {
+            List<OsTypeInfo> list = new ArrayList<>();
+            for (IGuestOSType t : vbox.getGuestOSTypes())
+                list.add(new OsTypeInfo(t.getId(), t.getDescription(), t.getFamilyId(), t.getFamilyDescription(),
+                                        t.getPlatformArchitecture().name(), t.getRecommendedRAM(),
+                                        t.getRecommendedCPUCount(), t.getRecommendedHDD()));
+            return list;
+        });
+    }
+
+    public CompletableFuture<String> defaultMachineFolder()
+    {
+        return call(() -> vbox.getSystemProperties().getDefaultMachineFolder());
+    }
+
+    /** Global (VirtualBox.xml) extradata whose key starts with prefix. */
+    public CompletableFuture<Map<String, String>> globalExtraData(String prefix)
+    {
+        return call(() ->
+        {
+            Map<String, String> map = new LinkedHashMap<>();
+            for (String key : vbox.getExtraDataKeys())
+                if (key.startsWith(prefix))
+                    map.put(key, vbox.getExtraData(key));
+            return map;
+        });
+    }
+
+    /** Sets global extradata; an empty value removes the key. */
+    public CompletableFuture<Void> setGlobalExtraData(Map<String, String> values)
+    {
+        return call(() ->
+        {
+            for (Map.Entry<String, String> e : values.entrySet())
+                vbox.setExtraData(e.getKey(), e.getValue());
+            return null;
+        });
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Machine control                                                    */
+    /* ------------------------------------------------------------------ */
+
     /**
      * Starts the machine. With frontend "gui" VBoxSVC launches the existing Qt VM
      * window (VirtualBoxVM), exactly as the Qt manager does; "headless" runs it
@@ -137,51 +216,96 @@ public final class VBoxClient implements AutoCloseable
         {
             ISession session = mgr.getSessionObject();
             IProgress progress = vbox.findMachine(id).launchVMProcess(session, frontend, List.of());
-            return track(progress, percent, () -> session.unlockMachine());
+            return track(progress, percent, session::unlockMachine);
         }).thenCompose(f -> f);
     }
 
     /** Presses the virtual ACPI power button; the guest decides whether to shut down. */
     public CompletableFuture<Void> acpiShutdown(String id)
     {
-        return call(() ->
+        return withSession(id, LockType.Shared, p -> {}, s ->
         {
-            ISession session = mgr.getSessionObject();
-            vbox.findMachine(id).lockMachine(session, LockType.Shared);
-            try
-            {
-                runningConsole(session).powerButton();
-            }
-            finally
-            {
-                session.unlockMachine();
-            }
+            runningConsole(s).powerButton();
             return null;
         });
     }
 
     public CompletableFuture<Void> powerOff(String id, DoubleConsumer percent)
     {
-        return withConsole(id, percent, console -> console.powerDown());
+        return withSession(id, LockType.Shared, percent, s -> runningConsole(s).powerDown());
     }
 
     public CompletableFuture<Void> saveState(String id, DoubleConsumer percent)
     {
+        return withSession(id, LockType.Shared, percent, s -> s.getMachine().saveState());
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Snapshots                                                          */
+    /* ------------------------------------------------------------------ */
+
+    public CompletableFuture<Void> takeSnapshot(String id, String name, String description, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Shared, percent,
+                           s -> s.getMachine().takeSnapshot(name, description, true, new Holder<>()));
+    }
+
+    public CompletableFuture<Void> restoreSnapshot(String id, String snapshotId, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Shared, percent, s ->
+        {
+            IMachine sm = s.getMachine();
+            return sm.restoreSnapshot(sm.findSnapshot(snapshotId));
+        });
+    }
+
+    public CompletableFuture<Void> deleteSnapshot(String id, String snapshotId, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Shared, percent, s -> s.getMachine().deleteSnapshot(snapshotId));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Creating and removing machines                                     */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * Creates and registers a machine with the OS type's defaults, then creates
+     * and attaches a disk and inserts an ISO if asked. Returns the new UUID.
+     * If a later step fails the machine stays registered, like the Qt wizard.
+     */
+    public CompletableFuture<String> createVm(NewVmSpec spec, DoubleConsumer percent)
+    {
         return call(() ->
         {
-            ISession session = mgr.getSessionObject();
-            vbox.findMachine(id).lockMachine(session, LockType.Shared);
-            IProgress progress;
-            try
+            OsTypeInfo os = spec.osType();
+            String settings = vbox.composeMachineFilename(spec.name(), "", "", spec.baseFolder());
+            IMachine m = vbox.createMachine(settings, spec.name(), PlatformArchitecture.valueOf(os.architecture()),
+                                            List.of("/"), os.id(), "", "", "", "");
+            m.applyDefaults("");
+            m.setMemorySize(spec.memoryMb());
+            m.setCPUCount(spec.cpus());
+            m.saveSettings();
+            vbox.registerMachine(m);
+            return m.getId();
+        }).thenCompose(id -> attachNewMedia(id, spec, percent).thenApply(v -> id));
+    }
+
+    /**
+     * Unregisters the machine. With deleteFiles, also deletes its settings,
+     * logs and hard disks; removable media such as ISOs are left alone.
+     */
+    public CompletableFuture<Void> removeVm(String id, boolean deleteFiles, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            if (!deleteFiles)
             {
-                progress = session.getMachine().saveState();
+                m.unregister(CleanupMode.DetachAllReturnNone);
+                return CompletableFuture.<Void>completedFuture(null);
             }
-            catch (RuntimeException e)
-            {
-                session.unlockMachine();
-                throw e;
-            }
-            return track(progress, percent, () -> session.unlockMachine());
+            List<IMedium> disks = m.unregister(CleanupMode.DetachAllReturnHardDisksOnly);
+            return track(m.deleteConfig(disks), percent, () -> {});
         }).thenCompose(f -> f);
     }
 
@@ -217,27 +341,116 @@ public final class VBoxClient implements AutoCloseable
     }
 
     /* ------------------------------------------------------------------ */
+    /* Internals                                                          */
+    /* ------------------------------------------------------------------ */
 
-    private interface ConsoleOp { IProgress apply(IConsole console); }
+    /** Work done while holding a session lock; may return a progress to wait for, or null. */
+    private interface SessionOp { IProgress apply(ISession session); }
 
-    private CompletableFuture<Void> withConsole(String id, DoubleConsumer percent, ConsoleOp op)
+    /** Locks the machine, runs op, and unlocks once op (and its progress, if any) is done. */
+    private CompletableFuture<Void> withSession(String id, LockType lock, DoubleConsumer percent, SessionOp op)
     {
         return call(() ->
         {
             ISession session = mgr.getSessionObject();
-            vbox.findMachine(id).lockMachine(session, LockType.Shared);
+            vbox.findMachine(id).lockMachine(session, lock);
             IProgress progress;
             try
             {
-                progress = op.apply(runningConsole(session));
+                progress = op.apply(session);
             }
             catch (RuntimeException e)
             {
-                session.unlockMachine();
+                safeRun(session::unlockMachine);
                 throw e;
             }
-            return track(progress, percent, () -> session.unlockMachine());
+            if (progress == null)
+            {
+                session.unlockMachine();
+                return CompletableFuture.<Void>completedFuture(null);
+            }
+            return track(progress, percent, session::unlockMachine);
         }).thenCompose(f -> f);
+    }
+
+    private CompletableFuture<Void> attachNewMedia(String id, NewVmSpec spec, DoubleConsumer percent)
+    {
+        boolean wantIso = spec.isoPath() != null && !spec.isoPath().isBlank();
+        if (spec.diskBytes() <= 0 && !wantIso)
+            return CompletableFuture.completedFuture(null);
+
+        return call(() ->
+        {
+            ISession session = mgr.getSessionObject();
+            vbox.findMachine(id).lockMachine(session, LockType.Write);
+            try
+            {
+                IMachine sm = session.getMachine();
+                IGuestOSType os = vbox.getGuestOSType(spec.osType().id());
+                if (wantIso)
+                {
+                    IMedium iso = vbox.openMedium(spec.isoPath(), DeviceType.DVD, AccessMode.ReadOnly, false);
+                    IMediumAttachment dvd = sm.getMediumAttachments().stream()
+                                              .filter(a -> a.getType() == DeviceType.DVD).findFirst().orElse(null);
+                    if (dvd != null)
+                        sm.mountMedium(dvd.getController(), dvd.getPort(), dvd.getDevice(), iso, false);
+                    else
+                        attachToFreeSlot(sm, os.getRecommendedDVDStorageBus(), DeviceType.DVD, iso);
+                }
+                if (spec.diskBytes() <= 0)
+                {
+                    sm.saveSettings();
+                    session.unlockMachine();
+                    return CompletableFuture.<Void>completedFuture(null);
+                }
+
+                String folder = new File(sm.getSettingsFilePath()).getParent();
+                IMedium disk = vbox.createMedium("VDI", new File(folder, spec.name() + ".vdi").getPath(),
+                                                 AccessMode.ReadWrite, DeviceType.HardDisk);
+                IProgress progress = disk.createBaseStorage(spec.diskBytes(), List.of(MediumVariant.Standard));
+                StorageBus hdBus = os.getRecommendedHDStorageBus();
+                return track(progress, percent, () -> {})
+                        .thenCompose(v -> call(() ->
+                        {
+                            attachToFreeSlot(sm, hdBus, DeviceType.HardDisk, disk);
+                            sm.saveSettings();
+                            return (Void) null;
+                        }))
+                        .whenComplete((v, t) -> api.execute(() -> safeRun(session::unlockMachine)));
+            }
+            catch (RuntimeException e)
+            {
+                safeRun(session::unlockMachine);
+                throw e;
+            }
+        }).thenCompose(f -> f);
+    }
+
+    /** Attaches medium to the first free port of the controller on bus, adding a port if needed. */
+    private static void attachToFreeSlot(IMachine sm, StorageBus bus, DeviceType type, IMedium medium)
+    {
+        List<IStorageController> ctrls = sm.getStorageControllers();
+        IStorageController ctrl = ctrls.stream().filter(c -> c.getBus() == bus).findFirst()
+                                       .orElse(ctrls.isEmpty() ? null : ctrls.get(0));
+        if (ctrl == null)
+            throw new VBoxApiException("The machine has no storage controller to attach the "
+                                       + (type == DeviceType.DVD ? "ISO" : "disk") + " to.", 0, null);
+        int devicesPerPort = ctrl.getBus() == StorageBus.IDE ? 2 : 1;
+        List<IMediumAttachment> used = sm.getMediumAttachments();
+        for (int port = 0; port < ctrl.getMaxPortCount(); port++)
+            for (int dev = 0; dev < devicesPerPort; dev++)
+            {
+                final int p = port, d = dev;
+                boolean taken = used.stream().anyMatch(a -> a.getController().equals(ctrl.getName())
+                                                            && a.getPort() == p && a.getDevice() == d);
+                if (taken)
+                    continue;
+                if (port >= ctrl.getPortCount())
+                    ctrl.setPortCount((long) port + 1);
+                sm.attachDevice(ctrl.getName(), port, dev, type, medium);
+                return;
+            }
+        throw new VBoxApiException("No free port on controller " + ctrl.getName() + ".", 0, null);
     }
 
     /**
@@ -334,6 +547,12 @@ public final class VBoxClient implements AutoCloseable
                 ISessionStateChangedEvent e = ISessionStateChangedEvent.queryInterface(ev);
                 return new VmEvent.SessionChanged(e.getMachineId(), e.getState().name());
             }
+            case OnExtraDataChanged:
+            {
+                IExtraDataChangedEvent e = IExtraDataChangedEvent.queryInterface(ev);
+                String machineId = e.getMachineId();
+                return new VmEvent.ExtraDataChanged(machineId == null ? "" : machineId, e.getKey(), e.getValue());
+            }
             case OnMachineDataChanged:
             case OnMachineGroupsChanged:
             case OnSnapshotTaken:
@@ -353,11 +572,25 @@ public final class VBoxClient implements AutoCloseable
         {
             IVirtualBoxErrorInfo err = m.getAccessError();
             return new VmInfo(id, false, m.getSettingsFilePath(), VmState.INACCESSIBLE, "Unlocked", "", 0, 0,
-                              List.of(), "", m.getSettingsFilePath(), err != null ? err.getText() : "");
+                              List.of("/"), "", m.getSettingsFilePath(), err != null ? err.getText() : "",
+                              0, "", false);
         }
+        ISnapshot current = m.getCurrentSnapshot();
         return new VmInfo(id, true, m.getName(), VmState.fromMain(m.getState().name()),
                           m.getSessionState().name(), m.getOSTypeId(), m.getMemorySize(), m.getCPUCount(),
-                          List.copyOf(m.getGroups()), m.getDescription(), m.getSettingsFilePath(), "");
+                          List.copyOf(m.getGroups()), m.getDescription(), m.getSettingsFilePath(), "",
+                          m.getSnapshotCount(), current != null ? current.getName() : "",
+                          m.getCurrentStateModified());
+    }
+
+    private static SnapshotInfo toSnapshot(ISnapshot s, String currentId)
+    {
+        List<SnapshotInfo> children = new ArrayList<>();
+        for (ISnapshot c : s.getChildren())
+            children.add(toSnapshot(c, currentId));
+        String id = s.getId();
+        return new SnapshotInfo(id, s.getName(), s.getDescription(), s.getTimeStamp(), s.getOnline(),
+                                id.equals(currentId), List.copyOf(children));
     }
 
     private <T> CompletableFuture<T> call(Callable<T> body)
