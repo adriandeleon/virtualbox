@@ -502,11 +502,12 @@ void UIWizardNewVMExpertPage::markWidgets() const
                                                    UIWizardNewVM::tr("Virtual machine name is valid"));
         else
             m_pNameAndSystemEditor->markNameEditor((QDir(m_pNameAndSystemEditor->fullPath()).exists()),
-                                                   UIWizardNewVM::tr("Virtual machine path is not unique"),
+                                                   UIWizardNewVM::tr("A VM folder named \"%1\" already exists here. Choose another name.")
+                                                       .arg(m_pNameAndSystemEditor->name().toHtmlEscaped()),
                                                    UIWizardNewVM::tr("Virtual machine name is valid"));
 
         m_pNameAndSystemEditor->markImageEditor(!UIWizardNewVMNameOSTypeCommon::checkISOFile(m_pNameAndSystemEditor->ISOImagePath()),
-                                                UIWizardNewVM::tr("Invalid file path or unreadable file"),
+                                                UIWizardNewVM::tr("This file does not exist or cannot be read. Choose another ISO image."),
                                                 UIWizardNewVM::tr("File path is valid"));
     }
     UIWizardNewVM *pWizard = wizardWindow<UIWizardNewVM>();

@@ -27,12 +27,14 @@
 
 /* Qt includes: */
 #include <QCheckBox>
+#include <QGridLayout>
 #include <QLabel>
 #include <QVBoxLayout>
 
 /* GUI includes: */
 #include "QILineEdit.h"
 #include "UIBaseMemoryEditor.h"
+#include "UIFieldMessageLabel.h"
 #include "UIFilePathSelector.h"
 #include "UIHostnameDomainNameEditor.h"
 #include "UIMediumSizeEditor.h"
@@ -131,7 +133,7 @@ UIGAInstallationGroupBox::UIGAInstallationGroupBox(QWidget *pParent /* = 0 */)
     : QGroupBox(pParent)
     , m_pGAISOPathLabel(0)
     , m_pGAISOFilePathSelector(0)
-
+    , m_pGAISOMessageLabel(0)
 {
     prepare();
 }
@@ -140,14 +142,14 @@ void UIGAInstallationGroupBox::prepare()
 {
     setCheckable(true);
 
-    QHBoxLayout *pGAInstallationISOLayout = new QHBoxLayout(this);
+    QGridLayout *pGAInstallationISOLayout = new QGridLayout(this);
     AssertReturnVoid(pGAInstallationISOLayout);
     m_pGAISOPathLabel = new QLabel;
     AssertReturnVoid(m_pGAISOPathLabel);
     m_pGAISOPathLabel->setAlignment(Qt::AlignRight);
     m_pGAISOPathLabel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
 
-    pGAInstallationISOLayout->addWidget(m_pGAISOPathLabel);
+    pGAInstallationISOLayout->addWidget(m_pGAISOPathLabel, 0, 0);
 
     m_pGAISOFilePathSelector = new UIFilePathSelector;
     AssertReturnVoid(m_pGAISOFilePathSelector);
@@ -161,7 +163,12 @@ void UIGAInstallationGroupBox::prepare()
     if (m_pGAISOPathLabel)
         m_pGAISOPathLabel->setBuddy(m_pGAISOFilePathSelector);
 
-    pGAInstallationISOLayout->addWidget(m_pGAISOFilePathSelector);
+    pGAInstallationISOLayout->addWidget(m_pGAISOFilePathSelector, 0, 1);
+
+    /* The message under the selector, hidden until there is something to say: */
+    m_pGAISOMessageLabel = new UIFieldMessageLabel;
+    AssertReturnVoid(m_pGAISOMessageLabel);
+    pGAInstallationISOLayout->addWidget(m_pGAISOMessageLabel, 1, 1);
 
     connect(m_pGAISOFilePathSelector, &UIFilePathSelector::pathChanged,
             this, &UIGAInstallationGroupBox::sigPathChanged);
@@ -201,6 +208,11 @@ void UIGAInstallationGroupBox::mark()
     if (m_pGAISOFilePathSelector)
         m_pGAISOFilePathSelector->mark(fError, UIWizardNewVM::tr("Invalid guest additions installation media"),
                                        UIWizardNewVM::tr("Guest additions installation media is valid"));
+    if (m_pGAISOMessageLabel)
+        m_pGAISOMessageLabel->setMessage(fError && isChecked()
+                                         ? UIWizardNewVM::tr("This file does not exist or cannot be read. "
+                                                             "Choose the Guest Additions ISO image.")
+                                         : QString());
 }
 
 bool UIGAInstallationGroupBox::isComplete() const
@@ -212,6 +224,9 @@ bool UIGAInstallationGroupBox::isComplete() const
 
 void UIGAInstallationGroupBox::sltToggleWidgetsEnabled(bool fEnabled)
 {
+    /* Nothing to complain about once the Guest Additions are not to be installed: */
+    if (!fEnabled && m_pGAISOMessageLabel)
+        m_pGAISOMessageLabel->setMessage(QString());
     if (m_pGAISOPathLabel)
         m_pGAISOPathLabel->setEnabled(fEnabled);
 

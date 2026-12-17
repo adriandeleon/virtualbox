@@ -37,6 +37,7 @@
 #include "UIErrorString.h"
 #include "UIExecutionCapEditor.h"
 #include "UIGlobalSession.h"
+#include "UIGuestOSType.h"
 #include "UIMachineSettingsSystem.h"
 #include "UIMotherboardFeaturesEditor.h"
 #include "UIParavirtProviderEditor.h"
@@ -485,11 +486,12 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
         UIValidationMessage message;
         message.first = UITranslator::removeAccelMark(m_pTabWidget->tabText(0));
 
-        /* RAM amount test: */
+        /* RAM amount test, its message also goes under the memory field: */
+        QStringList memoryMessages;
         const ulong uFullSize = gpGlobalSession->host().GetMemorySize();
         if (m_pEditorBaseMemory->value() > (int)m_pEditorBaseMemory->maxRAMAlw())
         {
-            message.second << tr(
+            memoryMessages << tr(
                 "More than <b>%1%</b> of the host computer's memory (<b>%2</b>) is assigned to the virtual machine. "
                 "Not enough memory is left for the host operating system. Please select a smaller amount.")
                 .arg((unsigned)qRound((double)m_pEditorBaseMemory->maxRAMAlw() / uFullSize * 100.0))
@@ -498,7 +500,7 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
         }
         else if (m_pEditorBaseMemory->value() > (int)m_pEditorBaseMemory->maxRAMOpt())
         {
-            message.second << tr(
+            memoryMessages << tr(
                 "More than <b>%1%</b> of the host computer's memory (<b>%2</b>) is assigned to the virtual machine. "
                 "There might not be enough memory left for the host operating system. Please consider selecting a smaller amount.")
                 .arg((unsigned)qRound((double)m_pEditorBaseMemory->maxRAMOpt() / uFullSize * 100.0))
@@ -511,12 +513,31 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
                                                 ? KFirmwareType_BIOS :  KFirmwareType_EFI /** @todo 32 vs 64 from OS type */;
             const ulong uMinSize = comPlatformProperties.GetMinGuestRAM(enmFirmwareType);
             if (m_pEditorBaseMemory->value() < (int)uMinSize)
-                message.second << tr(
+                memoryMessages << tr(
                     "Only <b>%1</b> of memory (RAM) configured for the virtual machine. The recommended minimum is <b>%2</b>. "
                     "Please consider increasing the RAM size.")
                     .arg(UITranslator::formatSize((uint64_t)m_pEditorBaseMemory->value() * _1M, 0))
                     .arg(UITranslator::formatSize((uint64_t)uMinSize * _1M, 0));
+            /* Less than the guest OS type recommends: */
+            else if (!m_strGuestOSTypeId.isEmpty())
+            {
+                const ulong uRecommendedSize = gpGlobalSession->guestOSTypeManager().getRecommendedRAM(m_strGuestOSTypeId);
+                if (m_pEditorBaseMemory->value() < (int)uRecommendedSize)
+                {
+                    /* Sizes are kept on one line, as the message wraps under the field: */
+                    QString strMessage = tr("%1 should have at least <b>%2&nbsp;MB</b> of memory.")
+                                         .arg(gpGlobalSession->guestOSTypeManager().getDescription(m_strGuestOSTypeId))
+                                         .arg(uRecommendedSize);
+                    if (uRecommendedSize <= m_pEditorBaseMemory->maxRAMOpt())
+                        strMessage += ' ' + tr("Your host has <b>%1</b>, so %2&nbsp;MB is safe.")
+                                            .arg(UITranslator::formatSize((uint64_t)uFullSize * _1M, 0).replace(' ', "&nbsp;"))
+                                            .arg(uRecommendedSize);
+                    memoryMessages << strMessage;
+                }
+            }
         }
+        message.second << memoryMessages;
+        m_pEditorBaseMemory->setFieldMessage(memoryMessages.join("<br>"));
 
         /* Chipset type vs IO-APIC test: */
         if (   fx86Machine
@@ -549,11 +570,12 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
         UIValidationMessage message;
         message.first = UITranslator::removeAccelMark(m_pTabWidget->tabText(1));
 
-        /* VCPU amount test: */
+        /* VCPU amount test, its message also goes under the processors field: */
+        QStringList cpuMessages;
         const int cTotalCPUs = gpGlobalSession->host().GetProcessorOnlineCoreCount();
         if (m_pEditorVCPU->value() > 2 * cTotalCPUs)
         {
-            message.second << tr(
+            cpuMessages << tr(
                 "For performance reasons, the number of virtual CPUs attached to the virtual machine may not be more than twice the number "
                 "of physical CPUs on the host (<b>%1</b>). Please reduce the number of virtual CPUs.")
                 .arg(cTotalCPUs);
@@ -561,11 +583,13 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
         }
         else if (m_pEditorVCPU->value() > cTotalCPUs)
         {
-            message.second << tr(
+            cpuMessages << tr(
                 "More virtual CPUs are assigned to the virtual machine than the number of physical CPUs on the host system (<b>%1</b>). "
                 "This is likely to degrade the performance of your virtual machine. Please consider reducing the number of virtual CPUs.")
                 .arg(cTotalCPUs);
         }
+        message.second << cpuMessages;
+        m_pEditorVCPU->setFieldMessage(cpuMessages.join("<br>"));
 
         /* VCPU vs IO-APIC test: */
         if (   fx86Machine
@@ -578,10 +602,11 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
                 "It will be enabled automatically if you confirm your changes.");
         }
 
-        /* CPU execution cap test: */
+        /* CPU execution cap tests, their messages also go under the execution cap field: */
+        QStringList capMessages;
         if (m_pEditorExecCap->value() < m_pEditorExecCap->medExecCap())
         {
-            message.second << tr("The processor execution cap is set to a low value. This may make the machine feel slow to respond.");
+            capMessages << tr("The processor execution cap is set to a low value. This may make the machine feel slow to respond.");
         }
 
         /* Warn user about possible performance degradation and suggest lowering # of CPUs assigned to the VM instead: */
@@ -589,14 +614,17 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
         {
             if (m_pEditorVCPU->maxVCPUCount() > 1 && m_pEditorVCPU->value() > 1)
             {
-                message.second << tr("Please consider lowering the number of CPUs assigned to the virtual machine rather "
-                                     "than setting the processor execution cap.");
+                capMessages << tr("Please consider lowering the number of CPUs assigned to the virtual machine rather "
+                                  "than setting the processor execution cap.");
             }
             else if (m_pEditorVCPU->maxVCPUCount() > 1)
             {
-                message.second << tr("Lowering the processor execution cap may result in a decline in performance.");
+                capMessages << tr("Lowering the processor execution cap may result in a decline in performance.");
             }
         }
+
+        message.second << capMessages;
+        m_pEditorExecCap->setFieldMessage(capMessages.join("<br>"));
 
         /* Nested HW Virt Ex: */
         if (isNestedHWVirtExEnabled())
@@ -618,6 +646,17 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
 
     /* Return result: */
     return fPass;
+}
+
+void UIMachineSettingsSystem::setGuestOSTypeId(const QString &strGuestOSTypeId)
+{
+    /* Check if guest OS type changed: */
+    if (m_strGuestOSTypeId == strGuestOSTypeId)
+        return;
+
+    /* Remember new guest OS type and revalidate, the memory check depends on it: */
+    m_strGuestOSTypeId = strGuestOSTypeId;
+    revalidate();
 }
 
 void UIMachineSettingsSystem::sltRetranslateUI()
