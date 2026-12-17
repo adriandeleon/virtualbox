@@ -41,6 +41,7 @@ class QHBoxLayout;
 class QLabel;
 class QILineEdit;
 class UIBaseMemoryEditor;
+class UIFieldMessageLabel;
 class UIFilePathSelector;
 class UIHostnameDomainNameEditor;
 class UIPasswordLineEdit;
@@ -114,6 +115,8 @@ private:
 
     QLabel *m_pGAISOPathLabel;
     UIFilePathSelector *m_pGAISOFilePathSelector;
+    /** Holds the message shown under the ISO selector. */
+    UIFieldMessageLabel *m_pGAISOMessageLabel;
 };
 
 class UIAdditionalUnattendedOptions : public QGroupBox

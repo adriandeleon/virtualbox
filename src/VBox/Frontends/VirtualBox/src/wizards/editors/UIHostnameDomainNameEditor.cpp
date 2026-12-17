@@ -38,6 +38,7 @@
 #include "QILineEdit.h"
 #include "QIRichTextLabel.h"
 #include "QIToolButton.h"
+#include "UIFieldMessageLabel.h"
 #include "UIIconPool.h"
 #include "UIHostnameDomainNameEditor.h"
 #include "UITranslationEventListener.h"
@@ -224,6 +225,13 @@ void UIHostnameDomainNameEditor::addLineEdit(int &iRow, QLabel *&pLabel, T *&pLi
 
     pLayout->addWidget(pLineEdit, iRow, 1, 1, 3);
     pLabel->setBuddy(pLineEdit);
+    ++iRow;
+
+    /* A row for the error message under the line-edit, hidden until there is something to say: */
+    UIFieldMessageLabel *pMessageLabel = new UIFieldMessageLabel;
+    AssertReturnVoid(pMessageLabel);
+    pLayout->addWidget(pMessageLabel, iRow, 1, 1, 3);
+    pLineEdit->setFieldMessageLabel(pMessageLabel);
     ++iRow;
 }
 

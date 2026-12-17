@@ -38,6 +38,7 @@
 #include "QILineEdit.h"
 #include "QIRichTextLabel.h"
 #include "QIToolButton.h"
+#include "UIFieldMessageLabel.h"
 #include "UIIconPool.h"
 #include "UIUserNamePasswordEditor.h"
 #include "UITranslationEventListener.h"
@@ -190,6 +191,7 @@ UIUserNamePasswordEditor::UIUserNamePasswordEditor(QWidget *pParent /*  = 0 */)
     , m_pUserNameLabel(0)
     , m_pPasswordLabel(0)
     , m_pPasswordRepeatLabel(0)
+    , m_pPasswordMessageLabel(0)
     , m_fShowPlaceholderText(true)
     , m_fLabelsVisible(true)
 {
@@ -284,12 +286,22 @@ bool UIUserNamePasswordEditor::isPasswordComplete()
     bool fPasswordOK = true;
     if (m_pPasswordLineEdit && m_pPasswordRepeatLineEdit)
     {
-        if (m_pPasswordLineEdit->text() != m_pPasswordRepeatLineEdit->text())
-            fPasswordOK = false;
+        /* Say what is wrong under the confirmation field, it is the one to fix in most cases: */
+        QString strMessage;
         if (m_pPasswordLineEdit->text().isEmpty())
+        {
             fPasswordOK = false;
+            strMessage = tr("Enter a password.");
+        }
+        else if (m_pPasswordLineEdit->text() != m_pPasswordRepeatLineEdit->text())
+        {
+            fPasswordOK = false;
+            strMessage = tr("The passwords do not match.");
+        }
         m_pPasswordLineEdit->mark(!fPasswordOK, m_strPasswordError);
         m_pPasswordRepeatLineEdit->mark(!fPasswordOK, m_strPasswordError);
+        if (m_pPasswordMessageLabel)
+            m_pPasswordMessageLabel->setMessage(strMessage);
     }
     return fPasswordOK;
 }
@@ -362,7 +374,8 @@ void UIUserNamePasswordEditor::sltRetranslateUI()
 }
 
 template <class T>
-void UIUserNamePasswordEditor::addLineEdit(int &iRow, QLabel *&pLabel, T *&pLineEdit, QGridLayout *pLayout)
+void UIUserNamePasswordEditor::addLineEdit(int &iRow, QLabel *&pLabel, T *&pLineEdit, QGridLayout *pLayout,
+                                           UIFieldMessageLabel **ppMessageLabel /* = 0 */)
 {
     if (!pLayout || pLabel || pLineEdit)
         return;
@@ -381,6 +394,17 @@ void UIUserNamePasswordEditor::addLineEdit(int &iRow, QLabel *&pLabel, T *&pLine
 
     pLabel->setBuddy(pLineEdit);
     ++iRow;
+
+    /* A row for the message under the line-edit if asked for, hidden until there is something to say: */
+    if (ppMessageLabel)
+    {
+        *ppMessageLabel = new UIFieldMessageLabel;
+        if (*ppMessageLabel)
+        {
+            pLayout->addWidget(*ppMessageLabel, iRow, 1, 1, 3);
+            ++iRow;
+        }
+    }
     return;
 }
 
@@ -393,11 +417,13 @@ void UIUserNamePasswordEditor::prepare()
         return;
     setLayout(pMainLayout);
     int iRow = 0;
-    addLineEdit<QILineEdit>(iRow, m_pUserNameLabel, m_pUserNameLineEdit, pMainLayout);
+    UIFieldMessageLabel *pUserNameMessageLabel = 0;
+    addLineEdit<QILineEdit>(iRow, m_pUserNameLabel, m_pUserNameLineEdit, pMainLayout, &pUserNameMessageLabel);
     addLineEdit<UIPasswordLineEdit>(iRow, m_pPasswordLabel, m_pPasswordLineEdit, pMainLayout);
-    addLineEdit<UIPasswordLineEdit>(iRow, m_pPasswordRepeatLabel, m_pPasswordRepeatLineEdit, pMainLayout);
+    addLineEdit<UIPasswordLineEdit>(iRow, m_pPasswordRepeatLabel, m_pPasswordRepeatLineEdit, pMainLayout, &m_pPasswordMessageLabel);
 
     m_pUserNameLineEdit->setMarkable(true);
+    m_pUserNameLineEdit->setFieldMessageLabel(pUserNameMessageLabel);
 
     connect(m_pPasswordLineEdit, &UIPasswordLineEdit::sigTextVisibilityToggled,
             this, &UIUserNamePasswordEditor::sltHandlePasswordVisibility);

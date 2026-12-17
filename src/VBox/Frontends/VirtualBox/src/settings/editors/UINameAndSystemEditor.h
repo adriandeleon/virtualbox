@@ -44,6 +44,7 @@ class QGridLayout;
 class QLabel;
 class QILineEdit;
 class QString;
+class UIFieldMessageLabel;
 class UIFilePathSelector;
 
 /** UIEditor sub-class providing complex editor for basic VM parameters. */
@@ -226,6 +227,8 @@ private:
         QLabel             *m_pLabelName;
         /** Holds the VM name editor instance. */
         QILineEdit *m_pEditorName;
+        /** Holds the message shown under the VM name editor. */
+        UIFieldMessageLabel *m_pLabelNameMessage;
 
         /** Holds the VM path label instance. */
         QLabel             *m_pLabelPath;
@@ -236,6 +239,8 @@ private:
         QLabel             *m_pLabelImage;
         /** Holds the file selector for ISO image. */
         UIFilePathSelector *m_pSelectorImage;
+        /** Holds the message shown under the ISO image selector. */
+        UIFieldMessageLabel *m_pLabelImageMessage;
 
         /** Holds the edition label instance. */
         QLabel    *m_pLabelEdition;
