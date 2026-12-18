@@ -55,4 +55,25 @@
       <glob pattern="*.hdd"/>
       <icon name="virtualbox-hdd"/>
    </mime-type>
+
+   <!-- shared-mime-info 2.2 and later define these formats under their own
+        names and treat the x-virtualbox-* types above as aliases, so files
+        get the canonical type and the icons above are not used.  Attach the
+        icons to the canonical types too.  With older databases these types
+        do not exist and the entries below are never matched. -->
+   <mime-type type="application/ovf">
+      <icon name="virtualbox-ova"/>
+   </mime-type>
+
+   <mime-type type="application/x-vdi-disk">
+      <icon name="virtualbox-vdi"/>
+   </mime-type>
+
+   <mime-type type="application/x-vmdk-disk">
+      <icon name="virtualbox-vmdk"/>
+   </mime-type>
+
+   <mime-type type="application/x-vhd-disk">
+      <icon name="virtualbox-vhd"/>
+   </mime-type>
 </mime-info>
