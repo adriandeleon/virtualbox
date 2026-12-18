@@ -1767,8 +1767,13 @@ class LibraryCheck(CheckBase):
         sPathLibExec = None;
 
         # Check if we have our own pre-compiled Qt in tools first.
+        # Our Qt builds have a 'VBox' infix in the library names (libQt6CoreVBox.so,
+        # Qt6CoreVBox.lib), a stock Qt SDK given with --with-qt-path does not. Only
+        # the former must set VBOX_WITH_ORACLE_QT, which makes the build use the infix
+        # and stage plugins only our builds have.
         sPathBase = self.getToolPath();
-        if sPathBase:
+        if    sPathBase \
+          and glob.glob(os.path.join(sPathBase, 'lib', '*Qt6CoreVBox*')):
             self.asLibFiles = [ 'libQt6CoreVBox' ];
             g_oEnv.set('VBOX_WITH_ORACLE_QT', '1');
 
