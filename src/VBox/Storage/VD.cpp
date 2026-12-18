@@ -7353,10 +7353,14 @@ VBOXDDU_DECL(int) VDCopyEx(PVDISK pDiskFrom, unsigned nImageFrom, PVDISK pDiskTo
                 AssertRC(rc2);
                 fLockWriteTo = true;
 
-                pImageTo = vdGetImageByNumber(pDiskTo, nImageTo);
-                AssertPtrBreakStmt(pImageTo, rc = VERR_VD_IMAGE_NOT_FOUND);
-                if (RT_SUCCESS(rc) && !RTUuidIsNull(&ImageUuid))
-                     pImageTo->Backend->pfnSetUuid(pImageTo->pBackendData, &ImageUuid);
+                /* There is no image to look up if creating it failed. */
+                if (RT_SUCCESS(rc))
+                {
+                    pImageTo = vdGetImageByNumber(pDiskTo, nImageTo);
+                    AssertPtrBreakStmt(pImageTo, rc = VERR_VD_IMAGE_NOT_FOUND);
+                    if (!RTUuidIsNull(&ImageUuid))
+                        pImageTo->Backend->pfnSetUuid(pImageTo->pBackendData, &ImageUuid);
+                }
             }
             if (RT_FAILURE(rc))
                 break;
