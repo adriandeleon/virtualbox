@@ -134,8 +134,8 @@
               <listitem><para>
                   <emphasis role="bold">Гости Linux.</emphasis> Используйте
                   утилиту <command>zerofree</command>, которая поддерживает
-                  файловые системы <literal>ext2</literal> и
-                  <literal>ext3</literal>.
+                  файловые системы <literal>ext2</literal>,
+                  <literal>ext3</literal> и <literal>ext4</literal>.
                 </para></listitem>
               <listitem><para>
                   <emphasis role="bold">Гости Mac OS X.</emphasis> Используйте
