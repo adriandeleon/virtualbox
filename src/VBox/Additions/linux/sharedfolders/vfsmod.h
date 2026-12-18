@@ -132,6 +132,15 @@ struct vbsf_super_info {
     bool fNlsIsUtf8;
     int uid;
     int gid;
+#if RTLNX_VER_MIN(3,5,0)
+    /** The uid and gid options mapped in the user namespace of the process doing
+     * the mount (or remount), which is what they are given in.  Inodes take
+     * their ownership from these rather than mapping uid and gid each time, as
+     * that would happen in the namespace of whichever process does the lookup
+     * and the (cached) inode would keep that for everyone. */
+    kuid_t kuid;
+    kgid_t kgid;
+#endif
     int dmode;
     int fmode;
     int dmask;
