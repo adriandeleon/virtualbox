@@ -382,19 +382,28 @@ public final class DevCapture
     {
         List<Supplier<Dialog<?>>> dialogs = List.of(
                 () -> window.media().createDialog(),
+                () -> window.media().selectedForCapture().map(m -> (Dialog<?>) window.media().copyDialog(m))
+                            .orElse(null),
+                () -> window.media().selectedForCapture().map(m -> (Dialog<?>) window.media().moveDialog(m))
+                            .orElse(null),
                 () -> window.networks().natDialog(new NatNetworkInfo("Lab", "10.9.8.5/24", "", true, true),
                                                   java.util.Set.of("Lab"), true),
                 () -> window.networks().hostOnlyDialog(new HostOnlyInfo("-", "vboxnet0", "192.168.56.1",
                                                                         "255.255.255.0", "Up", true,
                                                                         "192.168.56.100", "192.168.56.101",
                                                                         "192.168.56.254")));
-        List<String> names = List.of("newdisk", "natnetwork", "hostonly");
+        List<String> names = List.of("newdisk", "copydisk", "movedisk", "natnetwork", "hostonly");
         if (i >= dialogs.size())
         {
             window.close();
             return;
         }
         Dialog<?> d = dialogs.get(i).get();
+        if (d == null)
+        {
+            captureToolDialogs(window, prefix, i + 1); /* Nothing selected to copy or move. */
+            return;
+        }
         d.show();
         pause(700, () ->
         {

@@ -47,7 +47,21 @@ launches the existing Qt `VirtualBoxVM` window via
     dynamic or pre-allocated), grow a disk, release it from the machines
     using it now (snapshots keep theirs), remove it from the list or delete
     its file. Media are checked (`refreshState`) when listed, as the Qt GUI
-    does; Main reports them inaccessible until then.
+    does; Main reports them inaccessible until then. Phase 9 adds, as in
+    the Qt Virtual Media Manager:
+    - *Copy…*: a hard disk to a new VDI, VMDK or VHD (by extension),
+      dynamic or pre-allocated; a snapshot image is copied with its
+      parents merged into one base disk.
+    - *Move…*: any image to a new folder or name; machines keep it.
+    - *Compact…*: VDI and VHD disks (Main's only formats that compact)
+      give zeroed blocks back to the host.
+    - *Type* and *Description* in the details, with *Apply*: Normal,
+      Immutable, Writethrough, Shareable, Multi-attach for disks
+      (Writethrough or Read-only for floppies). Each type says what it
+      does, and a type Main would refuse says why first: a differencing
+      image, a disk used by several machines, Immutable or Multi-attach
+      while attached, Writethrough or Shareable with snapshots, Shareable
+      on a dynamic disk.
   - *Networks*: create, change and remove NAT networks (name, IPv4 prefix,
     DHCP); create, change (address, mask, DHCP server) and remove host-only
     interfaces.
@@ -410,6 +424,30 @@ Not tested by hand: typing in the search field and using the menus (the
 same methods were called), and Rename or Ungroup being disabled while a
 machine in the group runs (Main's refusal was tested in Phase 5).
 
+Phase 9 (2026-12-17), driven through `VBoxClient` from a separate test
+program on disks in a scratch folder, then a test machine with the moved
+disk attached and a snapshot taken:
+
+| Check | Result |
+|---|---|
+| Copy a 64 MB VDI to VMDK / to a pre-allocated VDI | 128 ms / 126 ms; new UUIDs; the fixed copy takes its full size |
+| Copy or move onto an existing file | Refused before Main is asked (see below); the file untouched |
+| Move (and rename) a VDI / an ISO | 104 ms; same UUID at the new path, old file gone / moved too |
+| Compact the VDI / the VMDK | 4 ms / refused: "Compacting is not yet supported for medium …" |
+| Immutable with a description, Shareable on the fixed copy, back to Normal | Applied and read back |
+| Shareable on a dynamic disk; Immutable while attached; Writethrough with a snapshot | Main refuses each; the dialog's reason, given first, matches |
+| Copy the snapshot's differencing image | A 64 MB base disk, not differencing |
+| `mvn test` | 50 tests pass (3 new) |
+
+Cloning onto a file that exists crashes VBoxSVC (this debug build; also
+with `VBoxManage clonemedium` onto a registered disk: the clone thread
+dies while printing an assertion). The Copy and Move dialogs refuse an
+existing file, and `VBoxClient` refuses it again before calling Main.
+
+Not tested by hand: the dialogs' buttons and file choosers, and Apply
+(the same `VBoxClient` calls were made). Compacting a disk the guest
+really zeroed was not measured.
+
 Phase 8 (2026-12-17), with a test machine `fxp8-Store` made by VBoxManage
 (IDE PIIX4 with an empty optical drive on the secondary channel, SATA with
 one port and a 64 MB disk), driven by `vboxfx.snapshotStorage`:
@@ -472,10 +510,10 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   device filters, remote display, recording, disk encryption, CPU and
   acceleration details, changes while the VM runs (the Qt GUI allows
   some, such as shared folders and network attachment).
-- Tools not yet: copying, moving or compacting disks, changing a disk's type
-  (normal, immutable, …), NAT port forwarding and IPv6, host-only networks
-  on macOS (`IHostOnlyNetwork`), installing extension packs (it needs
-  administrator rights through a helper), cloud profiles.
+- Tools not yet: copying optical or floppy images, a VMDK split into 2 GB
+  files, resizing while copying, NAT port forwarding and IPv6, host-only
+  networks on macOS (`IHostOnlyNetwork`), installing extension packs (it
+  needs administrator rights through a helper), cloud profiles.
 - Host-only interface changes (create, edit, remove) are untested here: this
   build cannot load the vboxnetadp driver.
 - Clone, export, import not yet: cloning from a chosen snapshot (only the

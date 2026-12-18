@@ -76,6 +76,7 @@ import org.virtualbox_7_3.IUpdateAgent;
 import org.virtualbox_7_3.IVirtualBox;
 import org.virtualbox_7_3.IVirtualBoxErrorInfo;
 import org.virtualbox_7_3.LockType;
+import org.virtualbox_7_3.MediumType;
 import org.virtualbox_7_3.MediumVariant;
 import org.virtualbox_7_3.NetworkAdapterType;
 import org.virtualbox_7_3.NetworkAttachmentType;
@@ -589,6 +590,82 @@ public final class VBoxClient implements AutoCloseable
             /* Main keeps reporting the old size until the state is read again, as VBoxManage does. */
             return track(disk.resize(bytes), percent, () -> disk.refreshState());
         }).thenCompose(f -> f);
+    }
+
+    /**
+     * Copies a hard disk to a new image at path in format (VDI, VMDK or VHD),
+     * pre-allocated if fixed. A differencing disk is copied with its parents
+     * merged in, as the Qt GUI does. A copy that fails is unregistered. An
+     * existing file is refused here: cloning onto one crashes VBoxSVC
+     * (seen with VBoxManage clonemedium as well, on 7.2.97 debug).
+     */
+    public CompletableFuture<Void> copyMedium(String id, String path, String format, boolean fixed,
+                                              DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            refuseExisting(path);
+            IMedium source = findMedium(id, DeviceType.HardDisk);
+            IMedium target = vbox.createMedium(format, path, AccessMode.ReadWrite, DeviceType.HardDisk);
+            IProgress progress;
+            try
+            {
+                progress = source.cloneTo(target, List.of(fixed ? MediumVariant.Fixed : MediumVariant.Standard),
+                                          null);
+            }
+            catch (RuntimeException e)
+            {
+                safeRun(target::close);
+                throw e;
+            }
+            return track(progress, percent, () -> {}).whenComplete((v, t) ->
+            {
+                if (t != null)
+                    api.execute(() -> safeRun(target::close));
+            });
+        }).thenCompose(f -> f);
+    }
+
+    /** Moves (or renames) the medium's file; Main refuses while a running machine uses it. */
+    public CompletableFuture<Void> moveMedium(String id, String deviceType, String path, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            refuseExisting(path);
+            return track(findMedium(id, DeviceType.valueOf(deviceType)).moveTo(path), percent, () -> {});
+        }).thenCompose(f -> f);
+    }
+
+    private static void refuseExisting(String path)
+    {
+        if (new File(path).exists())
+            throw new VBoxApiException("A file called " + new File(path).getName() + " is already in "
+                                       + new File(path).getParent() + ".", 0, null);
+    }
+
+    /** Gives the space of zeroed blocks back to the host; VDI and VHD only. */
+    public CompletableFuture<Void> compactMedium(String id, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMedium disk = findMedium(id, DeviceType.HardDisk);
+            /* As after a resize: the sizes are stale until the state is read again. */
+            return track(disk.compact(), percent, () -> disk.refreshState());
+        }).thenCompose(f -> f);
+    }
+
+    /** Changes the medium's type (a MediumType name) and description where they differ. */
+    public CompletableFuture<Void> setMediumProperties(String id, String deviceType, String type, String description)
+    {
+        return call(() ->
+        {
+            IMedium m = findMedium(id, DeviceType.valueOf(deviceType));
+            if (!m.getType().name().equals(type))
+                m.setType(MediumType.valueOf(type));
+            if (!Objects.requireNonNullElse(m.getDescription(), "").equals(description))
+                m.setDescription(description);
+            return null;
+        });
     }
 
     /**
@@ -1707,7 +1784,9 @@ public final class VBoxClient implements AutoCloseable
         String error = state == org.virtualbox_7_3.MediumState.Inaccessible ? m.getLastAccessError() : "";
         return new MediumInfo(m.getId(), m.getName(), m.getLocation(), m.getDeviceType().name(), state.name(),
                               m.getFormat(), m.getLogicalSize(), m.getSize(), m.getType().name(), m.getReadOnly(),
-                              Objects.requireNonNullElse(error, ""), List.copyOf(users), now, children);
+                              Objects.requireNonNullElse(error, ""), List.copyOf(users), now, children,
+                              m.getMachineIds().size(), m.getVariant().contains(MediumVariant.Fixed),
+                              m.getParent() != null, Objects.requireNonNullElse(m.getDescription(), ""));
     }
 
     /** A registered medium by UUID; openMedium returns the registered object for a known id. */
