@@ -26,6 +26,10 @@ import org.virtualbox_7_3.FirmwareType;
 import org.virtualbox_7_3.GraphicsControllerType;
 import org.virtualbox_7_3.GraphicsFeature;
 import org.virtualbox_7_3.Holder;
+import org.virtualbox_7_3.CloneMode;
+import org.virtualbox_7_3.CloneOptions;
+import org.virtualbox_7_3.ExportOptions;
+import org.virtualbox_7_3.IAppliance;
 import org.virtualbox_7_3.IConsole;
 import org.virtualbox_7_3.IDHCPServer;
 import org.virtualbox_7_3.IEvent;
@@ -33,6 +37,9 @@ import org.virtualbox_7_3.IEventListener;
 import org.virtualbox_7_3.IEventSource;
 import org.virtualbox_7_3.IAudioAdapter;
 import org.virtualbox_7_3.IExtPack;
+import org.virtualbox_7_3.IVirtualSystemDescription;
+import org.virtualbox_7_3.ImportOptions;
+import org.virtualbox_7_3.VirtualSystemDescriptionType;
 import org.virtualbox_7_3.IExtraDataChangedEvent;
 import org.virtualbox_7_3.IGraphicsAdapter;
 import org.virtualbox_7_3.IGuestOSType;
@@ -344,6 +351,175 @@ public final class VBoxClient implements AutoCloseable
     }
 
     /* ------------------------------------------------------------------ */
+    /* Clone, export, import                                              */
+    /* ------------------------------------------------------------------ */
+
+    /** Appliances read by readAppliance and not yet imported or discarded; API thread only. */
+    private final Map<String, IAppliance> appliances = new HashMap<>();
+
+    /** Clones a machine's current state (and its snapshots, by scope); returns the clone's id once registered. */
+    public CompletableFuture<String> cloneVm(CloneSpec spec, DoubleConsumer percent)
+    {
+        CompletableFuture<Void> base = CompletableFuture.completedFuture(null);
+        if (spec.linked())
+            base = call(() -> vbox.findMachine(spec.sourceId()).getName())
+                    .thenCompose(source -> takeSnapshot(spec.sourceId(), "Linked Base for " + source + " and "
+                                                                         + spec.name(), "", p -> {}));
+        return base.thenCompose(v -> call(() ->
+        {
+            IMachine src = vbox.findMachine(spec.sourceId());
+            List<String> groups = src.getGroups();
+            /* A linked clone is made from the snapshot just taken, so its disks become differencing images. */
+            IMachine from = spec.linked() ? src.getCurrentSnapshot().getMachine() : src;
+            String group = groups.isEmpty() || groups.getFirst().equals("/") ? "" : groups.getFirst();
+            String settings = vbox.composeMachineFilename(spec.name(), group, "", spec.baseFolder());
+            IMachine clone = vbox.createMachine(settings, spec.name(), src.getPlatform().getArchitecture(), groups,
+                                                "", "", "", "", "");
+            List<CloneOptions> options = new ArrayList<>();
+            switch (spec.macs())
+            {
+                case KEEP_ALL -> options.add(CloneOptions.KeepAllMACs);
+                case KEEP_NAT -> options.add(CloneOptions.KeepNATMACs);
+                case NEW -> { }
+            }
+            if (spec.keepDiskNames())
+                options.add(CloneOptions.KeepDiskNames);
+            if (spec.keepHardwareUuids())
+                options.add(CloneOptions.KeepHwUUIDs);
+            if (spec.linked())
+                options.add(CloneOptions.Link);
+            CloneMode mode = spec.linked() ? CloneMode.MachineState : CloneMode.valueOf(spec.scope());
+            return track(from.cloneTo(clone, mode, options), percent, () -> {})
+                    .thenCompose(x -> call(() ->
+                    {
+                        vbox.registerMachine(clone);
+                        return clone.getId();
+                    }));
+        })).thenCompose(f -> f);
+    }
+
+    /** Writes the machines to an OVF or OVA file. */
+    public CompletableFuture<Void> exportAppliance(ExportSpec spec, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IAppliance app = vbox.createAppliance();
+            for (String id : spec.machineIds())
+                vbox.findMachine(id).exportTo(app, spec.path());
+            List<ExportOptions> options = new ArrayList<>();
+            if (spec.manifest())
+                options.add(ExportOptions.CreateManifest);
+            if (spec.includeIsos())
+                options.add(ExportOptions.ExportDVDImages);
+            switch (spec.macs())
+            {
+                case NEW -> options.add(ExportOptions.StripAllMACs);
+                case KEEP_NAT -> options.add(ExportOptions.StripAllNonNATMACs);
+                case KEEP_ALL -> { }
+            }
+            return track(app.write(spec.format(), options, spec.path()), percent, () -> {});
+        }).thenCompose(f -> f);
+    }
+
+    /** Reads and interprets an OVF or OVA file; the result is held until imported or discarded. */
+    public CompletableFuture<ApplianceInfo> readAppliance(String path, DoubleConsumer percent)
+    {
+        IAppliance[] app = new IAppliance[1];
+        return call(() ->
+        {
+            app[0] = vbox.createAppliance();
+            return track(app[0].read(path), percent, () -> {});
+        }).thenCompose(f -> f).thenCompose(v -> call(() ->
+        {
+            app[0].interpret();
+            List<ApplianceInfo.VirtualSystem> systems = new ArrayList<>();
+            List<IVirtualSystemDescription> descriptions = app[0].getVirtualSystemDescriptions();
+            for (int i = 0; i < descriptions.size(); i++)
+            {
+                Holder<List<VirtualSystemDescriptionType>> types = new Holder<>();
+                Holder<List<String>> refs = new Holder<>();
+                Holder<List<String>> ovf = new Holder<>();
+                Holder<List<String>> vb = new Holder<>();
+                Holder<List<String>> extra = new Holder<>();
+                descriptions.get(i).getDescription(types, refs, ovf, vb, extra);
+                List<ApplianceInfo.Item> items = new ArrayList<>();
+                for (int j = 0; j < types.value.size(); j++)
+                    items.add(new ApplianceInfo.Item(types.value.get(j).name(), nonNull(ovf.value.get(j)),
+                                                     nonNull(vb.value.get(j)), nonNull(extra.value.get(j)), true));
+                systems.add(new ApplianceInfo.VirtualSystem(i, List.copyOf(items)));
+            }
+            String token = java.util.UUID.randomUUID().toString();
+            appliances.put(token, app[0]);
+            return new ApplianceInfo(token, path, List.copyOf(app[0].getWarnings()), List.copyOf(systems));
+        }));
+    }
+
+    /**
+     * Imports an appliance read by readAppliance with the UI's changes:
+     * systems must have the same entries in the same order. The settings file
+     * of each machine follows its (possibly changed) name and base folder.
+     * Returns the new machines' ids.
+     */
+    public CompletableFuture<List<String>> importAppliance(String token, List<ApplianceInfo.VirtualSystem> systems,
+                                                          MacPolicy macs, boolean toVdi, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IAppliance app = appliances.remove(token);
+            if (app == null)
+                throw new VBoxApiException("The appliance is no longer open; read it again.", 0, null);
+            List<IVirtualSystemDescription> descriptions = app.getVirtualSystemDescriptions();
+            for (ApplianceInfo.VirtualSystem system : systems)
+            {
+                List<Boolean> enabled = new ArrayList<>();
+                List<String> values = new ArrayList<>();
+                List<String> extras = new ArrayList<>();
+                String settingsFile = vbox.composeMachineFilename(system.value("Name"),
+                                                                  primaryGroup(system.value("PrimaryGroup")), "",
+                                                                  system.value("BaseFolder"));
+                for (ApplianceInfo.Item item : system.items())
+                {
+                    enabled.add(item.enabled());
+                    values.add(item.type().equals("SettingsFile") ? settingsFile : item.value());
+                    extras.add(item.extra());
+                }
+                descriptions.get(system.index()).setFinalValues(enabled, values, extras);
+            }
+            List<ImportOptions> options = new ArrayList<>();
+            switch (macs)
+            {
+                case KEEP_ALL -> options.add(ImportOptions.KeepAllMACs);
+                case KEEP_NAT -> options.add(ImportOptions.KeepNATMACs);
+                case NEW -> { }
+            }
+            if (toVdi)
+                options.add(ImportOptions.ImportToVDI);
+            return track(app.importMachines(options), percent, () -> {})
+                    .thenCompose(v -> call(() -> List.copyOf(app.getMachines())));
+        }).thenCompose(f -> f);
+    }
+
+    /** Drops an appliance read by readAppliance without importing it. */
+    public CompletableFuture<Void> discardAppliance(String token)
+    {
+        return call(() ->
+        {
+            appliances.remove(token);
+            return null;
+        });
+    }
+
+    private static String primaryGroup(String group)
+    {
+        return group.isEmpty() || group.equals("/") ? "" : group;
+    }
+
+    private static String nonNull(String s)
+    {
+        return s == null ? "" : s;
+    }
+
+    /* ------------------------------------------------------------------ */
     /* Tools: media                                                       */
     /* ------------------------------------------------------------------ */
 
@@ -598,7 +774,10 @@ public final class VBoxClient implements AutoCloseable
 
     /**
      * Unregisters the machine. With deleteFiles, also deletes its settings,
-     * logs and hard disks; removable media such as ISOs are left alone.
+     * logs and hard disks, and ISO or floppy images that are in the machine's
+     * own folder and used by no other machine (such as those an imported
+     * appliance brought along). Images anywhere else, such as an installer
+     * ISO in Downloads, are left alone. This is the Qt GUI's cleanup mode.
      */
     public CompletableFuture<Void> removeVm(String id, boolean deleteFiles, DoubleConsumer percent)
     {
@@ -610,8 +789,8 @@ public final class VBoxClient implements AutoCloseable
                 m.unregister(CleanupMode.DetachAllReturnNone);
                 return CompletableFuture.<Void>completedFuture(null);
             }
-            List<IMedium> disks = m.unregister(CleanupMode.DetachAllReturnHardDisksOnly);
-            return track(m.deleteConfig(disks), percent, () -> {});
+            List<IMedium> media = m.unregister(CleanupMode.DetachAllReturnHardDisksAndVMRemovable);
+            return track(m.deleteConfig(media), percent, () -> {});
         }).thenCompose(f -> f);
     }
 

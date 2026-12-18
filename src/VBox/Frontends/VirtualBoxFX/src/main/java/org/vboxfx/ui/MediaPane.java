@@ -334,7 +334,7 @@ final class MediaPane extends ToolsWindow.ToolPane
         CheckBox fixed = new CheckBox("Pre-allocate the full size");
         GridPane g = ToolsWindow.grid();
         ToolsWindow.row(g, 0, "File", new HBox(8, path, browse));
-        ToolsWindow.row(g, 1, "Size", new HBox(10, size, SettingsDialog.muted("GB")));
+        ToolsWindow.row(g, 1, "Size", ToolsWindow.withUnit(size, "GB"));
         ToolsWindow.row(g, 2, "", new VBox(4, fixed, ToolsWindow.note(
                 "Pre-allocated disks take longer to create and use their full size at once.")));
         ToolsWindow.row(g, 3, "", ToolsWindow.note(
@@ -353,7 +353,7 @@ final class MediaPane extends ToolsWindow.ToolPane
         GridPane g = ToolsWindow.grid();
         ToolsWindow.row(g, 0, "Disk", new Label(m.name()));
         ToolsWindow.row(g, 1, "Now", new Label(size(m.logicalSize())));
-        ToolsWindow.row(g, 2, "New size", new HBox(10, size, SettingsDialog.muted("GB")));
+        ToolsWindow.row(g, 2, "New size", ToolsWindow.withUnit(size, "GB"));
         ToolsWindow.row(g, 3, "", ToolsWindow.note(
                 "Disks only grow. The guest sees the new space as unpartitioned; extend its partition "
                 + "from inside the guest."));

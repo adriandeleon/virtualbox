@@ -59,6 +59,9 @@ import atlantafx.base.theme.PrimerLight;
 import atlantafx.base.theme.Styles;
 
 import org.vboxfx.VBoxFxApp;
+import org.vboxfx.api.ApplianceInfo;
+import org.vboxfx.api.CloneSpec;
+import org.vboxfx.api.ExportSpec;
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.SettingsOptions;
@@ -408,6 +411,100 @@ public final class ManagerView extends BorderPane
                 });
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Clone, export, import                                              */
+    /* ------------------------------------------------------------------ */
+
+    private Set<String> machineNames()
+    {
+        return model.items().stream().map(i -> i.nameProperty().get()).collect(Collectors.toSet());
+    }
+
+    /** Selects a machine that was just made, once its details are read. */
+    private void showNew(String id)
+    {
+        client.machine(id).thenAcceptAsync(info ->
+        {
+            model.upsert(info);
+            tree.select(GroupDefinitions.itemDefinition(false, id));
+        }, Platform::runLater);
+    }
+
+    private void cloneVm(VmItem vm)
+    {
+        if (!vm.accessibleProperty().get())
+            return;
+        prepareCloneDialog(vm).thenAccept(dialog -> dialog.showAndWait().ifPresent(spec ->
+                run("Cloning " + vm.nameProperty().get() + " as " + spec.name(), vm, p -> client.cloneVm(spec, p))
+                        .thenAccept(this::showNew)));
+    }
+
+    CompletableFuture<Dialog<CloneSpec>> prepareCloneDialog(VmItem vm)
+    {
+        return client.defaultMachineFolder().thenApplyAsync(
+                folder -> CloneDialog.create(getScene().getWindow(), vm, folder, machineNames()), Platform::runLater);
+    }
+
+    private void exportAppliance()
+    {
+        if (client == null)
+            return;
+        exportDialog().showAndWait().ifPresent(spec ->
+                run("Exporting " + new java.io.File(spec.path()).getName(), null,
+                    p -> client.exportAppliance(spec, p)));
+    }
+
+    Dialog<ExportSpec> exportDialog()
+    {
+        List<VmItem> machines = model.items().stream().filter(i -> i.accessibleProperty().get())
+                                     .sorted(java.util.Comparator.comparing(i -> i.nameProperty().get(),
+                                                                            String.CASE_INSENSITIVE_ORDER))
+                                     .toList();
+        return ExportDialog.create(getScene().getWindow(), machines, tree.selectedMachine());
+    }
+
+    private void importAppliance()
+    {
+        if (client == null)
+            return;
+        javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
+        chooser.setTitle("Import Appliance");
+        chooser.getExtensionFilters().addAll(
+                new javafx.stage.FileChooser.ExtensionFilter("Appliances (OVA, OVF)", "*.ova", "*.ovf"),
+                new javafx.stage.FileChooser.ExtensionFilter("All files", "*"));
+        java.io.File file = chooser.showOpenDialog(getScene().getWindow());
+        if (file == null)
+            return;
+        String name = file.getName();
+        prepareImportDialog(file.getPath(), "Reading " + name).thenAccept(prepared ->
+                prepared.dialog().showAndWait().ifPresent(choice ->
+                        run("Importing " + name, null,
+                            p -> client.importAppliance(prepared.token(), choice.systems(), choice.macs(),
+                                                        choice.toVdi(), p))
+                                .thenAccept(ids -> ids.forEach(this::showNew))));
+    }
+
+    /** A read appliance and its dialog; closing the dialog without importing releases the appliance. */
+    record PreparedImport(String token, Dialog<ImportDialog.Choice> dialog) {}
+
+    CompletableFuture<PreparedImport> prepareImportDialog(String path, String title)
+    {
+        return run(title, null, p -> client.readAppliance(path, p))
+                .thenCombine(client.guestOsTypes(), (ApplianceInfo info, List<OsTypeInfo> types) -> Map.entry(info, types))
+                .thenApplyAsync(e ->
+                {
+                    ApplianceInfo info = e.getKey();
+                    Dialog<ImportDialog.Choice> d = ImportDialog.create(getScene().getWindow(), info, e.getValue(),
+                                                                        machineNames());
+                    d.setOnHidden(x ->
+                    {
+                        if (d.getResult() == null)
+                            client.discardAppliance(info.token());
+                    });
+                    return new PreparedImport(info.token(), d);
+                }, Platform::runLater);
+    }
+
     private void openSettings(VmItem vm)
     {
         String name = vm.nameProperty().get();
@@ -488,7 +585,8 @@ public final class ManagerView extends BorderPane
         ask.setHeaderText("Remove \"" + vm.nameProperty().get() + "\"?");
         ask.setContentText("Remove Only takes it off the list and keeps its files, so you can add it back later.\n\n"
                            + "Delete All Files also deletes its settings, logs, snapshots and virtual hard disks. "
-                           + "ISO images are kept. This cannot be undone.");
+                           + "ISO images in its own folder go too; images elsewhere are kept. "
+                           + "This cannot be undone.");
         ask.getDialogPane().lookupButton(deleteAll).getStyleClass().add(Styles.DANGER);
         ask.setGraphic(dialogIcon(Material2OutlinedAL.DELETE_FOREVER, Styles.DANGER));
         ask.showAndWait().filter(b -> b != ButtonType.CANCEL).ifPresent(b ->
@@ -563,14 +661,29 @@ public final class ManagerView extends BorderPane
         MenuItem quitItem = new MenuItem("Quit");
         quitItem.setAccelerator(KeyCombination.keyCombination("Shortcut+Q"));
         quitItem.setOnAction(e -> quit.run());
+        /* The Qt manager's shortcuts. */
+        MenuItem importItem = new MenuItem("Import Appliance…", Icons.of(Material2OutlinedMZ.UNARCHIVE));
+        importItem.setAccelerator(KeyCombination.keyCombination("Shortcut+I"));
+        importItem.setOnAction(e -> importAppliance());
+        importItem.disableProperty().bind(newBtn.disableProperty());
+        MenuItem exportItem = new MenuItem("Export Appliance…", Icons.of(Material2OutlinedAL.FILE_UPLOAD));
+        exportItem.setAccelerator(KeyCombination.keyCombination("Shortcut+E"));
+        exportItem.setOnAction(e -> exportAppliance());
+        exportItem.disableProperty().bind(newBtn.disableProperty());
         Menu file = new Menu("File", null,
                              item("New Machine…", Material2OutlinedAL.ADD_CIRCLE_OUTLINE, "Shortcut+N", newBtn),
+                             new SeparatorMenuItem(),
+                             importItem, exportItem,
+                             new SeparatorMenuItem(),
                              item("Refresh", Material2OutlinedMZ.REFRESH, "F5", refreshBtn),
                              new SeparatorMenuItem(),
                              quitItem);
 
         MenuItem snapshot = new MenuItem("Take Snapshot…", Icons.of(Material2OutlinedAL.ADD_A_PHOTO));
         snapshot.setOnAction(e -> withMachine(this::takeSnapshot));
+        MenuItem clone = new MenuItem("Clone…", Icons.of(Material2OutlinedAL.CONTENT_COPY));
+        clone.setAccelerator(KeyCombination.keyCombination("Shortcut+O"));
+        clone.setOnAction(e -> withMachine(this::cloneVm));
         Menu machine = new Menu("Machine", null,
                                 item("Start", Material2OutlinedMZ.PLAY_ARROW, null, startBtn),
                                 item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, null, acpiBtn),
@@ -578,6 +691,7 @@ public final class ManagerView extends BorderPane
                                 item("Power Off", Material2OutlinedMZ.POWER_OFF, null, powerOffBtn),
                                 new SeparatorMenuItem(),
                                 item("Settings…", Material2OutlinedMZ.SETTINGS, "Shortcut+S", settingsBtn),
+                                clone,
                                 snapshot,
                                 new SeparatorMenuItem(),
                                 item("Remove…", Material2OutlinedAL.DELETE, null, removeBtn));
@@ -586,6 +700,7 @@ public final class ManagerView extends BorderPane
             VmItem vm = tree.selectedMachine();
             snapshot.setDisable(!(vm != null && client != null && !busy.contains(vm.id())
                                   && vm.accessibleProperty().get()));
+            clone.setDisable(snapshot.isDisable());
         });
 
         Menu toolsMenu = new Menu("Tools", null, toolItems(true).toArray(MenuItem[]::new));
@@ -685,16 +800,19 @@ public final class ManagerView extends BorderPane
         snapshot.setOnAction(e -> withMachine(this::takeSnapshot));
         MenuItem settings = new MenuItem("Settings…", Icons.of(Material2OutlinedMZ.SETTINGS));
         settings.setOnAction(e -> settingsBtn.fire());
+        MenuItem clone = new MenuItem("Clone…", Icons.of(Material2OutlinedAL.CONTENT_COPY));
+        clone.setOnAction(e -> withMachine(this::cloneVm));
         MenuItem remove = new MenuItem("Remove…", Icons.of(Material2OutlinedAL.DELETE));
         remove.setOnAction(e -> removeBtn.fire());
-        ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, snapshot, new SeparatorMenuItem(),
-                                          remove);
+        ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, clone, snapshot,
+                                          new SeparatorMenuItem(), remove);
         menu.setOnShowing(e ->
         {
             VmItem vm = tree.selectedMachine();
             boolean usable = vm != null && client != null && !busy.contains(vm.id());
             start.setDisable(startBtn.isDisabled());
             snapshot.setDisable(!(usable && vm.accessibleProperty().get()));
+            clone.setDisable(snapshot.isDisable());
             settings.setDisable(settingsBtn.isDisabled());
             remove.setDisable(removeBtn.isDisabled());
         });

@@ -37,6 +37,7 @@
         <vboxfx.titleBarMenus></vboxfx.titleBarMenus>
         <vboxfx.snapshot></vboxfx.snapshot>
         <vboxfx.snapshotDelayMs>1500</vboxfx.snapshotDelayMs>
+        <vboxfx.snapshotOva></vboxfx.snapshotOva>
         <vboxfx.trace>false</vboxfx.trace>
     </properties>
 
@@ -126,6 +127,7 @@
                         <argument>-Dvboxfx.titleBarMenus=${vboxfx.titleBarMenus}</argument>
                         <argument>-Dvboxfx.snapshot=${vboxfx.snapshot}</argument>
                         <argument>-Dvboxfx.snapshotDelayMs=${vboxfx.snapshotDelayMs}</argument>
+                        <argument>-Dvboxfx.snapshotOva=${vboxfx.snapshotOva}</argument>
                         <argument>-Dvboxfx.trace=${vboxfx.trace}</argument>
                         <argument>--module-path</argument>
                         <modulepath/>

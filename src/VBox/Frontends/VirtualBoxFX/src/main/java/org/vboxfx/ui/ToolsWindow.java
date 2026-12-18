@@ -218,8 +218,21 @@ final class ToolsWindow extends Stage
     static void row(GridPane g, int row, String label, Node value)
     {
         if (!label.isEmpty())
-            g.add(new Label(label), 0, row);
+        {
+            Label l = new Label(label);
+            /* Level with the first line of a taller value, such as a list or a group of options. */
+            GridPane.setValignment(l, javafx.geometry.VPos.BASELINE);
+            g.add(l, 0, row);
+        }
         g.add(value, 1, row);
+    }
+
+    /** A control followed by its unit, such as a spinner and "MB". */
+    static HBox withUnit(Node control, String unit)
+    {
+        HBox box = new HBox(10, control, SettingsDialog.muted(unit));
+        box.setAlignment(Pos.CENTER_LEFT);
+        return box;
     }
 
     /** A muted explanation that wraps to the form's width. */

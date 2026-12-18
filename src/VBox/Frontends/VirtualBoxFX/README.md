@@ -45,8 +45,22 @@ launches the existing Qt `VirtualBoxVM` window via
   - *Extension Packs*: the installed packs and whether they are usable.
   Mistakes are listed in words before anything is sent. Results show in the
   window's status line and the Activity panel.
+- **Clone, export, import** (Phase 4), with the Qt manager's shortcuts:
+  - *Machine > Clone…* (Ctrl+O, also in the context menu): name, folder,
+    full or linked clone, which snapshots to copy, MAC address policy, keep
+    disk names or hardware UUIDs. A linked clone first takes a "Linked Base
+    for A and B" snapshot of the source, as the Qt GUI does.
+  - *File > Export Appliance…* (Ctrl+E): one or more machines to .ova or
+    .ovf, OVF 0.9 / 1.0 / 2.0, MAC policy, manifest, ISO images.
+  - *File > Import Appliance…* (Ctrl+I): the file is read as an Activity
+    operation, then each machine's name, OS type, processors, memory,
+    description and devices or disks to leave out can be changed; base
+    folder, MAC policy and conversion to VDI apply to all. A license, if
+    the appliance has one, must be accepted. Each machine's settings file
+    follows its new name and the base folder.
 - **Remove**: Remove Only, or Delete All Files (settings, logs, snapshots, hard
-  disks; ISO images are kept). Running machines cannot be removed.
+  disks, and ISO or floppy images inside the machine's own folder; images
+  elsewhere are kept, as in the Qt GUI). Running machines cannot be removed.
 - **Activity** panel: every operation with its progress; failures show their
   error text there instead of a modal dialog.
 - Light/dark Primer theme; the choice is remembered (Java preferences).
@@ -136,15 +150,18 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    (versioned package: it changes with every API bump).
                    VmInfo / VmEvent / VmState / SnapshotInfo / OsTypeInfo /
                    NewVmSpec / MachineSettings / SettingsOptions / MediumInfo /
-                   MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo
+                   MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
+                   CloneSpec / ExportSpec / ApplianceInfo / MacPolicy
                    are plain values for the UI.
 org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
                    GroupDefinitions: the Qt group layout format (unit-tested)
                    SettingsCheck: settings validation, in words (unit-tested)
                    ToolsCheck: disk, NAT and host-only validation (unit-tested)
+                   ApplianceCheck: clone, export, import validation (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
-                   MediaPane, NetworksPane, DevCapture
+                   MediaPane, NetworksPane, CloneDialog, ExportDialog,
+                   ImportDialog, DevCapture
 ```
 
 Threading: every Main call, including event polling, runs on one
@@ -224,6 +241,31 @@ the name itself.
 Main also reports a resized disk's old size until `refreshState()`, so
 `resizeMedium` calls it, as VBoxManage does before showing a medium.
 
+Phase 4 (2026-12-17), same method:
+
+| Check | Result |
+|---|---|
+| Full clone (1 GB disk) | 110 ms; same memory, CPUs, OS; own disk in its own folder; new MAC |
+| Linked clone | 217 ms; "Linked Base for …" snapshot on the source; one differencing disk; MAC kept when asked |
+| Clone to a name in use | Refused: "Machine settings file … already exists" |
+| Export one machine to OVA 1.0 with manifest | 106 ms |
+| Export two machines to OVF 2.0 with ISO images | Disks and ISOs written beside the .ovf |
+| Export over an existing file | Refused (`VERR_ALREADY_EXISTS`); the dialog says so first |
+| Read an OVA / a missing file | 114 ms / refused (`VERR_FILE_NOT_FOUND`) |
+| Import, renamed, sound card left out | 104 ms; new name and folder, no audio |
+| Import two machines renamed, 1 GB each, converted to VDI | Each in its own folder; VDI disks; ISOs back in the DVD drives |
+| Untouched Import dialog | Gives back exactly what Main read |
+| Import the same token twice | Refused: "The appliance is no longer open; read it again." |
+| `mvn test` | 17 tests pass (4 for ApplianceCheck) |
+
+The appliance reports memory in bytes. Main imports a machine with 0 MB if
+given a small number (found by giving it MB), so the dialog works in MB,
+converts, and refuses less than 4 MB.
+
+Delete All Files now uses the Qt GUI's cleanup mode
+(`DetachAllReturnHardDisksAndVMRemovable`): before Phase 4 it left behind
+ISO images that an imported appliance had put in the machine's folder.
+
 This dev build runs without the vboxdrv kernel driver, so a VM with a bridged
 adapter does not start here ("Cannot attach to 'HostInterfaceNetworking-…'
 in driverless mode"); internal networking uses the same driver. The dialog
@@ -256,5 +298,8 @@ the dialog's controls); a Qt manager and this one changing the layout at the sam
   administrator rights through a helper), cloud profiles.
 - Host-only interface changes (create, edit, remove) are untested here: this
   build cannot load the vboxnetadp driver.
-- Not yet: import/export, drag and drop between groups, translations,
-  packaging (jlink).
+- Clone, export, import not yet: cloning from a chosen snapshot (only the
+  current state), appliance metadata on export (product, vendor, version,
+  license), editing controllers or disk paths on import, cloud
+  import/export, signed appliances and their certificate.
+- Not yet: drag and drop between groups, translations, packaging (jlink).

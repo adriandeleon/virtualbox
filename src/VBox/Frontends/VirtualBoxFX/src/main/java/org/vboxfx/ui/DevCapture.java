@@ -78,6 +78,27 @@ public final class DevCapture
             });
         }, 1500L + 900L * SETTINGS_SECTIONS.size()));
         steps.add(new Step(() -> captureTools(view, prefix, TOOL_TABS, 0), 1000L + 1500L * TOOL_TABS.size() + 2500L));
+        steps.add(new Step(() ->
+        {
+            if (view.selectedMachine() != null)
+                view.prepareCloneDialog(view.selectedMachine())
+                    .thenAccept(d -> Platform.runLater(() -> captureDialog(d, prefix + "-clone.png")));
+        }, 1500));
+        steps.add(new Step(() -> captureDialog(view.exportDialog(), prefix + "-export.png"), 1500));
+        /* -Dvboxfx.snapshotOva=FILE renders the Import dialog for that appliance (nothing is imported). */
+        String ova = System.getProperty("vboxfx.snapshotOva", "");
+        if (!ova.isBlank())
+            steps.add(new Step(() -> view.prepareImportDialog(ova, "Reading " + new File(ova).getName())
+                                         .thenAccept(p -> Platform.runLater(() ->
+                                         {
+                                             checkImportRoundTrip(p);
+                                             captureDialog(p.dialog(), prefix + "-import.png");
+                                         }))
+                                         .exceptionally(t ->
+                                         {
+                                             System.out.println("vboxfx: import failed: " + t);
+                                             return null;
+                                         }), 3000));
         /* No javafx.scene.robot here: on a Wayland desktop it asks the user for screen-sharing permission. */
         steps.add(new Step(() ->
         {
@@ -183,6 +204,34 @@ public final class DevCapture
             write(d.getDialogPane().getScene().snapshot(null), prefix + "-tools-" + names.get(i) + ".png");
             d.close();
             captureToolDialogs(window, prefix, i + 1);
+        });
+    }
+
+    /**
+     * What Import would send for an untouched dialog must equal what Main
+     * read, apart from the settings file, which VBoxClient recomputes. The
+     * result converter is called directly, so nothing is imported.
+     */
+    private static void checkImportRoundTrip(ManagerView.PreparedImport p)
+    {
+        var ok = p.dialog().getDialogPane().getButtonTypes().stream()
+                  .filter(b -> b.getButtonData() == javafx.scene.control.ButtonBar.ButtonData.OK_DONE)
+                  .findFirst().orElseThrow();
+        var choice = p.dialog().getResultConverter().call(ok);
+        var original = p.dialog().getDialogPane().getProperties().get(ImportDialog.ORIGINAL);
+        System.out.println("vboxfx: import round trip "
+                           + (choice.systems().equals(original) ? "unchanged" : "CHANGED:\n  " + original
+                                                                                + "\n  " + choice.systems()));
+    }
+
+    /** Shows a dialog, writes it to path and closes it, so nothing it would do happens. */
+    private static void captureDialog(Dialog<?> d, String path)
+    {
+        d.show();
+        pause(700, () ->
+        {
+            write(d.getDialogPane().getScene().snapshot(null), path);
+            d.close();
         });
     }
 
