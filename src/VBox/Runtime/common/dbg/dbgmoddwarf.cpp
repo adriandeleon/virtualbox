@@ -2350,7 +2350,7 @@ typedef RTDWARFCFEXEC *PRTDWARFCFEXEC;
                 AssertReturn(offInstr < cbInstr, VERR_DBG_MALFORMED_UNWIND_INFO); \
                 AssertReturn(cShift < 63, VERR_DWARF_LEB_OVERFLOW); \
                 b = pbInstr[offInstr++]; \
-                (a_uDst) |= (uint16_t)(b & 0x7f) << cShift; \
+                (a_uDst) |= (uint64_t)(b & 0x7f) << cShift; \
                 cShift += 7; \
             } while (b & 0x80); \
         } \
@@ -2372,11 +2372,12 @@ typedef RTDWARFCFEXEC *PRTDWARFCFEXEC;
                 AssertReturn(offInstr < cbInstr, VERR_DBG_MALFORMED_UNWIND_INFO); \
                 AssertReturn(cShift < 63, VERR_DWARF_LEB_OVERFLOW); \
                 b = pbInstr[offInstr++]; \
-                uTmp |= (uint16_t)(b & 0x7f) << cShift; \
+                uTmp |= (uint64_t)(b & 0x7f) << cShift; \
                 cShift += 7; \
             } while (b & 0x80); \
-            /* Sign extend before setting the destination value: */ \
-            cShift -= 7 + 1; \
+            /* Sign extend from the top bit of the last byte (bit 6 of it) before \
+               setting the destination value: */ \
+            cShift -= 1; \
             if (uTmp & RT_BIT_64(cShift)) \
                 uTmp |= ~(RT_BIT_64(cShift) - 1); \
             (a_uDst) = (int64_t)uTmp; \
