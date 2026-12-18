@@ -243,6 +243,9 @@ extern unsigned                 g_cVerbosity;
 extern bool                     g_fDaemonized;
 
 DECLASM(int) ExplicitlyLoadlibwayland_client(bool fResolveAllImports, PRTERRINFO pErrInfo);
+#ifdef VBOX_WITH_SHARED_CLIPBOARD_X11_LAZY_LOAD
+DECLASM(int) ExplicitlyLoadlibXt(bool fResolveAllImports, PRTERRINFO pErrInfo);
+#endif
 
 RT_C_DECLS_END
 
