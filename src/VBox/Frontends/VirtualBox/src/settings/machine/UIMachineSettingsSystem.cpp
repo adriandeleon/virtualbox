@@ -672,7 +672,9 @@ void UIMachineSettingsSystem::sltHandleFirmwareTypeChanged()
 {
     /// @todo move all the System page editors to new encapsulated UISystemSettingsEditor class,
     ///       cause we are hiding logic in separate editors, not pages, this is the 1st bit of logic.
-    m_pEditorBootOrder->setEnabled(!m_pEditorMotherboardFeatures->isEnabledEfi());
+    /* Boot order is BIOS only, and like the other motherboard settings it can
+     * only be saved while the VM is powered off (polishPage() calls us too): */
+    m_pEditorBootOrder->setEnabled(isMachineOffline() && !m_pEditorMotherboardFeatures->isEnabledEfi());
 }
 
 void UIMachineSettingsSystem::handleFilterChange()
