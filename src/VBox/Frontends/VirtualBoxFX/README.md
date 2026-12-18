@@ -19,6 +19,16 @@ launches the existing Qt `VirtualBoxVM` window via
   memory, CPUs, optional new VDI and installer ISO. Uses
   `IMachine::applyDefaults`, then attaches the disk and ISO on the OS type's
   recommended buses.
+- **Unattended installation** (Phase 6, in the New VM dialog): a chosen ISO
+  is read by VBoxSVC at once (`IUnattended::detectIsoOS`); the OS it holds
+  becomes the OS type and the dialog says whether VirtualBox can install
+  it. If it can, the right side is filled in: user name, password (asked
+  twice), host name and domain, the edition on a Windows ISO, a product key
+  for Windows, the Guest Additions and their ISO, and starting without a
+  window. *Create and Install* creates the machine, then runs `prepare`,
+  `constructMedia` and `reconfigureVM` and starts the machine, the order
+  the Qt manager uses. The fields are checked as the Qt wizard checks them
+  (user names by guest family, host name, domain, product key).
 - **Settings** (Phase 2): General (name, OS type, description), System
   (memory, CPUs, firmware, boot order, TPM, UTC clock), Display (controller,
   VRAM, monitors, 3D), Storage (add optical drives and existing hard disks,
@@ -138,6 +148,8 @@ Options (Maven properties passed through to the app):
 | `vboxfx.snapshotDelayMs` | `1500` | delay before the first of those captures |
 | `vboxfx.snapshotOva` | *(empty)* | also render the Import dialog for this appliance (nothing is imported) |
 | `vboxfx.snapshotDrop` | *(empty)* | `NAME=GROUP`: also move machine NAME into GROUP as a drop would. **This changes the machine**: for test machines only |
+| `vboxfx.snapshotIso` | *(empty)* | also render the New VM dialog with this installer ISO (nothing is created) |
+| `vboxfx.snapshotInstall` | *(empty)* | with `vboxfx.snapshotIso`: press *Create and Install* for a machine of this NAME, started headless. **This creates and starts a machine**: for testing only |
 
 Scene captures cannot show the title bar buttons or open menus. The capture
 run prints `vboxfx: menu open` and `vboxfx: switched` and pauses at each, so
@@ -173,7 +185,8 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    NewVmSpec / MachineSettings / SettingsOptions / MediumInfo /
                    MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
                    CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
-                   GlobalPreferences / LogFile / LogText
+                   GlobalPreferences / LogFile / LogText / IsoInfo /
+                   UnattendedSpec
                    are plain values for the UI.
 org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
                    GroupDefinitions: the Qt group layout format (unit-tested)
@@ -183,6 +196,7 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    PreferencesCheck: the Qt preference formats and checks (unit-tested)
                    GroupMoves: new group lists for a drop; Main's group name rules (unit-tested)
                    LogSearch: log lines and find (unit-tested)
+                   UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
@@ -315,8 +329,39 @@ headless twice to have two logs) and two app runs that moved one of them by
 array attribute no size parameter, so the native glue takes the `String[]`
 for the count. `VBoxClient` calls the same native entry point with
 (count, array), as the typelib describes. The same fault affects every
-settable array attribute, for any Java client: `forcedOptions`,
-`suppressedOptions`, `features`, `groups`, `buffer`, `environmentChanges`.
+settable non-byte array attribute, for any Java client: `forcedOptions`,
+`suppressedOptions`, `features`, `groups`, `environmentChanges`.
+
+Phase 6 (2026-12-17), with copies of a Debian 13.7 netinst ISO and a
+Fedora 45 Workstation Live ISO, a random file and a missing path:
+
+| Check | Result |
+|---|---|
+| Detect Debian netinst / Fedora Live | 13 ms / 3 ms; Debian13_64 "13.7.0 Trixie", can be installed / Fedora_64 "45 WS Live", cannot |
+| Detect a random file / a missing path | Not recognised / refused ("… VERR_FILE_NOT_FOUND") |
+| Create with a host name without a domain | Refused by Main ("Incomplete hostname … must include both a name and a domain"); the dialog does not allow it |
+| Create and prepare through `VBoxClient` | 176 ms; answer-file image in the IDE DVD drive, disk on SATA, boot disk then DVD |
+| *Create and Install* in the app (`vboxfx.snapshotInstall`) | Created, prepared and started headless; preseed has the dialog's host name, domain and user |
+| Same answers as `VBoxManage unattended install` | Identical answer files, apart from the host name and the password's salt |
+| Delete All Files afterwards | Machine folder gone, answer files and image included |
+| `mvn test` | 33 tests pass (6 new) |
+
+The Debian installer did not get past its boot menu on this build, for
+VirtualBoxFX and for `VBoxManage unattended install` alike: the guest
+sits idle after "Automatic boot in 0 seconds" (this build has no vboxdrv
+and runs guests without hardware virtualisation). So the installation
+itself is not tested; everything up to booting the generated installer is.
+
+Main's `detectIsoOS` returns E_NOTIMPL for every Linux and Windows ISO,
+even when it recognised it (only OS/2 detection reports success; see the
+todo in `UnattendedImpl.cpp`). The Qt wizard ignores the result code, and
+so does this app: an ISO counts as recognised when it has an OS type. On
+that error the generated Java glue prints a NullPointerException to stderr
+while building the exception (there is no error info); it does no harm.
+
+`VBoxManage unregistervm --delete` leaves an unattended machine's answer
+files, its folder and the registered answer-file image behind; Delete All
+Files here (the Qt GUI's cleanup mode) removes them.
 
 This dev build runs without the vboxdrv kernel driver, so a VM with a bridged
 adapter does not start here ("Cannot attach to 'HostInterfaceNetworking-…'
@@ -362,6 +407,10 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   colour theme and font size, checking for updates now.
 - Logs not yet: other logs (VBoxSVC, the installer), filters and bookmarks as
   in the Qt log viewer, several machines in one window.
-- The Java XPCOM bindings bug above should be fixed in `genjifaces.xsl` and
-  `glue-java.xsl`; the workaround stays correct after that.
+- The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and
+  `glue-java.xsl` (fork PR #22, merged into `main`, not yet into this branch); the
+  workaround here stays correct with or without it.
+- Unattended installation not yet: options only `VBoxManage unattended`
+  offers (time zone, locale, proxy, a post-install command), the Validation
+  Kit, and following the installation's progress.
 - Not yet: translations, packaging (jlink).

@@ -66,6 +66,7 @@ import org.vboxfx.api.ApplianceInfo;
 import org.vboxfx.api.CloneSpec;
 import org.vboxfx.api.ExportSpec;
 import org.vboxfx.api.GlobalPreferences;
+import org.vboxfx.api.NewVmSpec;
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.SettingsOptions;
@@ -417,18 +418,28 @@ public final class ManagerView extends BorderPane
     {
         if (client == null)
             return;
-        prepareNewVmDialog().thenAccept(dialog -> dialog.showAndWait().ifPresent(spec ->
-                run("Creating " + spec.name(), null, p -> client.createVm(spec, p))
-                        .thenAccept(id -> client.machine(id).thenAcceptAsync(info ->
-                        {
-                            model.upsert(info);
-                            tree.select(GroupDefinitions.itemDefinition(false, id));
-                        }, Platform::runLater))))
+        prepareNewVmDialog().thenAccept(dialog -> dialog.showAndWait().ifPresent(this::create))
                 .exceptionally(t ->
                 {
                     Platform.runLater(() -> showError("Could not read the guest OS types", t));
                     return null;
                 });
+    }
+
+    /** Creates what the New VM dialog asked for; package-private for DevCapture. */
+    void create(NewVmSpec spec)
+    {
+        run(spec.unattended() == null ? "Creating " + spec.name() : "Preparing to install " + spec.name(),
+            null, p -> client.createVm(spec, p))
+                .thenAccept(id -> client.machine(id).thenAcceptAsync(info ->
+                {
+                    model.upsert(info);
+                    tree.select(GroupDefinitions.itemDefinition(false, id));
+                    /* As the Qt manager does: an unattended installation starts at once. */
+                    if (spec.unattended() != null)
+                        run("Starting " + spec.name(), model.get(id),
+                            p -> client.start(id, spec.unattended().headless() ? "headless" : "gui", p));
+                }, Platform::runLater));
     }
 
     /* ------------------------------------------------------------------ */
@@ -566,7 +577,8 @@ public final class ManagerView extends BorderPane
                      {
                          Set<String> names = model.items().stream().map(i -> i.nameProperty().get().toLowerCase())
                                                   .collect(Collectors.toSet());
-                         return new NewVmDialog(getScene().getWindow(), e.getKey(), e.getValue(), names);
+                         return new NewVmDialog(getScene().getWindow(), e.getKey(), e.getValue(), names,
+                                                client::detectIso);
                      }, Platform::runLater);
     }
 

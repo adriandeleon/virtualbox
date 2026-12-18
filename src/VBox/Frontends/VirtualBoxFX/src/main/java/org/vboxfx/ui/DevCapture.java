@@ -20,6 +20,7 @@ import javafx.util.Duration;
 
 import org.vboxfx.api.HostOnlyInfo;
 import org.vboxfx.api.NatNetworkInfo;
+import org.vboxfx.api.NewVmSpec;
 
 /**
  * Development aid behind -Dvboxfx.snapshot=PREFIX: renders the main screens to
@@ -60,9 +61,32 @@ public final class DevCapture
             pause(900, () ->
             {
                 write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-newvm.png");
-                dialog.close();
+                /* With an installer ISO: VBoxSVC reads it and the installation side fills in. Nothing is created. */
+                String iso = System.getProperty("vboxfx.snapshotIso", "");
+                if (iso.isEmpty())
+                {
+                    dialog.close();
+                    return;
+                }
+                /* With -Dvboxfx.snapshotInstall=NAME this one is really created, installed and started headless. */
+                String install = System.getProperty("vboxfx.snapshotInstall", "");
+                dialog.fillForCapture(install.isEmpty() ? "Debian Trixie" : install);
+                dialog.setIsoForCapture(iso);
+                pause(2000, () ->
+                {
+                    write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-newvm-install.png");
+                    if (install.isEmpty())
+                    {
+                        dialog.close();
+                        return;
+                    }
+                    NewVmSpec spec = dialog.pressCreateForCapture();
+                    System.out.println("vboxfx: install " + spec);
+                    if (spec != null)
+                        view.create(spec);
+                });
             });
-        }), 2500));
+        }), 4500));
         steps.add(new Step(() ->
         {
             if (view.selectedMachine() == null)

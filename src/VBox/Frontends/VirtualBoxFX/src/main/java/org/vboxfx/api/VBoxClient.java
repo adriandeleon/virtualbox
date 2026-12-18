@@ -68,6 +68,7 @@ import org.virtualbox_7_3.ISnapshot;
 import org.virtualbox_7_3.IStorageController;
 import org.virtualbox_7_3.ISystemProperties;
 import org.virtualbox_7_3.IUSBController;
+import org.virtualbox_7_3.IUnattended;
 import org.virtualbox_7_3.IUpdateAgent;
 import org.virtualbox_7_3.IVirtualBox;
 import org.virtualbox_7_3.IVirtualBoxErrorInfo;
@@ -760,9 +761,56 @@ public final class VBoxClient implements AutoCloseable
     /* ------------------------------------------------------------------ */
 
     /**
+     * Reads an installer ISO the way the Qt New VM wizard does: which OS it
+     * holds, whether VirtualBox can install it unattended, and the defaults.
+     * An ISO that is not recognised is not an error: problem says why.
+     */
+    public CompletableFuture<IsoInfo> detectIso(String path)
+    {
+        return call(() ->
+        {
+            IUnattended u = vbox.createUnattendedInstaller();
+            u.setIsoPath(path);
+            String problem = detectIsoOS(u);
+            List<String> names = u.getDetectedImageNames();
+            List<Long> indices = u.getDetectedImageIndices();
+            return new IsoInfo(path, nonNull(u.getDetectedOSTypeId()), nonNull(u.getDetectedOSVersion()),
+                               nonNull(u.getDetectedOSFlavor()), nonNull(u.getDetectedOSLanguages()),
+                               names == null ? List.of() : List.copyOf(names),
+                               indices == null ? List.of() : List.copyOf(indices),
+                               u.getIsUnattendedInstallSupported(), u.getProductKeyRequired(),
+                               nonNull(u.getUser()), nonNull(u.getAdditionsIsoPath()),
+                               nonNull(u.getDetectedOSTypeId()).isEmpty() ? problem : "");
+        });
+    }
+
+    /**
+     * IUnattended::detectIsoOS, keeping what it found. Main returns
+     * E_NOTIMPL for a Linux or Windows ISO even when it recognised it (only
+     * OS/2 detection reports success, see the todo in UnattendedImpl.cpp), so
+     * the error alone means nothing; the Qt wizard ignores it too. Returns
+     * the error text, for when nothing was recognised.
+     */
+    private static String detectIsoOS(IUnattended u)
+    {
+        try
+        {
+            u.detectIsoOS();
+            return "";
+        }
+        catch (VBoxException e)
+        {
+            return translate(e).getMessage();
+        }
+    }
+
+    /**
      * Creates and registers a machine with the OS type's defaults, then creates
      * and attaches a disk and inserts an ISO if asked. Returns the new UUID.
      * If a later step fails the machine stays registered, like the Qt wizard.
+     * With an unattended installation the ISO is not inserted here: Main puts
+     * it in, with its own answer-file image, in reconfigureVM. The machine is
+     * not started: the caller starts it, as the Qt manager does.
      */
     public CompletableFuture<String> createVm(NewVmSpec spec, DoubleConsumer percent)
     {
@@ -778,7 +826,50 @@ public final class VBoxClient implements AutoCloseable
             m.saveSettings();
             vbox.registerMachine(m);
             return m.getId();
-        }).thenCompose(id -> attachNewMedia(id, spec, percent).thenApply(v -> id));
+        }).thenCompose(id -> attachNewMedia(id, spec, percent)
+                .thenCompose(v -> spec.unattended() == null ? CompletableFuture.<Void>completedFuture(null)
+                                                            : prepareUnattended(id, spec))
+                .thenApply(v -> id));
+    }
+
+    /**
+     * Prepares the unattended installation of a new machine: the order the
+     * Qt GUI uses (UIWizardNewVM, then UIVirtualBoxManager), on a fresh
+     * IUnattended. prepare() writes the answer files next to the machine,
+     * constructMedia() builds the auxiliary ISO and reconfigureVM() inserts
+     * both images and sets the boot order.
+     */
+    private CompletableFuture<Void> prepareUnattended(String id, NewVmSpec spec)
+    {
+        return call(() ->
+        {
+            UnattendedSpec un = spec.unattended();
+            IUnattended u = vbox.createUnattendedInstaller();
+            try
+            {
+                u.setIsoPath(spec.isoPath());
+                detectIsoOS(u);
+                u.setMachine(vbox.findMachine(id));
+                u.setUser(un.user());
+                u.setUserPassword(un.password());
+                u.setHostname(un.hostname());
+                if (!un.productKey().isBlank())
+                    u.setProductKey(un.productKey());
+                u.setInstallGuestAdditions(un.installAdditions());
+                if (un.installAdditions())
+                    u.setAdditionsIsoPath(un.additionsIso());
+                if (un.imageIndex() > 0)
+                    u.setImageIndex(un.imageIndex());
+                u.prepare();
+                u.constructMedia();
+                u.reconfigureVM();
+            }
+            finally
+            {
+                safeRun(u::done);
+            }
+            return (Void) null;
+        });
     }
 
     /**
@@ -1084,7 +1175,7 @@ public final class VBoxClient implements AutoCloseable
 
     private CompletableFuture<Void> attachNewMedia(String id, NewVmSpec spec, DoubleConsumer percent)
     {
-        boolean wantIso = spec.isoPath() != null && !spec.isoPath().isBlank();
+        boolean wantIso = spec.isoPath() != null && !spec.isoPath().isBlank() && spec.unattended() == null;
         if (spec.diskBytes() <= 0 && !wantIso)
             return CompletableFuture.completedFuture(null);
 
