@@ -78,7 +78,11 @@ import org.vboxfx.model.StorageCheck;
  * Machine settings, laid out like the Qt settings dialog: sections on the left,
  * the page on the right, problems in words at the bottom. The dialog only edits
  * plain values; its result is the edited MachineSettings, which the caller hands
- * to VBoxClient.applySettings together with the original.
+ * to VBoxClient.applySettings together with the original and access().
+ *
+ * For a running or saved machine only what Main allows in that state is
+ * enabled (see SettingsOptions.Access and SettingsCheck.lockedChanges), with
+ * a note above the pages saying so.
  */
 final class SettingsDialog extends Dialog<MachineSettings>
 {
@@ -102,6 +106,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
             "I82540EM", "Intel PRO/1000 MT Desktop (82540EM)", "I82543GC", "Intel PRO/1000 T Server (82543GC)",
             "I82545EM", "Intel PRO/1000 MT Server (82545EM)", "I82583V", "Intel 82583V", "I82574", "Intel 82574L",
             "Virtio", "Paravirtualized Network (virtio-net)", "UsbNet", "USB Network");
+    private static final Map<String, String> SHARING = labels("Disabled", "Disabled", "HostToGuest", "Host to guest",
+                                                              "GuestToHost", "Guest to host",
+                                                              "Bidirectional", "Bidirectional");
     private static final Map<String, String> USB = labels("None", "No USB controller", "OHCI", "USB 1.1 (OHCI)",
                                                           "EHCI", "USB 2.0 (OHCI + EHCI)", "XHCI", "USB 3.0 (xHCI)");
     /** Attachment types the user can pick; Generic and Cloud are shown only if already set. */
@@ -126,6 +133,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final TextField name = new TextField();
     private final ComboBox<OsTypeInfo> osType = new ComboBox<>();
     private final TextArea description = new TextArea();
+    private final ComboBox<String> clipboard;
+    private final ComboBox<String> dragAndDrop;
     /* System */
     private final Spinner<Integer> memory;
     private final Spinner<Integer> cpus;
@@ -208,6 +217,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
         setTitle(settings.general().name() + " - Settings");
         setResizable(true);
 
+        clipboard = choice(options.clipboardModes(), SHARING, settings.general().clipboard());
+        dragAndDrop = choice(options.dndModes(), SHARING, settings.general().dragAndDrop());
+
         MachineSettings.SystemSettings sys = settings.system();
         memory = intSpinner(options.minMemoryMb(), options.maxMemoryMb(), sys.memoryMb(), 128);
         cpus = intSpinner(options.minCpus(), options.maxCpus(), sys.cpus(), 1);
@@ -255,13 +267,13 @@ final class SettingsDialog extends Dialog<MachineSettings>
         /* Pages */
         Map<String, Node> pages = new LinkedHashMap<>();
         pages.put("General", generalPage());
-        pages.put("System", systemPage());
-        pages.put("Display", displayPage());
+        pages.put("System", lockedUnless(systemPage(), full(), "powered off"));
+        pages.put("Display", lockedUnless(displayPage(), full(), "powered off"));
         pages.put("Storage", storagePage());
         pages.put("Audio", audioPage());
         pages.put("Network", networkPage(settings.network()));
-        pages.put("USB", usbPage(settings.usbController()));
-        pages.put("Shared Folders", sharedFoldersPage());
+        pages.put("USB", lockedUnless(usbPage(settings.usbController()), full(), "powered off"));
+        pages.put("Shared Folders", lockedUnless(sharedFoldersPage(), full() || running(), "powered off or running"));
         Map<String, Ikon> icons = Map.of("General", Material2OutlinedAL.INFO,
                                          "System", Material2OutlinedAL.DEVELOPER_BOARD,
                                          "Display", Material2OutlinedAL.DESKTOP_WINDOWS,
@@ -307,14 +319,16 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
         BorderPane content = new BorderPane(pageHolder);
         content.setLeft(sections);
-        if (!options.editable())
+        if (!full())
         {
-            Label readOnly = new Label(options.readOnlyReason(), Icons.of(Material2OutlinedMZ.WARNING));
-            readOnly.setWrapText(true);
-            readOnly.getStyleClass().addAll("settings-read-only", Styles.WARNING);
-            readOnly.setMaxWidth(Double.MAX_VALUE);
-            content.setTop(readOnly);
-            pageHolder.setDisable(true);
+            boolean editable = options.editable();
+            Label note = new Label(options.accessNote(),
+                                   Icons.of(editable ? Material2OutlinedAL.INFO : Material2OutlinedMZ.WARNING));
+            note.setWrapText(true);
+            note.getStyleClass().add(editable ? "settings-partial" : "settings-read-only");
+            note.setMaxWidth(Double.MAX_VALUE);
+            content.setTop(note);
+            pageHolder.setDisable(!editable);
         }
         problems.getStyleClass().add("settings-problems");
         content.setBottom(problems);
@@ -330,7 +344,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
             getDialogPane().getButtonTypes().setAll(ButtonType.CLOSE);
 
         /* Revalidate whenever anything changes. */
-        watch(name.textProperty(), osType.valueProperty(), description.textProperty(), memory.valueProperty(),
+        watch(name.textProperty(), osType.valueProperty(), description.textProperty(), clipboard.valueProperty(),
+              dragAndDrop.valueProperty(), memory.valueProperty(),
               cpus.valueProperty(), firmware.valueProperty(), tpm.valueProperty(), utc.selectedProperty(),
               graphics.valueProperty(), vram.valueProperty(), monitors.valueProperty(), accel3d.selectedProperty(),
               audioOn.selectedProperty(), audioController.valueProperty(), audioIn.selectedProperty(),
@@ -350,6 +365,30 @@ final class SettingsDialog extends Dialog<MachineSettings>
     MachineSettings original()
     {
         return original;
+    }
+
+    /** What the dialog lets the user change, for VBoxClient.applySettings. */
+    SettingsOptions.Access access()
+    {
+        return options.access();
+    }
+
+    /** Everything can change: the machine is powered off. */
+    private boolean full()
+    {
+        return options.access() == SettingsOptions.Access.FULL;
+    }
+
+    /** The machine runs: only what Main changes on a running machine is enabled. */
+    private boolean running()
+    {
+        return options.access() == SettingsOptions.Access.RUNNING;
+    }
+
+    /** The machine has a saved state. */
+    private boolean saved()
+    {
+        return options.access() == SettingsOptions.Access.SAVED;
     }
 
     /**
@@ -456,7 +495,20 @@ final class SettingsDialog extends Dialog<MachineSettings>
     /** The problems the dialog shows now; used by DevCapture. */
     List<String> problemsForCapture()
     {
-        return SettingsCheck.problems(collect(), options, otherNames);
+        return problems(collect());
+    }
+
+    /** What is wrong with s, and what it changes that cannot change in the machine's state. */
+    private List<String> problems(MachineSettings s)
+    {
+        List<String> out = new ArrayList<>(SettingsCheck.lockedChanges(original, s, options.access()));
+        List<String> found = new ArrayList<>(SettingsCheck.problems(s, options, otherNames));
+        /* When only some settings can change, what was wrong already when the dialog opened may sit on a
+           locked page, where it cannot be put right; Main took it, so it must not block saving the rest. */
+        if (!full())
+            found.removeAll(SettingsCheck.problems(original, options, otherNames));
+        out.addAll(found);
+        return out;
     }
 
     /** Shows the named section; used by DevCapture. */
@@ -471,7 +523,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
     {
         OsTypeInfo os = osType.getValue();
         MachineSettings.General general = new MachineSettings.General(
-                name.getText().strip(), os != null ? os.id() : original.general().osTypeId(), description.getText());
+                name.getText().strip(), os != null ? os.id() : original.general().osTypeId(), description.getText(),
+                clipboard.getValue(), dragAndDrop.getValue());
         MachineSettings.SystemSettings system = new MachineSettings.SystemSettings(
                 memory.getValue(), cpus.getValue(), firmware.getValue(), boot.stream().map(ComboBox::getValue).toList(),
                 tpm.getValue(), utc.isSelected());
@@ -500,18 +553,18 @@ final class SettingsDialog extends Dialog<MachineSettings>
     {
         /* 3D depends on the controller; the VRAM limit depends on both. */
         boolean can3d = options.controllersWith3d().contains(graphics.getValue());
-        accel3d.setDisable(!can3d);
+        accel3d.setDisable(!can3d || !full());
         SettingsOptions.VramRange r = options.vramRanges().get(graphics.getValue());
         if (r != null && vram.getValueFactory() instanceof SpinnerValueFactory.IntegerSpinnerValueFactory f)
         {
             f.setMin((int) r.min());
             f.setMax((int) (accel3d.isSelected() && can3d ? r.max3d() : r.max()));
         }
-        audioController.setDisable(!audioOn.isSelected());
+        audioController.setDisable(!audioOn.isSelected() || !full());
         audioIn.setDisable(!audioOn.isSelected());
         audioOut.setDisable(!audioOn.isSelected());
 
-        List<String> found = options.editable() ? SettingsCheck.problems(collect(), options, otherNames) : List.of();
+        List<String> found = options.editable() ? problems(collect()) : List.of();
         problems.getChildren().clear();
         int shown = Math.min(found.size(), 4);
         for (int i = 0; i < shown; i++)
@@ -546,7 +599,14 @@ final class SettingsDialog extends Dialog<MachineSettings>
         row(g, 0, "Name", name);
         row(g, 1, "Type and version", osType);
         row(g, 2, "Description", description);
+        row(g, 3, "Shared clipboard", clipboard);
+        row(g, 4, "Drag and drop", dragAndDrop);
         osType.setMaxWidth(Double.MAX_VALUE);
+        /* Main's rules: the name also with a saved state, clipboard and drag and drop also while running. */
+        name.setDisable(!(full() || saved()));
+        osType.setDisable(!full());
+        clipboard.setDisable(!(full() || running()));
+        dragAndDrop.setDisable(!(full() || running()));
         return g;
     }
 
@@ -615,10 +675,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
         {
             Object sel = selectedStorage();
             StorageController c = controllerOf(sel);
-            addDvd.setDisable(c == null || freeSlot(c, "DVD") == null);
-            addFloppy.setDisable(c == null || freeSlot(c, "Floppy") == null);
-            addDisk.setDisable(c == null || freeSlot(c, "HardDisk") == null);
-            remove.setDisable(sel == null);
+            addDvd.setDisable(!full() || c == null || freeSlot(c, "DVD") == null);
+            addFloppy.setDisable(!full() || c == null || freeSlot(c, "Floppy") == null);
+            addDisk.setDisable(!full() || c == null || freeSlot(c, "HardDisk") == null);
+            remove.setDisable(!full() || sel == null);
             remove.setTooltip(new Tooltip(sel instanceof StorageController ? "Remove the controller and its devices"
                                                                            : "Remove the device"));
             showStorageDetails(sel);
@@ -648,10 +708,15 @@ final class SettingsDialog extends Dialog<MachineSettings>
                                                            f.getName())));
         });
         remove.setOnAction(e -> removeStorage(selectedStorage()));
+        addController.setDisable(!full());
         update.run();
 
-        Label note = muted("Removing a disk or a controller detaches its disks and keeps their files. "
-                           + "New disks and controllers are made when you save.");
+        Label note = muted(full() ? "Removing a disk or a controller detaches its disks and keeps their files. "
+                                    + "New disks and controllers are made when you save."
+                           : running() ? "While the machine runs, you can change the disc or floppy in a drive, and "
+                                         + "Live CD/DVD. Power it off to change controllers, disks and drives."
+                           : "With a saved state, only Live CD/DVD can change. Power the machine off, or discard "
+                             + "its saved state, to change the rest.");
         note.setWrapText(true);
         note.setMaxWidth(Double.MAX_VALUE);
         note.setMinHeight(Region.USE_PREF_SIZE);
@@ -675,6 +740,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         row(g, 1, "Audio controller", audioController);
         row(g, 2, "", audioOut);
         row(g, 3, "", audioIn);
+        /* Input and output also change while the machine runs or is saved; the rest only when off. */
+        audioOn.setDisable(!full());
         return g;
     }
 
@@ -717,9 +784,16 @@ final class SettingsDialog extends Dialog<MachineSettings>
             row(g, 3, "Adapter type", type);
             row(g, 4, "MAC address", new HBox(6, mac, regenerate));
             row(g, 5, "", cable);
+            /* Main changes the attachment and the cable of a running or saved machine, nothing else. */
+            enabled.setDisable(!full());
             for (Node child : g.getChildren())
                 if (child != enabled && GridPane.getColumnIndex(child) == 1)
-                    child.disableProperty().bind(enabled.selectedProperty().not());
+                {
+                    if (full() || child == attachment || child == network || child == cable)
+                        child.disableProperty().bind(enabled.selectedProperty().not());
+                    else
+                        child.setDisable(true);
+                }
             networkLabel.disableProperty().bind(enabled.selectedProperty().not());
             g.setPadding(new Insets(14, 0, 0, 0));
             tabs.getTabs().add(new Tab("Adapter " + (a.slot() + 1), g));
@@ -786,11 +860,15 @@ final class SettingsDialog extends Dialog<MachineSettings>
         TableView<MachineSettings.SharedFolder> table = new TableView<>(folders);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         table.setPlaceholder(muted("No shared folders. Add one to see a host folder inside the guest."));
-        table.getColumns().add(column("Name", 110, f -> f.name()));
-        table.getColumns().add(column("Path", 250, f -> f.hostPath()));
-        table.getColumns().add(column("Access", 80, f -> f.writable() ? "Full" : "Read-only"));
-        table.getColumns().add(column("Auto-mount", 95, f -> f.autoMount() ? "Yes" : "No"));
-        table.getColumns().add(column("Mount point", 110, f -> f.mountPoint()));
+        boolean kept = running();
+        /* With the Kept column the path gives way, so that every header still fits. */
+        table.getColumns().add(column("Name", kept ? 80 : 100, f -> f.name()));
+        table.getColumns().add(column("Path", kept ? 100 : 210, f -> f.hostPath()));
+        table.getColumns().add(column("Access", 85, f -> f.writable() ? "Full" : "Read-only"));
+        table.getColumns().add(column("Auto-mount", 115, f -> f.autoMount() ? "Yes" : "No"));
+        table.getColumns().add(column("Mount point", 120, f -> f.mountPoint()));
+        if (kept)
+            table.getColumns().add(column("Kept", 120, f -> f.temporary() ? "Until power off" : "Permanent"));
 
         Button add = new Button("Add…", Icons.of(Material2OutlinedAL.ADD));
         Button edit = new Button("Edit…", Icons.of(Material2OutlinedAL.EDIT));
@@ -836,6 +914,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
         readOnly.setSelected(f != null && !f.writable());
         CheckBox autoMount = new CheckBox("Auto-mount");
         autoMount.setSelected(f == null || f.autoMount());
+        /* Like the Qt GUI: a running machine can also share a folder only until it powers off. */
+        CheckBox permanent = new CheckBox("Make permanent");
+        permanent.setSelected(f == null || !f.temporary());
+        permanent.setTooltip(new Tooltip("Otherwise the folder is shared only until the machine powers off"));
         TextField mountPoint = new TextField(f == null ? "" : f.mountPoint());
         mountPoint.setPromptText("Default for the guest");
         Button browse = new Button("Browse…");
@@ -858,6 +940,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         row(g, 2, "Mount point", mountPoint);
         row(g, 3, "", readOnly);
         row(g, 4, "", autoMount);
+        if (running())
+            row(g, 5, "", permanent);
         d.getDialogPane().setContent(g);
         ButtonType ok = new ButtonType(f == null ? "Add" : "OK", ButtonBar.ButtonData.OK_DONE);
         d.getDialogPane().getButtonTypes().setAll(ok, ButtonType.CANCEL);
@@ -867,7 +951,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
                                                                              path.getText().strip(),
                                                                              !readOnly.isSelected(),
                                                                              autoMount.isSelected(),
-                                                                             mountPoint.getText().strip())
+                                                                             mountPoint.getText().strip(),
+                                                                             running() && !permanent.isSelected())
                                           : null);
         return d.showAndWait();
     }
@@ -1063,6 +1148,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
                        + (base.isNew() ? " · added when you save" : "");
         Label info = muted(about);
         info.setWrapText(true);
+        g.setDisable(!full());
         return new VBox(12, g, info);
     }
 
@@ -1085,6 +1171,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         slot.setValue(current);
         slot.setVisibleRowCount(12);
         slot.setMaxWidth(Double.MAX_VALUE);
+        slot.setDisable(!full());
         /* Later: the tree is rebuilt, and this form with it, while the list is still closing. */
         slot.valueProperty().addListener((o, was, now) ->
         {
@@ -1106,7 +1193,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
             Button eject = new Button("Eject", Icons.of(Material2OutlinedAL.EJECT));
             choose.getStyleClass().add(Styles.SMALL);
             eject.getStyleClass().add(Styles.SMALL);
-            eject.setDisable(a.mediumLocation().isEmpty());
+            /* Main mounts and unmounts media on a running machine too, but not with a saved state. */
+            choose.setDisable(!(full() || running()));
+            eject.setDisable(a.mediumLocation().isEmpty() || !(full() || running()));
             choose.setOnAction(e ->
             {
                 File f = a.type().equals("Floppy")
@@ -1131,6 +1220,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         ssd.setSelected(a.nonRotational());
         live.setSelected(a.tempEject());
         hotPlug.setSelected(a.hotPluggable());
+        ssd.setDisable(!full());
+        hotPlug.setDisable(!full());
         if (a.type().equals("HardDisk"))
             row(g, r++, "", ssd);
         if (a.type().equals("DVD"))
@@ -1325,6 +1416,22 @@ final class SettingsDialog extends Dialog<MachineSettings>
         if (!key.isEmpty())
             g.add(new Label(key), 0, row);
         g.add(value, 1, row);
+    }
+
+    /**
+     * The page, disabled under a note when the machine's state does not let
+     * Main change it. A read-only dialog is disabled as a whole instead.
+     */
+    private Node lockedUnless(Node page, boolean allowed, String states)
+    {
+        if (allowed || !options.editable())
+            return page;
+        page.setDisable(true);
+        Label note = new Label("These settings can be changed only while the machine is " + states + ".",
+                               Icons.of(Material2OutlinedAL.LOCK));
+        note.setWrapText(true);
+        note.getStyleClass().add(Styles.TEXT_MUTED);
+        return new VBox(14, note, page);
     }
 
     private static Node withNote(Node control, String note)

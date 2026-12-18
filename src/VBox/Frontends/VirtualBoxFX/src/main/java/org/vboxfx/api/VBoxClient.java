@@ -28,7 +28,9 @@ import org.virtualbox_7_3.AccessMode;
 import org.virtualbox_7_3.AudioControllerType;
 import org.virtualbox_7_3.ChipsetType;
 import org.virtualbox_7_3.CleanupMode;
+import org.virtualbox_7_3.ClipboardMode;
 import org.virtualbox_7_3.DeviceType;
+import org.virtualbox_7_3.DnDMode;
 import org.virtualbox_7_3.FirmwareType;
 import org.virtualbox_7_3.GraphicsControllerType;
 import org.virtualbox_7_3.GraphicsFeature;
@@ -320,10 +322,29 @@ public final class VBoxClient implements AutoCloseable
     /* Settings                                                           */
     /* ------------------------------------------------------------------ */
 
-    /** The machine's editable settings. */
+    /** The machine's editable settings, with its temporary shared folders while it runs. */
     public CompletableFuture<MachineSettings> machineSettings(String id)
     {
         return call(() -> readSettings(vbox.findMachine(id)));
+    }
+
+    /**
+     * What the settings dialog may change on this machine now; used to check
+     * that nothing changed since the dialog opened.
+     */
+    private SettingsOptions.Access access(IMachine m)
+    {
+        VmState state = VmState.fromMain(m.getState().name());
+        boolean unlocked = m.getSessionState() == SessionState.Unlocked;
+        if (state == VmState.RUNNING || state == VmState.PAUSED)
+            return SettingsOptions.Access.RUNNING;
+        if (!unlocked)
+            return SettingsOptions.Access.READ_ONLY;
+        if (state == VmState.POWERED_OFF || state == VmState.ABORTED)
+            return SettingsOptions.Access.FULL;
+        if (state == VmState.SAVED || state == VmState.ABORTED_SAVED)
+            return SettingsOptions.Access.SAVED;
+        return SettingsOptions.Access.READ_ONLY;
     }
 
     /** What the settings dialog may offer for the machine, and whether it can be edited now. */
@@ -333,27 +354,77 @@ public final class VBoxClient implements AutoCloseable
     }
 
     /**
-     * Writes the settings that differ between before and after under one write
-     * lock, then saves them. If any change is refused, none of them is kept:
-     * the session's changes are discarded and the error is reported.
+     * Writes the settings that differ between before and after, then saves
+     * them. A machine that is off or saved is write-locked; a running one is
+     * changed through a shared lock on its session, as the Qt GUI does, and
+     * Main passes each change on to the running machine. If any change is
+     * refused, none of them is kept: temporary shared folders are put back,
+     * the session's changes are discarded and the error is reported. The one
+     * exception: if a running machine takes the new clipboard mode but
+     * refuses the drag-and-drop one, Main has saved the rest already, so it
+     * is kept and the error says so.
+     *
+     * @param access what the dialog let the user change; if the machine's
+     *               state allows something else now (it was started or
+     *               stopped meanwhile), nothing is written
      */
-    public CompletableFuture<Void> applySettings(String id, MachineSettings before, MachineSettings after)
+    public CompletableFuture<Void> applySettings(String id, MachineSettings before, MachineSettings after,
+                                                 SettingsOptions.Access access)
     {
         return call(() ->
         {
+            IMachine machine = vbox.findMachine(id);
+            SettingsOptions.Access now = access(machine);
+            if (now != access)
+                throw new VBoxApiException("The machine was " + (now == SettingsOptions.Access.RUNNING ? "started"
+                                                                 : "stopped or changed state")
+                                           + " while its settings were open. Nothing was saved; "
+                                           + "open Settings again.", 0, null);
+            boolean running = access == SettingsOptions.Access.RUNNING;
             ISession session = mgr.getSessionObject();
-            vbox.findMachine(id).lockMachine(session, LockType.Write);
+            machine.lockMachine(session, running ? LockType.Shared : LockType.Write);
             try
             {
                 IMachine sm = session.getMachine();
                 List<IMedium> created = new ArrayList<>();
+                List<Runnable> undo = new ArrayList<>();
+                MachineSettings.General g0 = before.general(), g1 = after.general();
+                boolean savedByMain = false;
                 try
                 {
+                    /* Removals first and additions last, so that moving a folder between permanent and
+                       temporary never has two of the same name (a temporary one hides the other). */
+                    IConsole console = running ? session.getConsole() : null;
+                    if (running)
+                        removeTemporaryFolders(console, before.sharedFolders(), after.sharedFolders(), undo);
                     writeSettings(sm, before, after, created);
+                    if (running)
+                        addTemporaryFolders(console, before.sharedFolders(), after.sharedFolders(), undo);
+                    /* On a running machine Main saves the settings as soon as the clipboard or drag-and-drop
+                       mode changes, which commits every change made so far; so these come last, and
+                       anything refused before them can still be rolled back. */
+                    if (!g0.clipboard().equals(g1.clipboard()))
+                    {
+                        sm.getClipboard().setMode(ClipboardMode.valueOf(g1.clipboard()));
+                        savedByMain = running;
+                    }
+                    if (!g0.dragAndDrop().equals(g1.dragAndDrop()))
+                        sm.setDnDMode(DnDMode.valueOf(g1.dragAndDrop()));
                     sm.saveSettings();
                 }
                 catch (RuntimeException e)
                 {
+                    /* Only the drag-and-drop mode can fail after Main saved everything else: keep the rest,
+                       as it is saved and in effect, and say so. */
+                    if (savedByMain)
+                    {
+                        Throwable t = translate(e);
+                        throw new VBoxApiException("Drag and drop could not be changed: " + t.getMessage()
+                                                   + " The other changes were saved.",
+                                                   t instanceof VBoxApiException a ? a.resultCode() : 0, e);
+                    }
+                    for (Runnable u : undo.reversed())
+                        safeRun(u);
                     safeRun(sm::discardSettings);
                     /* Disks made for this save would otherwise be left registered and on disk. */
                     for (IMedium disk : created)
@@ -1319,7 +1390,9 @@ public final class VBoxClient implements AutoCloseable
         IPlatformProperties pp = vbox.getPlatformProperties(m.getPlatform().getArchitecture());
 
         MachineSettings.General general = new MachineSettings.General(m.getName(), m.getOSTypeId(),
-                                                                      m.getDescription());
+                                                                      m.getDescription(),
+                                                                      m.getClipboard().getMode().name(),
+                                                                      m.getDnDMode().name());
 
         List<String> boot = new ArrayList<>();
         for (long pos = 1; pos <= pp.getMaxBootPosition(); pos++)
@@ -1370,24 +1443,61 @@ public final class VBoxClient implements AutoCloseable
         for (ISharedFolder f : m.getSharedFolders())
             shared.add(new MachineSettings.SharedFolder(f.getName(), f.getHostPath(), f.getWritable(),
                                                         f.getAutoMount(), f.getAutoMountPoint()));
+        if (access(m) == SettingsOptions.Access.RUNNING)
+            shared.addAll(temporaryFolders(m));
 
         return new MachineSettings(general, system, display, List.copyOf(storage), sound, List.copyOf(network),
                                    usbType(m), List.copyOf(shared));
     }
 
+    /**
+     * The running machine's temporary shared folders, read from its console
+     * through a shared lock. Empty if the machine stopped meanwhile.
+     */
+    private List<MachineSettings.SharedFolder> temporaryFolders(IMachine m)
+    {
+        ISession session = mgr.getSessionObject();
+        try
+        {
+            m.lockMachine(session, LockType.Shared);
+        }
+        catch (RuntimeException e)
+        {
+            return List.of();
+        }
+        try
+        {
+            IConsole console = session.getConsole();
+            if (console == null)
+                return List.of();
+            List<MachineSettings.SharedFolder> out = new ArrayList<>();
+            for (ISharedFolder f : console.getSharedFolders())
+                out.add(new MachineSettings.SharedFolder(f.getName(), f.getHostPath(), f.getWritable(),
+                                                         f.getAutoMount(), f.getAutoMountPoint(), true));
+            return out;
+        }
+        finally
+        {
+            safeRun(session::unlockMachine);
+        }
+    }
+
     private SettingsOptions readOptions(IMachine m)
     {
         VmState state = VmState.fromMain(m.getState().name());
-        boolean unlocked = m.getSessionState() == SessionState.Unlocked;
-        boolean editable = (state == VmState.POWERED_OFF || state == VmState.ABORTED) && unlocked;
-        String reason = "";
-        if (!editable)
-            reason = state == VmState.SAVED || state == VmState.ABORTED_SAVED
-                     ? "The machine has a saved state. Start it and shut it down, or discard the saved state, "
-                       + "to change its settings."
-                     : state.isOnline() || !unlocked
-                       ? "The machine is in use. Shut it down to change its settings."
-                       : "The machine is " + state.label().toLowerCase() + "; its settings cannot be changed now.";
+        SettingsOptions.Access access = access(m);
+        String reason = switch (access)
+        {
+            case FULL -> "";
+            case SAVED -> "The machine has a saved state, so only some settings can be changed. "
+                          + "Power it off, or discard the saved state, to change the rest.";
+            case RUNNING -> "The machine is " + state.label().toLowerCase() + ", so only what can change while it "
+                            + "runs is enabled. Shut it down to change the rest.";
+            case READ_ONLY -> state.isOnline() || state.canStart()
+                              ? "The machine is in use. Shut it down to change its settings."
+                              : "The machine is " + state.label().toLowerCase()
+                                + "; its settings cannot be changed now.";
+        };
 
         ISystemProperties sp = vbox.getSystemProperties();
         IHost host = vbox.getHost();
@@ -1446,7 +1556,7 @@ public final class VBoxClient implements AutoCloseable
         long hostMb = host.getMemorySize();
         long hostCpus = host.getProcessorOnlineCount();
         return new SettingsOptions(
-                editable, reason, arch.name(),
+                access, reason, arch.name(),
                 sp.getMinGuestRAM(), Math.min(sp.getMaxGuestRAM(), hostMb), hostMb,
                 sp.getMinGuestCPUCount(), Math.min(sp.getMaxGuestCPUCount(), hostCpus), hostCpus,
                 sp.getMaxGuestMonitors(), Map.copyOf(vram), List.copyOf(with3d),
@@ -1459,7 +1569,8 @@ public final class VBoxClient implements AutoCloseable
                 interfaceNames(host, HostNetworkInterfaceType.HostOnly),
                 List.copyOf(vbox.getInternalNetworks()),
                 vbox.getNATNetworks().stream().map(INATNetwork::getNetworkName).toList(),
-                hostOnlyNetworkNames(), new File(m.getSettingsFilePath()).getParent());
+                hostOnlyNetworkNames(), new File(m.getSettingsFilePath()).getParent(),
+                names(sp.getSupportedClipboardModes()), names(sp.getSupportedDnDModes()));
     }
 
     /**
@@ -1475,6 +1586,7 @@ public final class VBoxClient implements AutoCloseable
             sm.setOSTypeId(g1.osTypeId());
         if (!g0.description().equals(g1.description()))
             sm.setDescription(g1.description());
+        /* The clipboard and drag-and-drop modes are set last, by applySettings. */
 
         MachineSettings.SystemSettings s0 = before.system(), s1 = after.system();
         if (s0.memoryMb() != s1.memoryMb())
@@ -1555,12 +1667,43 @@ public final class VBoxClient implements AutoCloseable
             }
         }
 
+        /* Temporary folders belong to the console: writeTemporaryFolders. */
         for (MachineSettings.SharedFolder f0 : before.sharedFolders())
-            if (!after.sharedFolders().contains(f0))
+            if (!f0.temporary() && !after.sharedFolders().contains(f0))
                 sm.removeSharedFolder(f0.name());
         for (MachineSettings.SharedFolder f1 : after.sharedFolders())
-            if (!before.sharedFolders().contains(f1))
+            if (!f1.temporary() && !before.sharedFolders().contains(f1))
                 sm.createSharedFolder(f1.name(), f1.hostPath(), f1.writable(), f1.autoMount(), f1.mountPoint());
+    }
+
+    /**
+     * Removes the running machine's temporary shared folders that are gone
+     * or changed. They are not part of the settings, so discardSettings cannot
+     * take them back: each change adds its opposite to undo, for the caller
+     * to run if the save fails.
+     */
+    private static void removeTemporaryFolders(IConsole console, List<MachineSettings.SharedFolder> before,
+                                               List<MachineSettings.SharedFolder> after, List<Runnable> undo)
+    {
+        for (MachineSettings.SharedFolder f0 : before)
+            if (f0.temporary() && !after.contains(f0))
+            {
+                console.removeSharedFolder(f0.name());
+                undo.add(() -> console.createSharedFolder(f0.name(), f0.hostPath(), f0.writable(), f0.autoMount(),
+                                                          f0.mountPoint()));
+            }
+    }
+
+    /** Adds the temporary shared folders that are new or changed; see removeTemporaryFolders. */
+    private static void addTemporaryFolders(IConsole console, List<MachineSettings.SharedFolder> before,
+                                            List<MachineSettings.SharedFolder> after, List<Runnable> undo)
+    {
+        for (MachineSettings.SharedFolder f1 : after)
+            if (f1.temporary() && !before.contains(f1))
+            {
+                console.createSharedFolder(f1.name(), f1.hostPath(), f1.writable(), f1.autoMount(), f1.mountPoint());
+                undo.add(() -> console.removeSharedFolder(f1.name()));
+            }
     }
 
     /**

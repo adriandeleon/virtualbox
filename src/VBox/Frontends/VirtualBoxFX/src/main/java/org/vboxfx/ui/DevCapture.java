@@ -186,6 +186,28 @@ public final class DevCapture
          * and prints the storage Main now reports. It changes the machine and
          * may create disks: use it only with test machines.
          */
+        /*
+         * vboxfx.snapshotSettings=NAME captures every Settings page of that
+         * machine, for a machine that is running or saved; it changes nothing.
+         */
+        String settingsOf = System.getProperty("vboxfx.snapshotSettings", "");
+        if (!settingsOf.isEmpty())
+            steps.add(new Step(() ->
+            {
+                VmItem vm = view.machineNamed(settingsOf);
+                if (vm == null)
+                {
+                    System.out.println("vboxfx: settings: no machine " + settingsOf);
+                    return;
+                }
+                view.prepareSettingsDialog(vm).thenAccept(dialog ->
+                {
+                    dialog.show();
+                    System.out.println("vboxfx: settings of " + settingsOf + " open as " + dialog.access()
+                                       + "; folders " + dialog.original().sharedFolders());
+                    captureSections(dialog, prefix + "-" + settingsOf, SETTINGS_SECTIONS, 0);
+                });
+            }, 1500L + 900L * SETTINGS_SECTIONS.size()));
         String storage = System.getProperty("vboxfx.snapshotStorage", "");
         if (!storage.isEmpty())
             steps.add(new Step(() -> captureStorage(view, prefix, storage), 6000L + 1500L * storage.split(";").length));
@@ -258,7 +280,7 @@ public final class DevCapture
             return;
         }
         System.out.println("vboxfx: storage saving " + after.storage());
-        view.saveSettings(vm, before, after).whenComplete((v, t) -> Platform.runLater(() ->
+        view.saveSettings(vm, before, after, dialog.access()).whenComplete((v, t) -> Platform.runLater(() ->
         {
             System.out.println("vboxfx: storage save " + (t == null ? "done" : "failed: " + t));
             pause(1500, () -> view.prepareSettingsDialog(vm).thenAccept(again ->
@@ -276,7 +298,7 @@ public final class DevCapture
     }
 
     private static final List<String> SETTINGS_SECTIONS = List.of("General", "System", "Display", "Storage",
-                                                                  "Network", "USB", "Shared Folders");
+                                                                  "Audio", "Network", "USB", "Shared Folders");
 
     private static void captureSections(SettingsDialog dialog, String prefix, List<String> sections, int i)
     {

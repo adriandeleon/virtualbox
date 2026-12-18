@@ -558,16 +558,20 @@ public final class ManagerView extends BorderPane
                 return;
             }
             MachineSettings before = dialog.original();
-            dialog.showAndWait().filter(after -> !after.equals(before)).ifPresent(after -> saveSettings(vm, before,
-                                                                                                       after));
+            dialog.showAndWait().filter(after -> !after.equals(before))
+                  .ifPresent(after -> saveSettings(vm, before, after, dialog.access()));
         }));
     }
 
-    /** Saves the Settings dialog's changes in the Activity panel, then rereads the machine. */
-    CompletableFuture<Void> saveSettings(VmItem vm, MachineSettings before, MachineSettings after)
+    /**
+     * Saves the Settings dialog's changes in the Activity panel, then rereads
+     * the machine. access is what the dialog was opened with.
+     */
+    CompletableFuture<Void> saveSettings(VmItem vm, MachineSettings before, MachineSettings after,
+                                         SettingsOptions.Access access)
     {
         return run("Saving the settings of " + vm.nameProperty().get(), vm,
-                   p -> client.applySettings(vm.id(), before, after))
+                   p -> client.applySettings(vm.id(), before, after, access))
                 .thenRun(() -> refetch(vm.id()));
     }
 

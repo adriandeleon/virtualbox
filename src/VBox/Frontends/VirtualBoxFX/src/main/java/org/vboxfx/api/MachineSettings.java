@@ -17,7 +17,18 @@ public record MachineSettings(General general, SystemSettings system, Display di
     /** The boot order value meaning "no device in this position". */
     public static final String BOOT_NONE = "Null";
 
-    public record General(String name, String osTypeId, String description) {}
+    /**
+     * clipboard and dragAndDrop are ClipboardMode and DnDMode names
+     * ("Disabled", "HostToGuest", "GuestToHost", "Bidirectional").
+     */
+    public record General(String name, String osTypeId, String description, String clipboard, String dragAndDrop)
+    {
+        /** Shared clipboard and drag and drop off. */
+        public General(String name, String osTypeId, String description)
+        {
+            this(name, osTypeId, description, "Disabled", "Disabled");
+        }
+    }
 
     /** bootOrder has one entry per boot position, BOOT_NONE for an empty one. */
     public record SystemSettings(long memoryMb, long cpus, String firmware, List<String> bootOrder, String tpm,
@@ -106,6 +117,18 @@ public record MachineSettings(General general, SystemSettings system, Display di
     public record Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
                           String mac, boolean cableConnected) {}
 
+    /**
+     * A shared folder. A temporary one belongs to the running machine's
+     * console (IConsole::createSharedFolder) and is gone when it powers off;
+     * there are temporary folders only while the machine runs.
+     */
     public record SharedFolder(String name, String hostPath, boolean writable, boolean autoMount,
-                               String mountPoint) {}
+                               String mountPoint, boolean temporary)
+    {
+        /** A permanent folder, kept in the machine's settings. */
+        public SharedFolder(String name, String hostPath, boolean writable, boolean autoMount, String mountPoint)
+        {
+            this(name, hostPath, writable, autoMount, mountPoint, false);
+        }
+    }
 }
