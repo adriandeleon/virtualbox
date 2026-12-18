@@ -975,7 +975,7 @@
       </para>
       <itemizedlist>
         <listitem><para>
-            <literal>null</literal> specifies that the VM is is not
+            <literal>null</literal> specifies that the VM is not
             connected to the host system.
           </para></listitem>
         <listitem><para>

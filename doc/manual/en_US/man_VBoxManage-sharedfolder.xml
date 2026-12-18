@@ -279,7 +279,7 @@
           <term>--auto-mount-point=<replaceable>path</replaceable></term>
           <listitem><para>
               Specifies where to mount the shared folder if it is configured to be
-              be mounted automatically when the VM boots.
+              mounted automatically when the VM boots.
             </para></listitem>
         </varlistentry>
         <varlistentry>

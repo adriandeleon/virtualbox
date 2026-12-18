@@ -132,7 +132,7 @@
               </para></listitem>
             <listitem><para>
                 <computeroutput>machineandchildren</computeroutput> mode
-                clones the snapshot specified by by the
+                clones the snapshot specified by the
                 <option>--snapshot</option> option and all child
                 snapshots.
               </para></listitem>
