@@ -658,6 +658,20 @@ static DECLCALLBACK(VBOXSTRICTRC) pciVfioMsixMmioWrite(PPDMDEVINS pDevIns, void 
 }
 
 
+/**
+ * Sets the VM error for a host which doesn't give access to the legacy VGA
+ * ranges of a device which is passed through with ExposeVga.
+ */
+static int pciVfioSetNoVgaRegionError(PPDMDEVINS pDevIns)
+{
+    return PDMDevHlpVMSetError(pDevIns, VERR_NOT_SUPPORTED, RT_SRC_POS,
+                               N_("The host does not give access to the legacy VGA ranges of the passed through device, "
+                                  "which the ExposeVga setting needs. The host kernel must be built with CONFIG_VFIO_PCI_VGA "
+                                  "and the vfio-pci module must not be loaded with disable_vga=1. "
+                                  "Alternatively remove the ExposeVga setting"));
+}
+
+
 DECLINLINE(int) pciVfioQueryRegionInfo(PVFIOPCI pThis, PVFIOPCIFUN pFun, uint32_t uRegion, struct vfio_region_info *pRegionInfo)
 {
     RT_ZERO(*pRegionInfo);
@@ -666,8 +680,16 @@ DECLINLINE(int) pciVfioQueryRegionInfo(PVFIOPCI pThis, PVFIOPCIFUN pFun, uint32_
 
     int rcLnx = ioctl(pFun->iFdVfio, VFIO_DEVICE_GET_REGION_INFO, pRegionInfo);
     if (rcLnx == -1)
-        return PDMDevHlpVMSetError(pThis->pDevIns, RTErrConvertFromErrno(errno), RT_SRC_POS,
-                                N_("Getting information for region %u of opened VFIO device failed with %d"), uRegion, errno);
+    {
+        int const iErr = errno;
+        /* Linux fails with EINVAL for the legacy VGA region where it has none for the device
+           (no CONFIG_VFIO_PCI_VGA, or vfio-pci loaded with disable_vga=1), rather than
+           reporting a size of 0 as it does for a BAR the device doesn't have. */
+        if (uRegion == VFIO_PCI_VGA_REGION_INDEX && iErr == EINVAL)
+            return pciVfioSetNoVgaRegionError(pThis->pDevIns);
+        return PDMDevHlpVMSetError(pThis->pDevIns, RTErrConvertFromErrno(iErr), RT_SRC_POS,
+                                N_("Getting information for region %u of opened VFIO device failed with %d"), uRegion, iErr);
+    }
 
     const int iInstance = pThis->iInstance;
     LogRel(("VFIO#%d.%u: Region %u:\n"
@@ -924,10 +946,9 @@ static int pciVfioSetupVga(PVFIOPCI pThis, PVFIOPCIFUN pFun, PPDMDEVINS pDevIns)
     if (RT_FAILURE(rc))
         return rc;
 
-    AssertLogRelMsgReturn(   RegionInfo.flags
-                          && RegionInfo.size,
-                          ("VGA/GPU does not support VFIO_PCI_VGA_REGION_INDEX\n"),
-                          VERR_NOT_SUPPORTED);
+    if (   !RegionInfo.flags
+        || !RegionInfo.size)
+        return pciVfioSetNoVgaRegionError(pDevIns);
 
     pFun->offVga = RegionInfo.offset;
 
