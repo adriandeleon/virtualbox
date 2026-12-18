@@ -1178,6 +1178,9 @@ void UIVMActivityOverviewWidget::updateColumnsMenu()
     pMenu->clear();
     for (int i = 0; i < VMActivityOverviewColumn_Max; ++i)
     {
+        /* Don't offer columns the table never shows: */
+        if (!UIVMActivityOverviewModel::columnAvailable(i))
+            continue;
         QAction *pAction = pMenu->addAction(m_columnTitles[i]);
         pAction->setCheckable(true);
         if (i == (int)VMActivityOverviewColumn_Name)

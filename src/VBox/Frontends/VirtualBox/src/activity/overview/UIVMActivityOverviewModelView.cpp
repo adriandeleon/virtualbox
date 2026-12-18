@@ -236,11 +236,8 @@ void UIVMActivityOverviewRow::createCells()
 
     for (int i = (int) VMActivityOverviewColumn_Name; i < (int) VMActivityOverviewColumn_Max; ++i)
     {
-#ifndef DEBUG
-        /* Hide VM exits in release builds: */
-        if (i == (int) VMActivityOverviewColumn_VMExits)
+        if (!UIVMActivityOverviewModel::columnAvailable(i))
             continue;
-#endif
         m_cells[i] = new QITableViewCell(this);
     }
 
@@ -403,6 +400,7 @@ void UIVMActivityOverviewRowLocal::updateCells()
     }
 
     /* VM Exits: */
+    if (UIVMActivityOverviewModel::columnAvailable(VMActivityOverviewColumn_VMExits))
     {
         quint64 uPrevVMExitsTotal = m_uVMExitTotal;
         UIMonitorCommon::getVMMExitCount(m_comDebugger, m_uVMExitTotal);
@@ -593,7 +591,8 @@ void UIVMActivityOverviewRowCloud::resetColumData()
 {
     for (int i = (int) VMActivityOverviewColumn_CPUGuestLoad;
          i < (int)VMActivityOverviewColumn_Max; ++i)
-        updateCellText(i,  QApplication::translate("UIVMActivityOverviewWidget", "N/A"));
+        if (UIVMActivityOverviewModel::columnAvailable(i))
+            updateCellText(i,  QApplication::translate("UIVMActivityOverviewWidget", "N/A"));
 }
 
 
@@ -877,6 +876,17 @@ QVariant UIVMActivityOverviewModel::data(const QModelIndex &index, int role) con
 
     }
     return QVariant();
+}
+
+/* static */
+bool UIVMActivityOverviewModel::columnAvailable(int iColumnId)
+{
+#ifdef DEBUG
+    RT_NOREF(iColumnId);
+    return true;
+#else
+    return iColumnId != (int)VMActivityOverviewColumn_VMExits;
+#endif
 }
 
 const QMap<int, int> UIVMActivityOverviewModel::dataLengths() const
