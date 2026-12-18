@@ -128,7 +128,7 @@ E1kNetGetStatus (
       DeviceAddress = Dev->TxRing[Dev->TdhLastSeen].AddrBufferLow;
       DeviceAddress |= LShiftU64(Dev->TxRing[Dev->TdhLastSeen].AddrBufferHigh, 32);
 
-      Dev->TdhLastSeen = (Dev->TdhLastSeen + 1) % E1K_NET_MAX_PENDING;
+      Dev->TdhLastSeen = (Dev->TdhLastSeen + 1) % E1K_NET_MAX_TX_PENDING;
       Dev->TxCurPending--;
 
       //
