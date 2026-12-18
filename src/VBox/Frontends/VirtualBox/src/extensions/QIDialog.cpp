@@ -126,6 +126,10 @@ void QIDialog::done(int iResult)
 
 void QIDialog::showEvent(QShowEvent *pEvent)
 {
+    /* Call to base-class, it places the dialog over its parent.
+     * Without it dialogs end up in the top-left corner under XWayland: */
+    QDialog::showEvent(pEvent);
+
     /* Make sure we should polish dialog: */
     if (m_fPolished)
         return;
