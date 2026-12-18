@@ -19,8 +19,10 @@ import javafx.scene.image.WritableImage;
 import javafx.util.Duration;
 
 import org.vboxfx.api.HostOnlyInfo;
+import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.NatNetworkInfo;
 import org.vboxfx.api.NewVmSpec;
+import org.vboxfx.model.VmItem;
 
 /**
  * Development aid behind -Dvboxfx.snapshot=PREFIX: renders the main screens to
@@ -176,6 +178,17 @@ public final class DevCapture
                 pause(1500, () -> write(scene.snapshot(null), prefix + "-groups-" + index + ".png"));
             })), 3500));
         }
+        /*
+         * -Dvboxfx.snapshotStorage="MACHINE|op;op;…" opens that machine's
+         * Settings on the Storage page, runs each op (see
+         * SettingsDialog.storageOpForCapture) and writes -storage-N.png after
+         * each, then saves through the manager's own path, reopens the dialog
+         * and prints the storage Main now reports. It changes the machine and
+         * may create disks: use it only with test machines.
+         */
+        String storage = System.getProperty("vboxfx.snapshotStorage", "");
+        if (!storage.isEmpty())
+            steps.add(new Step(() -> captureStorage(view, prefix, storage), 6000L + 1500L * storage.split(";").length));
         /* No javafx.scene.robot here: on a Wayland desktop it asks the user for screen-sharing permission. */
         steps.add(new Step(() ->
         {
@@ -193,6 +206,73 @@ public final class DevCapture
         steps.add(new Step(Platform::exit, 0));
 
         pause(firstDelayMs, () -> next(steps, 0));
+    }
+
+    private static void captureStorage(ManagerView view, String prefix, String spec)
+    {
+        String[] parts = spec.split("\\|", 2);
+        VmItem vm = view.machineNamed(parts[0]);
+        if (vm == null)
+        {
+            System.out.println("vboxfx: storage: no machine " + parts[0]);
+            return;
+        }
+        List<String> ops = parts.length > 1 && !parts[1].isEmpty() ? List.of(parts[1].split(";")) : List.of();
+        view.prepareSettingsDialog(vm).thenAccept(dialog ->
+        {
+            dialog.show();
+            dialog.showSection("Storage");
+            pause(800, () -> storageStep(view, vm, dialog, prefix, ops, 0));
+        });
+    }
+
+    private static void storageStep(ManagerView view, VmItem vm, SettingsDialog dialog, String prefix,
+                                    List<String> ops, int i)
+    {
+        if (i < ops.size())
+        {
+            String op = ops.get(i);
+            try
+            {
+                dialog.storageOpForCapture(op);
+                System.out.println("vboxfx: storage " + op + " done");
+            }
+            catch (RuntimeException e)
+            {
+                System.out.println("vboxfx: storage " + op + " failed: " + e.getMessage());
+            }
+            pause(700, () ->
+            {
+                write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-storage-" + (i + 1) + ".png");
+                storageStep(view, vm, dialog, prefix, ops, i + 1);
+            });
+            return;
+        }
+        List<String> problems = dialog.problemsForCapture();
+        MachineSettings before = dialog.original();
+        MachineSettings after = dialog.collect();
+        dialog.close();
+        if (!problems.isEmpty())
+        {
+            System.out.println("vboxfx: storage not saved: " + problems);
+            return;
+        }
+        System.out.println("vboxfx: storage saving " + after.storage());
+        view.saveSettings(vm, before, after).whenComplete((v, t) -> Platform.runLater(() ->
+        {
+            System.out.println("vboxfx: storage save " + (t == null ? "done" : "failed: " + t));
+            pause(1500, () -> view.prepareSettingsDialog(vm).thenAccept(again ->
+            {
+                again.show();
+                again.showSection("Storage");
+                System.out.println("vboxfx: storage now " + again.original().storage());
+                pause(900, () ->
+                {
+                    write(again.getDialogPane().getScene().snapshot(null), prefix + "-storage-after.png");
+                    again.close();
+                });
+            }));
+        }));
     }
 
     private static final List<String> SETTINGS_SECTIONS = List.of("General", "System", "Display", "Storage",

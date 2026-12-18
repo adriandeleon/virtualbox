@@ -558,10 +558,23 @@ public final class ManagerView extends BorderPane
                 return;
             }
             MachineSettings before = dialog.original();
-            dialog.showAndWait().filter(after -> !after.equals(before)).ifPresent(after ->
-                    run("Saving the settings of " + name, vm, p -> client.applySettings(vm.id(), before, after))
-                            .thenRun(() -> refetch(vm.id())));
+            dialog.showAndWait().filter(after -> !after.equals(before)).ifPresent(after -> saveSettings(vm, before,
+                                                                                                       after));
         }));
+    }
+
+    /** Saves the Settings dialog's changes in the Activity panel, then rereads the machine. */
+    CompletableFuture<Void> saveSettings(VmItem vm, MachineSettings before, MachineSettings after)
+    {
+        return run("Saving the settings of " + vm.nameProperty().get(), vm,
+                   p -> client.applySettings(vm.id(), before, after))
+                .thenRun(() -> refetch(vm.id()));
+    }
+
+    /** The machine called name, or null; used by DevCapture. */
+    VmItem machineNamed(String name)
+    {
+        return model.items().stream().filter(i -> i.nameProperty().get().equals(name)).findFirst().orElse(null);
     }
 
     /** Reads what the Settings dialog needs from VBoxSVC; completes on the FX thread. */

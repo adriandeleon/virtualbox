@@ -23,7 +23,7 @@ class SettingsCheckTest
                    "VBoxVGA", new SettingsOptions.VramRange(1, 256, 256)),
             List.of("VMSVGA"), List.of("BIOS", "EFI"), List.of("Null", "Floppy", "DVD", "HardDisk", "Network"), 4,
             List.of("None", "v2_0"), List.of("VBoxVGA", "VMSVGA"), List.of("AC97", "HDA"), List.of("I82540EM"), 4,
-            List.of("None", "OHCI"), Map.of(), List.of("eth0"), List.of(), List.of(), List.of(), List.of());
+            List.of("None", "OHCI"), Map.of(), List.of("eth0"), List.of(), List.of(), List.of(), List.of(), "/vm");
 
     private static MachineSettings valid()
     {

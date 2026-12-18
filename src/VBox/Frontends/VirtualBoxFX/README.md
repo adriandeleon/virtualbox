@@ -31,8 +31,7 @@ launches the existing Qt `VirtualBoxVM` window via
   (user names by guest family, host name, domain, product key).
 - **Settings** (Phase 2): General (name, OS type, description), System
   (memory, CPUs, firmware, boot order, TPM, UTC clock), Display (controller,
-  VRAM, monitors, 3D), Storage (add optical drives and existing hard disks,
-  choose or eject images, remove devices), Audio, Network (four adapters:
+  VRAM, monitors, 3D), Storage (see Phase 8), Audio, Network (four adapters:
   attachment, interface or network name, adapter type, MAC, cable), USB
   controller, Shared Folders. Choices and limits come from the machine's
   platform and the host (`IPlatformProperties`, `ISystemProperties`, `IHost`).
@@ -76,6 +75,32 @@ launches the existing Qt `VirtualBoxVM` window via
   Activity panel. Running machines stay where they are, as in the Qt manager
   (Main refuses them). When a machine's first group changes, Main moves its
   folder too (for example into `…/Lab/`), as it does for the Qt manager.
+- **Storage editing** (Phase 8, *Settings > Storage*): the controller tree
+  with a details pane beside it.
+  - *Add*: a controller of any type the machine's platform has (the menu
+    turns off a bus once it has as many controllers as the chipset
+    allows; names as in Qt: "AHCI", "AHCI 2", "NVMe"…), a hard disk (*New
+    Disk…*: a dynamically allocated VDI in the machine folder, sized from
+    the OS type's recommendation, made when you save; or *Existing
+    Disk…*), an empty optical or floppy drive. *Remove* takes a device, or
+    a controller with its devices; disk files are kept.
+  - A controller: name, type (within its bus), port count (within Main's
+    limits; adding a device past it raises it) and host I/O cache.
+  - A device: its slot, picked from every free slot on any controller that
+    takes it, so a device moves between ports and controllers; the disc
+    or floppy image (*Choose…*, *Eject*); and its flags: *Solid-state
+    drive*, *Live CD/DVD*, *Hot-pluggable* (only where the controller can
+    hot-plug).
+  - Checked as in Qt, plus Main's bus limits: names given and different,
+    devices within the ports and of a type the bus takes, a disk chosen for
+    every hard disk slot, no disk attached twice, new disk files free and
+    named `.vdi`.
+  - Saved in the order Main needs: removed controllers go first, devices
+    that moved are detached, renames go through a temporary name (so two
+    controllers can swap names), then controllers are configured and added,
+    new disks created, devices attached and their flags set. If Main
+    refuses anything, the session's changes are discarded and the disks
+    this save created are deleted.
 - **Search and group actions** (Phase 7): a search field above the tree
   (Ctrl+F; Esc clears it, Enter goes to the first match) shows only the
   machines whose name, OS type, state or group contains every word typed,
@@ -160,6 +185,7 @@ Options (Maven properties passed through to the app):
 | `vboxfx.snapshotOva` | *(empty)* | also render the Import dialog for this appliance (nothing is imported) |
 | `vboxfx.snapshotDrop` | *(empty)* | `NAME=GROUP`: also move machine NAME into GROUP as a drop would. **This changes the machine**: for test machines only |
 | `vboxfx.snapshotIso` | *(empty)* | also render the New VM dialog with this installer ISO (nothing is created) |
+| `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB`, `dvd:CTRL`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
 | `vboxfx.snapshotGroups` | *(empty)* | `op;op;…`, each run through the manager's own code and captured as `-groups-N.png`: `search:TEXT`, `sort:/PATH`, `rename:/PATH=NAME`, `ungroup:/PATH`. **All but search change machines or the stored layout**: for test machines only |
 | `vboxfx.snapshotInstall` | *(empty)* | with `vboxfx.snapshotIso`: press *Create and Install* for a machine of this NAME, started headless. **This creates and starts a machine**: for testing only |
 
@@ -210,6 +236,7 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    LogSearch: log lines and find (unit-tested)
                    UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
                    MachineFilter: the tree's search (unit-tested)
+                   StorageCheck: the Storage page's checks, slot and controller names (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
@@ -383,6 +410,27 @@ Not tested by hand: typing in the search field and using the menus (the
 same methods were called), and Rename or Ungroup being disabled while a
 machine in the group runs (Main's refusal was tested in Phase 5).
 
+Phase 8 (2026-12-17), with a test machine `fxp8-Store` made by VBoxManage
+(IDE PIIX4 with an empty optical drive on the secondary channel, SATA with
+one port and a 64 MB disk), driven by `vboxfx.snapshotStorage`:
+
+| Check | Result |
+|---|---|
+| An untouched dialog | Gives back what it was opened with (no write) |
+| Add NVMe, rename SATA to Disks, new 8 GB disk on NVMe, add an optical drive to Disks, move the IDE drive to Disks port 3, SSD, Live CD/DVD and hot-plug flags, 6 ports, host I/O cache, remove IDE | Saved in one go. What Main reports afterwards equals what the dialog saved; VBoxManage shows the same; the new disk is an 8192 MB dynamic VDI in the machine folder |
+| A new disk, plus mounting a missing ISO, in one save | Main's error ("Could not find file for the medium…") in the Activity panel; the new disk's file and registration are gone and the machine's settings file is unchanged |
+| Mount an ISO with Live CD/DVD | Saved as `tempeject="true"` |
+| `mvn test` | 47 tests pass (8 new) |
+
+Main writes Live CD/DVD (and solid-state) to the settings file only for a
+drive that holds a medium, so on an empty drive the flag is lost when
+VBoxSVC restarts. The dialog turns the Live CD/DVD box off until a disc is
+in the drive.
+
+Not tested by hand: the New Disk dialog and the file choosers (Existing
+Disk…, Choose…), picking a slot from the list (the same move method was
+called), and clicks in the Add menus.
+
 Main's `detectIsoOS` returns E_NOTIMPL for every Linux and Windows ISO,
 even when it recognised it (only OS/2 detection reports success; see the
 todo in `UnattendedImpl.cpp`). The Qt wizard ignores the result code, and
@@ -418,10 +466,12 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - `finalize()`-based cleanup in the bridge will break once the JDK removes
   finalization; it needs `Cleaner` or explicit release before that.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
-- Settings not yet: creating disks or adding/removing storage controllers,
-  serial ports, USB device filters, remote display, recording, disk
-  encryption, CPU and acceleration details, changes while the VM runs
-  (the Qt GUI allows some, such as shared folders and network attachment).
+- Settings not yet: changing a controller's bus (Qt can), a new disk's
+  format or fixed size, choosing a disk from the media list rather than
+  a file, host drives (passthrough), bandwidth groups, serial ports, USB
+  device filters, remote display, recording, disk encryption, CPU and
+  acceleration details, changes while the VM runs (the Qt GUI allows
+  some, such as shared folders and network attachment).
 - Tools not yet: copying, moving or compacting disks, changing a disk's type
   (normal, immutable, …), NAT port forwarding and IPv6, host-only networks
   on macOS (`IHostOnlyNetwork`), installing extension packs (it needs

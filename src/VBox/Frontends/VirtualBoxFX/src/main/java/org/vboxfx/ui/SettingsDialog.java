@@ -12,11 +12,13 @@ import java.util.Set;
 
 import javafx.beans.Observable;
 import javafx.collections.FXCollections;
+import javafx.application.Platform;
 import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBase;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
@@ -25,6 +27,8 @@ import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
+import javafx.scene.control.MenuButton;
+import javafx.scene.control.MenuItem;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Spinner;
@@ -37,6 +41,7 @@ import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.ToolBar;
+import javafx.scene.control.Tooltip;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
@@ -67,6 +72,7 @@ import org.vboxfx.api.MachineSettings.Controller;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.SettingsOptions;
 import org.vboxfx.model.SettingsCheck;
+import org.vboxfx.model.StorageCheck;
 
 /**
  * Machine settings, laid out like the Qt settings dialog: sections on the left,
@@ -99,6 +105,14 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private static final Map<String, String> USB = labels("None", "No USB controller", "OHCI", "USB 1.1 (OHCI)",
                                                           "EHCI", "USB 2.0 (OHCI + EHCI)", "XHCI", "USB 3.0 (xHCI)");
     /** Attachment types the user can pick; Generic and Cloud are shown only if already set. */
+    private static final Map<String, String> CONTROLLER_TYPES = labels(
+            "PIIX3", "IDE (PIIX3)", "PIIX4", "IDE (PIIX4)", "ICH6", "IDE (ICH6)", "IntelAhci", "SATA (AHCI)",
+            "LsiLogic", "SCSI (LsiLogic)", "BusLogic", "SCSI (BusLogic)", "LsiLogicSas", "SAS (LsiLogic SAS)",
+            "I82078", "Floppy (I82078)", "USB", "USB", "NVMe", "NVMe", "VirtioSCSI", "virtio-scsi");
+    /** The order buses are offered in the Add Controller menu. */
+    private static final List<String> BUS_ORDER = List.of("IDE", "SATA", "SCSI", "SAS", "PCIe", "VirtioSCSI", "USB",
+                                                          "Floppy");
+    private static final long GB = 1024L * 1024 * 1024;
     private static final List<String> PICKABLE = List.of("Null", "NAT", "Bridged", "Internal", "HostOnly",
                                                          "NATNetwork");
 
@@ -127,6 +141,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
     /* Storage */
     private final List<StorageController> storage = new ArrayList<>();
     private final TreeView<Object> storageTree = new TreeView<>();
+    private final VBox storageDetails = new VBox(12);
     /* Audio */
     private final CheckBox audioOn = new CheckBox("Enable audio");
     private final ComboBox<String> audioController;
@@ -139,11 +154,46 @@ final class SettingsDialog extends Dialog<MachineSettings>
     /* Shared folders */
     private final ObservableList<MachineSettings.SharedFolder> folders = FXCollections.observableArrayList();
 
-    /** A controller with an editable device list. */
-    private record StorageController(Controller base, ObservableList<Attachment> devices) {}
+    /** A controller as the dialog has it: its settings so far and its devices. Compared by identity. */
+    private static final class StorageController
+    {
+        private Controller base;
+        private final ObservableList<Attachment> devices;
+
+        StorageController(Controller base, List<Attachment> devices)
+        {
+            this.base = base;
+            this.devices = FXCollections.observableArrayList(devices);
+        }
+
+        Controller base()
+        {
+            return base;
+        }
+
+        ObservableList<Attachment> devices()
+        {
+            return devices;
+        }
+
+        void edit(String newName, String type, long ports, boolean hostIoCache)
+        {
+            base = new Controller(newName, base.bus(), type, ports, hostIoCache, base.originalName(), List.of());
+        }
+    }
 
     /** A device row in the storage tree. */
     private record Device(StorageController controller, Attachment attachment) {}
+
+    /** A place for a device in the slot list: a controller, port and device, named as in Qt. */
+    private record Slot(StorageController controller, int port, int device)
+    {
+        @Override
+        public String toString()
+        {
+            return controller.base().name() + ": " + StorageCheck.slotLabel(controller.base().bus(), port, device);
+        }
+    }
 
     private record NicControls(long slot, CheckBox enabled, ComboBox<String> attachment, ComboBox<String> network,
                                ComboBox<String> type, TextField mac, CheckBox cable) {}
@@ -184,7 +234,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         audioIn.setSelected(a.input());
 
         for (Controller c : settings.storage())
-            storage.add(new StorageController(c, FXCollections.observableArrayList(c.attachments())));
+            storage.add(new StorageController(c, c.attachments()));
         folders.setAll(settings.sharedFolders());
 
         name.setText(settings.general().name());
@@ -302,6 +352,113 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return original;
     }
 
+    /**
+     * Runs one storage edit through the page's own code; used by DevCapture.
+     * Devices are named CONTROLLER@PORT.DEVICE. Ops: add:TYPE, rename:OLD=NEW,
+     * type:NAME=TYPE, ports:NAME=N, cache:NAME=on|off, remove:NAME or
+     * remove:DEVICE, newdisk:NAME=GB, dvd:NAME, mount:DEVICE=FILE, move:DEVICE=DEVICE,
+     * flag:DEVICE=ssd|live|hotplug (toggles), select:NAME or select:DEVICE.
+     *
+     * @throws IllegalArgumentException if the op names nothing it can do
+     */
+    void storageOpForCapture(String op)
+    {
+        int colon = op.indexOf(':');
+        String verb = op.substring(0, Math.max(0, colon));
+        String arg = op.substring(colon + 1);
+        String[] kv = arg.split("=", 2);
+        String value = kv.length > 1 ? kv[1] : "";
+        switch (verb)
+        {
+            case "add" ->
+            {
+                String bus = options.buses().entrySet().stream()
+                                    .filter(e -> e.getValue().controllerTypes().contains(arg))
+                                    .map(Map.Entry::getKey).findFirst()
+                                    .orElseThrow(() -> new IllegalArgumentException("no bus has " + arg));
+                if (!canAddController(bus))
+                    throw new IllegalArgumentException("no more " + bus + " controllers allowed");
+                addController(bus, arg);
+            }
+            case "rename", "type", "ports", "cache" ->
+            {
+                StorageController c = controllerNamed(kv[0]);
+                Controller b = c.base();
+                switch (verb)
+                {
+                    case "rename" -> c.edit(value, b.type(), b.portCount(), b.hostIoCache());
+                    case "type" -> c.edit(b.name(), value, b.portCount(), b.hostIoCache());
+                    case "ports" -> c.edit(b.name(), b.type(), Long.parseLong(value), b.hostIoCache());
+                    default -> c.edit(b.name(), b.type(), b.portCount(), value.equals("on"));
+                }
+                rebuildStorageTree(c);
+                revalidate();
+            }
+            case "remove" -> removeStorage(arg.contains("@") ? deviceNamed(arg) : controllerNamed(arg));
+            case "newdisk", "dvd" ->
+            {
+                StorageController c = controllerNamed(kv[0]);
+                String type = verb.equals("dvd") ? "DVD" : "HardDisk";
+                int[] slot = freeSlot(c, type);
+                if (slot == null)
+                    throw new IllegalArgumentException("no free slot on " + kv[0]);
+                Attachment a = type.equals("DVD") ? new Attachment(slot[0], slot[1], "DVD", "", "") : null;
+                if (a == null)
+                {
+                    File f = new File(StorageCheck.newDiskPath(options.machineFolder(), name.getText(),
+                                                               p -> new File(p).exists(), plannedDisks()));
+                    a = new Attachment(slot[0], slot[1], "HardDisk", f.getPath(), f.getName(), false, false, false,
+                                       Long.parseLong(value) * GB);
+                }
+                rebuildStorageTree(place(c, a));
+            }
+            case "move" ->
+            {
+                Device d = deviceNamed(kv[0]);
+                String[] to = value.split("@");
+                String[] pd = to[1].split("\\.");
+                move(d, new Slot(controllerNamed(to[0]), Integer.parseInt(pd[0]), Integer.parseInt(pd[1])));
+            }
+            case "mount" ->
+            {
+                Device d = deviceNamed(kv[0]);
+                replace(d, d.attachment().withMedium(value, new File(value).getName()));
+            }
+            case "flag" ->
+            {
+                Device d = deviceNamed(kv[0]);
+                Attachment a = d.attachment();
+                replace(d, a.withFlags(a.nonRotational() ^ value.equals("ssd"), a.hotPluggable() ^ value.equals("hotplug"),
+                                       a.tempEject() ^ value.equals("live")));
+            }
+            case "select" -> rebuildStorageTree(arg.contains("@") ? deviceNamed(arg) : controllerNamed(arg));
+            default -> throw new IllegalArgumentException("unknown op " + op);
+        }
+    }
+
+    private StorageController controllerNamed(String ctrlName)
+    {
+        return storage.stream().filter(c -> c.base().name().equals(ctrlName)).findFirst()
+                      .orElseThrow(() -> new IllegalArgumentException("no controller " + ctrlName));
+    }
+
+    private Device deviceNamed(String spec)
+    {
+        String[] parts = spec.split("@");
+        String[] pd = parts[1].split("\\.");
+        StorageController c = controllerNamed(parts[0]);
+        int port = Integer.parseInt(pd[0]), dev = Integer.parseInt(pd[1]);
+        return c.devices().stream().filter(a -> a.port() == port && a.device() == dev).findFirst()
+                .map(a -> new Device(c, a))
+                .orElseThrow(() -> new IllegalArgumentException("no device at " + spec));
+    }
+
+    /** The problems the dialog shows now; used by DevCapture. */
+    List<String> problemsForCapture()
+    {
+        return SettingsCheck.problems(collect(), options, otherNames);
+    }
+
     /** Shows the named section; used by DevCapture. */
     void showSection(String section)
     {
@@ -321,10 +478,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         MachineSettings.Display display = new MachineSettings.Display(vram.getValue(), monitors.getValue(),
                                                                       graphics.getValue(),
                                                                       accel3d.isSelected() && !accel3d.isDisabled());
-        List<Controller> ctrls = storage.stream()
-                                        .map(c -> new Controller(c.base().name(), c.base().bus(), c.base().type(),
-                                                                 c.base().portCount(), List.copyOf(c.devices())))
-                                        .toList();
+        List<Controller> ctrls = storage.stream().map(c -> c.base().withAttachments(c.devices())).toList();
         MachineSettings.Audio audio = new MachineSettings.Audio(audioOn.isSelected(), audioController.getValue(),
                                                                 audioIn.isSelected(), audioOut.isSelected());
         List<Adapter> network = nics.stream().map(this::collectNic).toList();
@@ -425,15 +579,36 @@ final class SettingsDialog extends Dialog<MachineSettings>
     {
         storageTree.setShowRoot(false);
         storageTree.setCellFactory(v -> new StorageCell());
-        rebuildStorageTree(null);
 
-        Button addDvd = new Button("Optical Drive", Icons.of(Material2OutlinedAL.ALBUM));
-        Button addDisk = new Button("Hard Disk…", Icons.of(Material2OutlinedMZ.STORAGE));
-        Button choose = new Button("Choose Disk Image…", Icons.of(Material2OutlinedAL.INSERT_DRIVE_FILE));
-        Button eject = new Button("Eject", Icons.of(Material2OutlinedAL.EJECT));
-        Button remove = new Button("Remove", Icons.of(Material2OutlinedAL.DELETE));
-        for (Button b : new Button[] { addDvd, addDisk, choose, eject, remove })
+        MenuButton addController = new MenuButton("Controller", Icons.of(Material2OutlinedAL.ADD));
+        for (String bus : BUS_ORDER)
+        {
+            SettingsOptions.Bus b = options.buses().get(bus);
+            if (b == null)
+                continue;
+            for (String type : b.controllerTypes())
+            {
+                MenuItem item = new MenuItem(CONTROLLER_TYPES.getOrDefault(type, type));
+                item.setUserData(bus);
+                item.setOnAction(e -> addController(bus, type));
+                addController.getItems().add(item);
+            }
+        }
+        /* A bus may have only so many controllers on this chipset; Main refuses more. */
+        addController.setOnShowing(e -> addController.getItems().forEach(
+                i -> i.setDisable(!canAddController((String) i.getUserData()))));
+        Button addDvd = new Button("Optical", Icons.of(Material2OutlinedAL.ALBUM));
+        Button addFloppy = new Button("Floppy", Icons.of(Material2OutlinedMZ.SAVE));
+        addDvd.setTooltip(new Tooltip("Add an empty optical drive to the selected controller"));
+        addFloppy.setTooltip(new Tooltip("Add an empty floppy drive to the selected controller"));
+        MenuButton addDisk = new MenuButton("Hard Disk", Icons.of(Material2OutlinedMZ.STORAGE));
+        MenuItem newDisk = new MenuItem("New Disk…");
+        MenuItem existingDisk = new MenuItem("Existing Disk…");
+        addDisk.getItems().addAll(newDisk, existingDisk);
+        Button remove = new Button(null, Icons.of(Material2OutlinedAL.DELETE));
+        for (ButtonBase b : new ButtonBase[] { addController, addDvd, addFloppy, addDisk, remove })
             b.getStyleClass().addAll(Styles.FLAT, Styles.SMALL);
+        remove.getStyleClass().add(Styles.BUTTON_ICON);
         Label addLabel = muted("Add:");
 
         Runnable update = () ->
@@ -441,70 +616,55 @@ final class SettingsDialog extends Dialog<MachineSettings>
             Object sel = selectedStorage();
             StorageController c = controllerOf(sel);
             addDvd.setDisable(c == null || freeSlot(c, "DVD") == null);
+            addFloppy.setDisable(c == null || freeSlot(c, "Floppy") == null);
             addDisk.setDisable(c == null || freeSlot(c, "HardDisk") == null);
-            boolean removable = sel instanceof Device dev && !dev.attachment().type().equals("HardDisk");
-            choose.setDisable(!removable);
-            eject.setDisable(!(removable && !((Device) sel).attachment().mediumLocation().isEmpty()));
-            remove.setDisable(!(sel instanceof Device));
+            remove.setDisable(sel == null);
+            remove.setTooltip(new Tooltip(sel instanceof StorageController ? "Remove the controller and its devices"
+                                                                           : "Remove the device"));
+            showStorageDetails(sel);
         };
         storageTree.getSelectionModel().selectedItemProperty().subscribe(i -> update.run());
+        rebuildStorageTree(null);
 
-        addDvd.setOnAction(e ->
+        addDvd.setOnAction(e -> addDrive("DVD"));
+        addFloppy.setOnAction(e -> addDrive("Floppy"));
+        newDisk.setOnAction(e ->
         {
             StorageController c = controllerOf(selectedStorage());
-            int[] slot = freeSlot(c, "DVD");
-            Attachment a = new Attachment(slot[0], slot[1], "DVD", "", "");
-            c.devices().add(a);
-            rebuildStorageTree(new Device(c, a));
+            int[] slot = c == null ? null : freeSlot(c, "HardDisk");
+            if (slot != null)
+                newDiskDialog(slot).ifPresent(a -> rebuildStorageTree(place(c, a)));
         });
-        addDisk.setOnAction(e ->
+        existingDisk.setOnAction(e ->
         {
             StorageController c = controllerOf(selectedStorage());
+            int[] slot = c == null ? null : freeSlot(c, "HardDisk");
+            if (slot == null)
+                return;
             File f = chooseFile("Choose a hard disk image", "Disk images", "*.vdi", "*.vmdk", "*.vhd", "*.vhdx",
                                 "*.hdd", "*.qcow", "*.qcow2", "*.qed");
-            if (f == null)
-                return;
-            int[] slot = freeSlot(c, "HardDisk");
-            Attachment a = new Attachment(slot[0], slot[1], "HardDisk", f.getAbsolutePath(), f.getName());
-            c.devices().add(a);
-            rebuildStorageTree(new Device(c, a));
-        });
-        choose.setOnAction(e ->
-        {
-            if (!(selectedStorage() instanceof Device d))
-                return;
-            boolean floppy = d.attachment().type().equals("Floppy");
-            File f = floppy ? chooseFile("Choose a floppy image", "Floppy images", "*.img", "*.ima", "*.dsk", "*.flp")
-                            : chooseFile("Choose an optical disk image", "Disk images", "*.iso", "*.dmg", "*.cdr");
             if (f != null)
-                replace(d, new Attachment(d.attachment().port(), d.attachment().device(), d.attachment().type(),
-                                          f.getAbsolutePath(), f.getName()));
+                rebuildStorageTree(place(c, new Attachment(slot[0], slot[1], "HardDisk", f.getAbsolutePath(),
+                                                           f.getName())));
         });
-        eject.setOnAction(e ->
-        {
-            if (selectedStorage() instanceof Device d)
-                replace(d, new Attachment(d.attachment().port(), d.attachment().device(), d.attachment().type(),
-                                          "", ""));
-        });
-        remove.setOnAction(e ->
-        {
-            if (selectedStorage() instanceof Device d)
-            {
-                d.controller().devices().remove(d.attachment());
-                rebuildStorageTree(null);
-            }
-        });
+        remove.setOnAction(e -> removeStorage(selectedStorage()));
         update.run();
 
-        Label note = muted("Hard Disk… attaches an existing disk file. Remove detaches a disk and keeps its file.");
+        Label note = muted("Removing a disk or a controller detaches its disks and keeps their files. "
+                           + "New disks and controllers are made when you save.");
         note.setWrapText(true);
         note.setMaxWidth(Double.MAX_VALUE);
         note.setMinHeight(Region.USE_PREF_SIZE);
-        ToolBar bar = new ToolBar(addLabel, addDvd, addDisk, new javafx.scene.control.Separator(
-                javafx.geometry.Orientation.VERTICAL), choose, eject, new Spacer(), remove);
+        ToolBar bar = new ToolBar(addLabel, addController, addDisk, addDvd, addFloppy, new Spacer(), remove);
         bar.getStyleClass().add("settings-toolbar");
-        VBox box = new VBox(8, bar, storageTree, note);
-        VBox.setVgrow(storageTree, Priority.ALWAYS);
+        storageDetails.setPadding(new Insets(4, 0, 0, 14));
+        storageDetails.setMinWidth(250);
+        storageDetails.setPrefWidth(290);
+        storageTree.setMinWidth(260);
+        HBox body = new HBox(storageTree, storageDetails);
+        HBox.setHgrow(storageTree, Priority.ALWAYS);
+        VBox box = new VBox(8, bar, body, note);
+        VBox.setVgrow(body, Priority.ALWAYS);
         return box;
     }
 
@@ -731,20 +891,94 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return null;
     }
 
-    /** The first free {port, device} on c for the type, or null if it has none or cannot take the type. */
+    /**
+     * The first free {port, device} on c for the type, or null if it has none
+     * or cannot take the type. Looks past the current port count, which
+     * place() raises.
+     */
     private int[] freeSlot(StorageController c, String type)
     {
         SettingsOptions.Bus bus = options.buses().get(c.base().bus());
         if (bus == null || !bus.deviceTypes().contains(type))
             return null;
-        for (int port = 0; port < bus.maxPorts(); port++)
-            for (int dev = 0; dev < bus.devicesPerPort(); dev++)
-            {
-                final int p = port, d = dev;
-                if (c.devices().stream().noneMatch(a -> a.port() == p && a.device() == d))
-                    return new int[] { port, dev };
-            }
+        for (int[] slot : StorageCheck.slots(bus))
+            if (isFree(c, slot[0], slot[1]))
+                return slot;
         return null;
+    }
+
+    private static boolean isFree(StorageController c, int port, int device)
+    {
+        return c.devices().stream().noneMatch(a -> a.port() == port && a.device() == device);
+    }
+
+    private boolean canAddController(String bus)
+    {
+        SettingsOptions.Bus b = options.buses().get(bus);
+        return b != null && storage.stream().filter(c -> c.base().bus().equals(bus)).count() < b.maxInstances();
+    }
+
+    private void addController(String bus, String type)
+    {
+        SettingsOptions.Bus b = options.buses().get(bus);
+        if (b == null || !canAddController(bus))
+            return;
+        String newName = StorageCheck.newControllerName(type, storage.stream().map(c -> c.base().name()).toList());
+        /* Main turns host I/O cache on for new IDE and floppy controllers only (StorageController::init). */
+        boolean cache = bus.equals("IDE") || bus.equals("Floppy");
+        StorageController c = new StorageController(
+                new Controller(newName, bus, type, Math.max(1, b.minPorts()), cache, "", List.of()), List.of());
+        storage.add(c);
+        watch(c.devices());
+        rebuildStorageTree(c);
+        revalidate();
+    }
+
+    private void addDrive(String type)
+    {
+        StorageController c = controllerOf(selectedStorage());
+        int[] slot = c == null ? null : freeSlot(c, type);
+        if (slot != null)
+            rebuildStorageTree(place(c, new Attachment(slot[0], slot[1], type, "", "")));
+    }
+
+    /** Adds a to c, raising c's port count to reach a's port; returns its row. */
+    private Device place(StorageController c, Attachment a)
+    {
+        if (a.port() >= c.base().portCount())
+            c.edit(c.base().name(), c.base().type(), a.port() + 1L, c.base().hostIoCache());
+        c.devices().add(a);
+        return new Device(c, a);
+    }
+
+    private void removeStorage(Object selected)
+    {
+        if (selected instanceof Device d)
+            d.controller().devices().remove(d.attachment());
+        else if (selected instanceof StorageController c)
+            storage.remove(c);
+        else
+            return;
+        rebuildStorageTree(null);
+        revalidate();
+    }
+
+    /** Moves a device to another slot, on its controller or another; hot-plugging goes if the new one lacks it. */
+    private void move(Device d, Slot to)
+    {
+        Attachment a = d.attachment();
+        boolean hotPlug = a.hotPluggable() && canHotPlug(to.controller(), a.type());
+        d.controller().devices().remove(a);
+        rebuildStorageTree(place(to.controller(), a.withSlot(to.port(), to.device())
+                                                    .withFlags(a.nonRotational(), hotPlug, a.tempEject())));
+    }
+
+    /** Whether a device of this type on c may be marked hot-pluggable (USB devices always are). */
+    private boolean canHotPlug(StorageController c, String type)
+    {
+        SettingsOptions.Bus bus = options.buses().get(c.base().bus());
+        return bus != null && bus.hotplugTypes().contains(c.base().type()) && !c.base().type().equals("USB")
+               && !type.equals("Floppy");
     }
 
     private void replace(Device d, Attachment now)
@@ -754,7 +988,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         rebuildStorageTree(new Device(d.controller(), now));
     }
 
-    private void rebuildStorageTree(Device select)
+    /** Rebuilds the tree and selects select: a controller, a device row, or (null) the first controller. */
+    private void rebuildStorageTree(Object select)
     {
         TreeItem<Object> root = new TreeItem<>();
         TreeItem<Object> toSelect = null;
@@ -762,13 +997,15 @@ final class SettingsDialog extends Dialog<MachineSettings>
         {
             TreeItem<Object> ci = new TreeItem<>(c);
             ci.setExpanded(true);
+            if (select == c)
+                toSelect = ci;
             List<Attachment> sorted = new ArrayList<>(c.devices());
             sorted.sort(Comparator.comparingInt(Attachment::port).thenComparingInt(Attachment::device));
             for (Attachment a : sorted)
             {
                 TreeItem<Object> ai = new TreeItem<>(new Device(c, a));
                 ci.getChildren().add(ai);
-                if (select != null && select.controller() == c && select.attachment().equals(a))
+                if (select instanceof Device d && d.controller() == c && d.attachment().equals(a))
                     toSelect = ai;
             }
             root.getChildren().add(ci);
@@ -778,6 +1015,218 @@ final class SettingsDialog extends Dialog<MachineSettings>
             storageTree.getSelectionModel().select(toSelect);
         else if (!root.getChildren().isEmpty())
             storageTree.getSelectionModel().select(root.getChildren().get(0));
+    }
+
+    private void showStorageDetails(Object selected)
+    {
+        Node form = selected instanceof StorageController c ? controllerForm(c)
+                    : selected instanceof Device d ? deviceForm(d)
+                    : muted(storage.isEmpty() ? "No storage controllers. Add one to attach disks and drives."
+                                              : "Select a controller or a device.");
+        storageDetails.getChildren().setAll(form);
+    }
+
+    private Node controllerForm(StorageController c)
+    {
+        Controller base = c.base();
+        SettingsOptions.Bus bus = options.buses().get(base.bus());
+        TextField ctrlName = new TextField(base.name());
+        ComboBox<String> type = choice(bus == null ? List.of() : bus.controllerTypes(), CONTROLLER_TYPES, base.type());
+        type.setMaxWidth(Double.MAX_VALUE);
+        Spinner<Integer> ports = intSpinner(bus == null ? base.portCount() : bus.minPorts(),
+                                            bus == null ? base.portCount() : bus.maxPorts(), base.portCount(), 1);
+        ports.setPrefWidth(100);
+        ports.setDisable(bus == null || bus.minPorts() == bus.maxPorts());
+        CheckBox cache = new CheckBox("Use host I/O cache");
+        cache.setSelected(base.hostIoCache());
+        Runnable apply = () ->
+        {
+            c.edit(ctrlName.getText(), type.getValue(), ports.getValue(), cache.isSelected());
+            /* A type that cannot hot-plug takes the flag off its devices. */
+            for (Attachment a : List.copyOf(c.devices()))
+                if (a.hotPluggable() && !canHotPlug(c, a.type()))
+                    c.devices().set(c.devices().indexOf(a), a.withFlags(a.nonRotational(), false, a.tempEject()));
+            storageTree.refresh();
+            revalidate();
+        };
+        ctrlName.textProperty().addListener(o -> apply.run());
+        type.valueProperty().addListener(o -> apply.run());
+        ports.valueProperty().addListener(o -> apply.run());
+        cache.selectedProperty().addListener(o -> apply.run());
+
+        GridPane g = form();
+        row(g, 0, "Name", ctrlName);
+        row(g, 1, "Type", type);
+        row(g, 2, "Ports", withNote(ports, bus == null ? "" : "up to " + bus.maxPorts()));
+        row(g, 3, "", cache);
+        String about = base.bus() + " bus · " + c.devices().size() + (c.devices().size() == 1 ? " device" : " devices")
+                       + (base.isNew() ? " · added when you save" : "");
+        Label info = muted(about);
+        info.setWrapText(true);
+        return new VBox(12, g, info);
+    }
+
+    private Node deviceForm(Device d)
+    {
+        Attachment a = d.attachment();
+        ComboBox<Slot> slot = new ComboBox<>();
+        for (StorageController c : storage)
+        {
+            SettingsOptions.Bus bus = options.buses().get(c.base().bus());
+            if (bus == null || !bus.deviceTypes().contains(a.type()))
+                continue;
+            for (int[] s : StorageCheck.slots(bus))
+                if ((c == d.controller() && s[0] == a.port() && s[1] == a.device()) || isFree(c, s[0], s[1]))
+                    slot.getItems().add(new Slot(c, s[0], s[1]));
+        }
+        Slot current = new Slot(d.controller(), a.port(), a.device());
+        if (!slot.getItems().contains(current))
+            slot.getItems().add(0, current);
+        slot.setValue(current);
+        slot.setVisibleRowCount(12);
+        slot.setMaxWidth(Double.MAX_VALUE);
+        /* Later: the tree is rebuilt, and this form with it, while the list is still closing. */
+        slot.valueProperty().addListener((o, was, now) ->
+        {
+            if (now != null && !now.equals(current))
+                Platform.runLater(() -> move(d, now));
+        });
+
+        GridPane g = form();
+        row(g, 0, "Slot", slot);
+        String medium = a.isNewDisk() ? "New " + gigabytes(a.newDiskBytes() / (1024 * 1024)) + " VDI, made on save"
+                        : a.mediumLocation().isEmpty() ? "Empty" : a.mediumName().isEmpty()
+                                                                   ? new File(a.mediumLocation()).getName()
+                                                                   : a.mediumName();
+        row(g, 1, a.type().equals("HardDisk") ? "Disk" : "Medium", new Label(medium));
+        int r = 2;
+        if (!a.type().equals("HardDisk"))
+        {
+            Button choose = new Button("Choose…", Icons.of(Material2OutlinedAL.INSERT_DRIVE_FILE));
+            Button eject = new Button("Eject", Icons.of(Material2OutlinedAL.EJECT));
+            choose.getStyleClass().add(Styles.SMALL);
+            eject.getStyleClass().add(Styles.SMALL);
+            eject.setDisable(a.mediumLocation().isEmpty());
+            choose.setOnAction(e ->
+            {
+                File f = a.type().equals("Floppy")
+                         ? chooseFile("Choose a floppy image", "Floppy images", "*.img", "*.ima", "*.dsk", "*.flp")
+                         : chooseFile("Choose an optical disk image", "Disk images", "*.iso", "*.dmg", "*.cdr");
+                if (f != null)
+                    replace(d, a.withMedium(f.getAbsolutePath(), f.getName()));
+            });
+            eject.setOnAction(e -> replace(d, a.withMedium("", "")));
+            row(g, r++, "", new HBox(6, choose, eject));
+        }
+        if (!a.mediumLocation().isEmpty())
+        {
+            Label where = muted(a.mediumLocation());
+            where.setWrapText(true);
+            row(g, r++, "", where);
+        }
+        CheckBox ssd = new CheckBox("Solid-state drive");
+        CheckBox live = new CheckBox("Live CD/DVD");
+        live.setTooltip(new Tooltip("The disc stays in the drive when the guest ejects it"));
+        CheckBox hotPlug = new CheckBox("Hot-pluggable");
+        ssd.setSelected(a.nonRotational());
+        live.setSelected(a.tempEject());
+        hotPlug.setSelected(a.hotPluggable());
+        if (a.type().equals("HardDisk"))
+            row(g, r++, "", ssd);
+        if (a.type().equals("DVD"))
+        {
+            /* Main keeps this flag in the settings file only while a disc is in the drive. */
+            live.setDisable(a.mediumLocation().isEmpty() && !a.tempEject());
+            if (live.isDisabled())
+                live.setTooltip(new Tooltip("Insert a disc first: VirtualBox keeps this only for a drive with a disc"));
+            row(g, r++, "", live);
+        }
+        if (canHotPlug(d.controller(), a.type()))
+            row(g, r, "", hotPlug);
+        Runnable apply = () -> replace(d, a.withFlags(ssd.isSelected(), hotPlug.isSelected(), live.isSelected()));
+        for (CheckBox cb : new CheckBox[] { ssd, live, hotPlug })
+            cb.selectedProperty().addListener(o -> apply.run());
+        return g;
+    }
+
+    /** Asks for a new disk's file and size; the disk is made when the settings are saved. */
+    private java.util.Optional<Attachment> newDiskDialog(int[] slot)
+    {
+        Dialog<Attachment> dlg = new Dialog<>();
+        dlg.initOwner(getDialogPane().getScene().getWindow());
+        dlg.setTitle("New Hard Disk");
+        Set<String> planned = plannedDisks();
+        TextField location = new TextField(StorageCheck.newDiskPath(options.machineFolder(), name.getText(),
+                                                                    p -> new File(p).exists(), planned));
+        location.setPrefColumnCount(32);
+        Button browse = new Button("Browse…");
+        browse.setOnAction(e ->
+        {
+            File now = new File(location.getText());
+            FileChooser chooser = new FileChooser();
+            chooser.setTitle("Save the new disk as");
+            if (now.getParentFile() != null && now.getParentFile().isDirectory())
+                chooser.setInitialDirectory(now.getParentFile());
+            chooser.setInitialFileName(now.getName());
+            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("VDI disk images", "*.vdi"));
+            File f = chooser.showSaveDialog(dlg.getDialogPane().getScene().getWindow());
+            if (f != null)
+                location.setText(f.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".vdi")
+                                 ? f.getAbsolutePath() : f.getAbsolutePath() + ".vdi");
+        });
+        OsTypeInfo os = osType.getValue();
+        long recommended = os == null ? 0 : os.recommendedHddBytes();
+        int gb = recommended > 0 ? (int) Math.max(1, (recommended + GB - 1) / GB) : 20;
+        Spinner<Integer> size = intSpinner(1, 2048, gb, 1);
+        Label problem = new Label();
+        problem.getStyleClass().add(Styles.DANGER);
+        problem.setWrapText(true);
+
+        GridPane g = form();
+        HBox pathRow = new HBox(6, location, browse);
+        HBox.setHgrow(location, Priority.ALWAYS);
+        row(g, 0, "File", pathRow);
+        row(g, 1, "Size", withNote(size, "GB"));
+        Label about = muted("A dynamically allocated VDI: the file grows as the guest writes to it, up to this size.");
+        about.setWrapText(true);
+        row(g, 2, "", about);
+        row(g, 3, "", problem);
+        dlg.getDialogPane().setContent(g);
+        dlg.getDialogPane().setPrefWidth(560);
+        ButtonType ok = new ButtonType("Add", ButtonBar.ButtonData.OK_DONE);
+        dlg.getDialogPane().getButtonTypes().setAll(ok, ButtonType.CANCEL);
+        Runnable check = () ->
+        {
+            String path = location.getText().strip();
+            String text = !new File(path).isAbsolute() ? "Give the full path of the new file."
+                          : !path.toLowerCase(java.util.Locale.ROOT).endsWith(".vdi") ? "The file name must end in .vdi."
+                          : new File(path).exists() ? "That file already exists."
+                          : planned.contains(path) ? "Another new disk already uses that file." : "";
+            problem.setText(text);
+            dlg.getDialogPane().lookupButton(ok).setDisable(!text.isEmpty());
+        };
+        location.textProperty().addListener(o -> check.run());
+        check.run();
+        dlg.setResultConverter(b ->
+        {
+            if (b != ok)
+                return null;
+            File f = new File(location.getText().strip());
+            return new Attachment(slot[0], slot[1], "HardDisk", f.getPath(), f.getName(), false, false, false,
+                                  size.getValue() * GB);
+        });
+        return dlg.showAndWait();
+    }
+
+    /** The files of the new disks the dialog has so far. */
+    private Set<String> plannedDisks()
+    {
+        Set<String> out = new java.util.HashSet<>();
+        for (StorageController c : storage)
+            for (Attachment a : c.devices())
+                if (a.isNewDisk())
+                    out.add(a.mediumLocation());
+        return out;
     }
 
     private File chooseFile(String title, String what, String... patterns)
@@ -805,7 +1254,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
             {
                 Label n = new Label("Controller: " + c.base().name());
                 n.getStyleClass().add(Styles.TEXT_BOLD);
-                HBox box = new HBox(8, Icons.of(Material2OutlinedMZ.STORAGE), n, muted(c.base().type()));
+                String type = CONTROLLER_TYPES.getOrDefault(c.base().type(), c.base().type());
+                HBox box = new HBox(8, Icons.of(Material2OutlinedMZ.STORAGE), n,
+                                    muted(type + (c.base().isNew() ? " · new" : "")));
                 box.setAlignment(Pos.CENTER_LEFT);
                 setText(null);
                 setGraphic(box);
@@ -828,8 +1279,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 default -> "Hard disk";
             };
             Label main = new Label(label);
-            Label sub = muted(kind + " · port " + a.port() + ", device " + a.device()
-                              + (a.mediumLocation().isEmpty() ? "" : " · " + a.mediumLocation()));
+            String slot = StorageCheck.slotLabel(((Device) item).controller().base().bus(), a.port(), a.device());
+            String flags = (a.nonRotational() ? " · SSD" : "") + (a.tempEject() ? " · Live" : "")
+                           + (a.hotPluggable() ? " · Hot-pluggable" : "");
+            Label sub = muted(kind + " · " + slot + flags
+                              + (a.isNewDisk() ? " · new, " + gigabytes(a.newDiskBytes() / (1024 * 1024))
+                                 : a.mediumLocation().isEmpty() ? "" : " · " + a.mediumLocation()));
             HBox box = new HBox(8, Icons.of(icon), new VBox(1, main, sub));
             box.setAlignment(Pos.CENTER_LEFT);
             setText(null);
