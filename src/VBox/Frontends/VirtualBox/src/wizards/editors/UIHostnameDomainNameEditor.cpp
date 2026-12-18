@@ -254,12 +254,14 @@ void UIHostnameDomainNameEditor::prepare()
     /*
       Domain names must be 1–63 characters per label, using only alphanumeric characters and hyphens,
       with labels not starting or ending with a hyphen. Separate labels with dots, and ensure the total
-      length does not exceed 253 characters:
+      length does not exceed 253 characters. No trailing dot: IUnattended::hostname rejects it, and while
+      the user is typing "example." the validator must report Intermediate, not Acceptable, or the
+      half-typed name gets pushed to the API and fails with an error popup:
     */
     m_pDomainNameLineEdit->setValidator(
                                         new QRegularExpressionValidator(QRegularExpression(
                                                                                            "^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
-                                                                                           ")(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\\.?$"),
+                                                                                           ")(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"),
                                                                         this));
 
 
