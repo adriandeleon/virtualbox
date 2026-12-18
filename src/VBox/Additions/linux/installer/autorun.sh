@@ -43,7 +43,9 @@ mywhich() {
 getxterm() {
     # gnome-terminal and mate-terminal use -e differently to other emulators.
     # ptyxis appends all arguments (instead of -x) via '--'. Needed for OL10 and RHEL10.
-    for gxti in "ptyxis --title --" "konsole --title -e" "gnome-terminal --title -x" "mate-terminal --title -x" "xterm -T -e"; do
+    # x-terminal-emulator is the Debian alternative for the default terminal; policy
+    # requires it to take -T and -e like xterm, so it covers terminals not listed here.
+    for gxti in "ptyxis --title --" "konsole --title -e" "gnome-terminal --title -x" "mate-terminal --title -x" "xterm -T -e" "x-terminal-emulator -T -e"; do
         set $gxti
         gxtpath="`mywhich $1`"
         case "$gxtpath" in ?*)
