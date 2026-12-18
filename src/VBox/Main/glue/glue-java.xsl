@@ -1878,7 +1878,12 @@
 
   <xsl:choose>
     <xsl:when test="$G_vboxGlueStyle='xpcom'">
-      <xsl:value-of select="concat('            getTypedWrapped().', $settername, '(', $value, ');&#10;')" />
+      <xsl:value-of select="concat('            getTypedWrapped().', $settername, '(')" />
+      <!-- Safearray setters (other than octet) take the element count first, like method in-arrays. -->
+      <xsl:if test="(@safearray='yes') and not(@type='octet')">
+        <xsl:text>value != null ? value.size() : 0, </xsl:text>
+      </xsl:if>
+      <xsl:value-of select="concat($value, ');&#10;')" />
     </xsl:when>
 
     <xsl:when test="$G_vboxGlueStyle='mscom'">
