@@ -25,6 +25,9 @@
  * SPDX-License-Identifier: GPL-3.0-only
  */
 
+/* Qt includes: */
+#include <QPointer>
+
 /* GUI includes: */
 #include "UIExtraDataManager.h"
 #include "UINotificationObject.h"
@@ -128,9 +131,13 @@ void UINotificationProgress::handle()
 
 void UINotificationProgress::close()
 {
-    /* Cancel task: */
+    /* Cancel task. This spins an event-loop until the progress is canceled,
+     * and if it finishes meanwhile we may get closed (and deleted) from there: */
+    QPointer<UINotificationProgress> guardThis = this;
     if (m_pTask)
         m_pTask->cancel();
+    if (guardThis.isNull())
+        return;
     /* Call to base-class: */
     UINotificationObject::close();
 }
