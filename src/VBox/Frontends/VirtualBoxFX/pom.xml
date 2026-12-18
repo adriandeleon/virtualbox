@@ -43,6 +43,7 @@
         <vboxfx.snapshotInstall></vboxfx.snapshotInstall>
         <vboxfx.snapshotGroups></vboxfx.snapshotGroups>
         <vboxfx.snapshotStorage></vboxfx.snapshotStorage>
+        <vboxfx.snapshotSettings></vboxfx.snapshotSettings>
         <vboxfx.trace>false</vboxfx.trace>
     </properties>
 
@@ -138,6 +139,7 @@
                         <argument>-Dvboxfx.snapshotInstall=${vboxfx.snapshotInstall}</argument>
                         <argument>-Dvboxfx.snapshotGroups=${vboxfx.snapshotGroups}</argument>
                         <argument>-Dvboxfx.snapshotStorage=${vboxfx.snapshotStorage}</argument>
+                        <argument>-Dvboxfx.snapshotSettings=${vboxfx.snapshotSettings}</argument>
                         <argument>-Dvboxfx.trace=${vboxfx.trace}</argument>
                         <argument>--module-path</argument>
                         <modulepath/>

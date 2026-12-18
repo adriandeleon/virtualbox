@@ -127,6 +127,13 @@
     -fx-text-fill: -color-warning-fg;
 }
 .settings-read-only .ikonli-font-icon { -fx-icon-color: -color-warning-fg; }
+/* A running or saved machine: some settings can change. */
+.settings-partial {
+    -fx-padding: 8px 12px;
+    -fx-background-color: -color-accent-subtle;
+    -fx-text-fill: -color-accent-fg;
+}
+.settings-partial .ikonli-font-icon { -fx-icon-color: -color-accent-fg; }
 .settings-problems { -fx-padding: 8px 20px 0 200px; }
 .settings-problems .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }
 .settings-toolbar { -fx-padding: 2px 4px; }

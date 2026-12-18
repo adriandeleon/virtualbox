@@ -5,10 +5,11 @@ import java.util.Map;
 
 /**
  * What the settings dialog may offer for one machine: the choices its platform
- * supports, the host's limits and networks, and whether it can be edited now.
+ * supports, the host's limits and networks, and how much of it can be edited
+ * now (access, with accessNote saying why when not everything can).
  * Enum choices are Main constant names, as in MachineSettings.
  */
-public record SettingsOptions(boolean editable, String readOnlyReason, String architecture,
+public record SettingsOptions(Access access, String accessNote, String architecture,
                               long minMemoryMb, long maxMemoryMb, long hostMemoryMb,
                               long minCpus, long maxCpus, long hostCpus,
                               long maxMonitors, Map<String, VramRange> vramRanges, List<String> controllersWith3d,
@@ -18,8 +19,23 @@ public record SettingsOptions(boolean editable, String readOnlyReason, String ar
                               List<String> usbControllers, Map<String, Bus> buses,
                               List<String> bridgedInterfaces, List<String> hostOnlyInterfaces,
                               List<String> internalNetworks, List<String> natNetworks,
-                              List<String> hostOnlyNetworks, String machineFolder)
+                              List<String> hostOnlyNetworks, String machineFolder,
+                              List<String> clipboardModes, List<String> dndModes)
 {
+    /**
+     * What Main lets a settings session change in the machine's current state.
+     * FULL when it is powered off or aborted; SAVED with a saved state;
+     * RUNNING while it runs or is paused, through a shared lock on its
+     * session; READ_ONLY otherwise (busy, stuck, or locked by another client).
+     */
+    public enum Access { FULL, SAVED, RUNNING, READ_ONLY }
+
+    /** Whether anything can be changed now. */
+    public boolean editable()
+    {
+        return access != Access.READ_ONLY;
+    }
+
     /** VRAM limits for a graphics controller, without and with 3D acceleration. */
     public record VramRange(long min, long max, long max3d) {}
 

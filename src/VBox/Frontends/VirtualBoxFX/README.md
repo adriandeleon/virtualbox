@@ -29,7 +29,8 @@ launches the existing Qt `VirtualBoxVM` window via
   `constructMedia` and `reconfigureVM` and starts the machine, the order
   the Qt manager uses. The fields are checked as the Qt wizard checks them
   (user names by guest family, host name, domain, product key).
-- **Settings** (Phase 2): General (name, OS type, description), System
+- **Settings** (Phase 2): General (name, OS type, description, shared
+  clipboard, drag and drop), System
   (memory, CPUs, firmware, boot order, TPM, UTC clock), Display (controller,
   VRAM, monitors, 3D), Storage (see Phase 8), Audio, Network (four adapters:
   attachment, interface or network name, adapter type, MAC, cable), USB
@@ -38,7 +39,8 @@ launches the existing Qt `VirtualBoxVM` window via
   Problems are listed in words at the bottom, by page, and block Save.
   Only the settings that changed are written, under one write lock; if
   VBoxSVC refuses any of them, none is kept (`discardSettings`). A machine
-  that is running, saved or locked opens read-only, with the reason.
+  that is busy, stuck or locked by another client opens read-only, with
+  the reason.
 - **Tools** (Phase 3), a separate window from the toolbar or the Tools menu
   (Ctrl+D, Ctrl+H, Ctrl+T as in the Qt manager):
   - *Media*: hard disks, optical and floppy images, with snapshot
@@ -115,6 +117,35 @@ launches the existing Qt `VirtualBoxVM` window via
     new disks created, devices attached and their flags set. If Main
     refuses anything, the session's changes are discarded and the disks
     this save created are deleted.
+- **Settings of a running or saved machine** (Phase 10): the dialog opens
+  with a note saying what can change, and enables only what Main changes
+  in that state (`Machine::i_checkStateDependency` and the setters' own
+  checks):
+  - running or paused: the description, shared clipboard and drag and
+    drop, each adapter's attachment, network and cable, the disc or floppy
+    in a drive, Live CD/DVD, audio input and output, and shared folders,
+    which can also be *temporary* (shared only until the machine powers
+    off, `IConsole::createSharedFolder`, as the Qt GUI's unticked *Make
+    permanent*);
+  - saved: the name, the description, each adapter's attachment, network
+    and cable, Live CD/DVD, audio input and output.
+  - Pages that cannot change at all (System, Display, USB; Shared Folders
+    with a saved state) say so and are greyed out. `SettingsCheck.
+    lockedChanges` is the check behind the disabled controls.
+  - A running machine is saved through a shared lock on its session, as
+    the Qt GUI does, so each change reaches the running machine. If Main
+    refuses any change, temporary folders are put back and the rest is
+    discarded. If the machine was started or stopped while the dialog was
+    open, nothing is written and the Activity panel says why.
+  - Main saves a running machine's settings the moment its clipboard or
+    drag-and-drop mode changes (`Machine::i_onSettingsChanged`, "@todo why
+    is this required?"), which commits every change made before it. So
+    those two are set last. Should drag and drop be refused after the
+    clipboard was taken, the rest is kept, as Main saved it, and the error
+    says so.
+  - A problem the machine already had when the dialog opened (say, a
+    device twice in the boot order) does not block saving when the page it
+    is on is locked: it cannot be put right there.
 - **Search and group actions** (Phase 7): a search field above the tree
   (Ctrl+F; Esc clears it, Enter goes to the first match) shows only the
   machines whose name, OS type, state or group contains every word typed,
@@ -424,6 +455,45 @@ Not tested by hand: typing in the search field and using the menus (the
 same methods were called), and Rename or Ungroup being disabled while a
 machine in the group runs (Main's refusal was tested in Phase 5).
 
+Phase 10 (2026-12-18), driven through `VBoxClient` from a separate test
+program on a test machine `fxp10-Vm` made by VBoxManage (SATA with a 64 MB
+disk, an empty IDE optical drive, NAT, audio with the null driver, no USB,
+no OS), started headless, then with its state saved; the dialog was then
+rendered for both by `vboxfx.snapshotSettings`, light and dark:
+
+| Check | Result |
+|---|---|
+| Running machine | Opens as RUNNING with its note; clipboard and drag-and-drop modes offered |
+| One save while running: description, clipboard Bidirectional, drag and drop host to guest, adapter 1 to internal network `fxp10net` with the cable out, an ISO with Live CD/DVD, audio in and out on, a permanent and a temporary folder | 21–33 ms; read back equal; the machine's log shows each change reach it (clipboard mode, DVD, audio, IntNet, both folder mappings); the settings file has the permanent folder only; still running |
+| Swap the two folders' kinds under the same names | Read back swapped; the settings file follows |
+| A save that also changes the USB controller (and description, clipboard, adapter, folders) | Main refuses ("not mutable (state is Running)"); everything reads back as before, temporary folders and clipboard included |
+| Save with the dialog opened as powered off, machine running since | Refused before Main is asked: "The machine was started while its settings were open. …" |
+| Saved machine | Opens as SAVED; no temporary folders read |
+| Rename, description, adapter to internal network with the cable out, audio input, in one save | Read back equal, still saved; Main moved the machine folder, and the disk in it, with the new name |
+| Clipboard with a saved state | Locked by the dialog; Main refuses it too ("not mutable or running") |
+| Settings rendered for a running / saved machine | The note at the top, locked pages say why, only the allowed controls enabled; Shared Folders shows *Kept* while running |
+| `mvn test` | 53 tests pass (3 new) |
+
+The first run found two bugs, fixed before the results above:
+- **Clipboard and drag and drop.** A refused save kept the new description
+  and clipboard mode: Main had saved them on its own (see the clipboard and
+  drag-and-drop note under Features).
+- **Boot order.** A test machine with the optical drive twice in its boot
+  order could not be saved while running. The boot order error came from
+  the locked System page, where it cannot be fixed.
+
+The Shared Folders headers were cut off as well; they fit now.
+
+This host had KVM loaded with virtualization enabled at load, so VT-x was
+refused (`VERR_VMX_IN_VMX_ROOT_MODE`). The test machine ran on KVM through
+`--vm-execution-engine native-api` instead.
+
+Not tested by hand: the dialog's controls themselves (the same
+`VBoxClient` call was made with the settings they produce), the *Make
+permanent* box, a paused machine (same access as running), and drag and
+drop refused after the clipboard was taken (Main gives no way to make that
+happen on purpose).
+
 Phase 9 (2026-12-17), driven through `VBoxClient` from a separate test
 program on disks in a scratch folder, then a test machine with the moved
 disk attached and a snapshot taken:
@@ -508,8 +578,10 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   format or fixed size, choosing a disk from the media list rather than
   a file, host drives (passthrough), bandwidth groups, serial ports, USB
   device filters, remote display, recording, disk encryption, CPU and
-  acceleration details, changes while the VM runs (the Qt GUI allows
-  some, such as shared folders and network attachment).
+  acceleration details. While a machine runs: hot-plugging disks and
+  CPUs, forcing a disc out of a drive the guest has locked (Main's error
+  is shown; Qt asks whether to force it), and the settings this dialog
+  has no page for (remote display, recording, USB filters).
 - Tools not yet: copying optical or floppy images, a VMDK split into 2 GB
   files, resizing while copying, NAT port forwarding and IPv6, host-only
   networks on macOS (`IHostOnlyNetwork`), installing extension packs (it
