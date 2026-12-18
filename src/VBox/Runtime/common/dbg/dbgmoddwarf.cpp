@@ -2584,6 +2584,42 @@ static int rtDwarfUnwind_Execute(PRTDWARFCFEXEC pExecState, uint8_t const *pbIns
                     }
 
                     /*
+                     * GNU extensions.
+                     */
+                    case DW_CFA_GNU_args_size:
+                        /* Size of the outgoing arguments pushed on the stack.  Only matters
+                           to exception handling (landing pads), not to unwinding, so skip
+                           the ULEB128 operand. */
+                        SKIP_ULEB128_OR_LEB128();
+                        break;
+
+                    case DW_CFA_GNU_negative_offset_extended:
+                    {
+                        /* Obsolete variant of DW_CFA_offset_extended with a negated offset. */
+                        uint8_t const * const pbCurInstr = &pbInstr[offInstr - 1];
+                        uint16_t              iReg;
+                        GET_ULEB128_AS_U14(iReg);
+                        if (iReg < RT_ELEMENTS(pRow->apbRegInstrs))
+                            pRow->apbRegInstrs[iReg] = pbCurInstr;
+                        SKIP_ULEB128_OR_LEB128();
+                        break;
+                    }
+
+                    case DW_CFA_GNU_window_save: /* Also DW_CFA_AARCH64_negate_ra_state. */
+                        /* No operands.  SPARC register window save, or on ARM64 the toggling of
+                           return address signing state, neither of which we model. */
+                        break;
+
+                    /*
+                     * We cannot tell the operand size of an unknown instruction, so we
+                     * cannot continue decoding after it.  Do not assert here, as this
+                     * code runs while assertion handlers print the call stack.
+                     */
+                    default:
+                        Log(("rtDwarfUnwind_Execute: Unknown instruction %#x at %#x\n", bInstr, offInstr - 1));
+                        return VERR_DWARF_TODO;
+
+                    /*
                      * This bugger is really annoying and probably never used.
                      */
                     case DW_CFA_set_loc:
@@ -2851,6 +2887,17 @@ static int rtDwarfUnwind_CalcRegisterValue(PRTDWARFCFROW pRow, unsigned uReg, PC
             GET_LEB128_AS_I63(offCfa);
             int rc = pState->pfnReadStack(pState, uCfa + offCfa * pCie->iDataAlignFactor, cbValue, puValue);
             Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): DW_CFA_offset_extended_sf %#RX64: %Rrc, %#RX64\n", uReg, uCfa + offCfa * pCie->iDataAlignFactor, rc, *puValue));
+            return rc;
+        }
+
+        case DW_CFA_GNU_negative_offset_extended:
+        {
+            SKIP_ULEB128_OR_LEB128();
+            uint64_t offCfa;
+            GET_ULEB128_AS_U63(offCfa);
+            int rc = pState->pfnReadStack(pState, uCfa - (int64_t)offCfa * pCie->iDataAlignFactor, cbValue, puValue);
+            Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): DW_CFA_GNU_negative_offset_extended %#RX64: %Rrc, %#RX64\n",
+                  uReg, uCfa - (int64_t)offCfa * pCie->iDataAlignFactor, rc, *puValue));
             return rc;
         }
 
