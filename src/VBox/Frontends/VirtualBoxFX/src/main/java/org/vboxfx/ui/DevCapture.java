@@ -159,6 +159,23 @@ public final class DevCapture
                                              System.out.println("vboxfx: drop " + (t == null ? "done" : "failed: " + t));
                                              pause(1500, () -> write(scene.snapshot(null), prefix + "-drop.png"));
                                          })), 4000));
+        /*
+         * -Dvboxfx.snapshotGroups="op;op;…" runs each through the manager's own
+         * code, then writes the tree as -groups-N.png. Ops: search:TEXT,
+         * rename:/PATH=NAME, ungroup:/PATH, sort:/PATH. All but search change
+         * machines or the stored layout: use them only with test machines.
+         */
+        String ops = System.getProperty("vboxfx.snapshotGroups", "");
+        int n = 0;
+        for (String op : ops.isEmpty() ? new String[0] : ops.split(";"))
+        {
+            int index = ++n;
+            steps.add(new Step(() -> view.groupOpForCapture(op).whenComplete((v, t) -> Platform.runLater(() ->
+            {
+                System.out.println("vboxfx: " + op + " " + (t == null ? "done" : "failed: " + t));
+                pause(1500, () -> write(scene.snapshot(null), prefix + "-groups-" + index + ".png"));
+            })), 3500));
+        }
         /* No javafx.scene.robot here: on a Wayland desktop it asks the user for screen-sharing permission. */
         steps.add(new Step(() ->
         {

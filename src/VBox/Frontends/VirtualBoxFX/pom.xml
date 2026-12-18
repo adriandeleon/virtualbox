@@ -41,6 +41,7 @@
         <vboxfx.snapshotDrop></vboxfx.snapshotDrop>
         <vboxfx.snapshotIso></vboxfx.snapshotIso>
         <vboxfx.snapshotInstall></vboxfx.snapshotInstall>
+        <vboxfx.snapshotGroups></vboxfx.snapshotGroups>
         <vboxfx.trace>false</vboxfx.trace>
     </properties>
 
@@ -134,6 +135,7 @@
                         <argument>-Dvboxfx.snapshotDrop=${vboxfx.snapshotDrop}</argument>
                         <argument>-Dvboxfx.snapshotIso=${vboxfx.snapshotIso}</argument>
                         <argument>-Dvboxfx.snapshotInstall=${vboxfx.snapshotInstall}</argument>
+                        <argument>-Dvboxfx.snapshotGroups=${vboxfx.snapshotGroups}</argument>
                         <argument>-Dvboxfx.trace=${vboxfx.trace}</argument>
                         <argument>--module-path</argument>
                         <modulepath/>

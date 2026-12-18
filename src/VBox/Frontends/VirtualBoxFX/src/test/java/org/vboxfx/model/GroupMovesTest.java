@@ -65,4 +65,31 @@ class GroupMovesTest
         assertTrue(GroupMoves.nameProblem(" x", vms).contains("space"));
         assertTrue(GroupMoves.nameProblem("Debian 13", vms).contains("same name"));
     }
+
+    @Test
+    void renameAndUngroupRewriteEveryPathInside()
+    {
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        groups.put("a", List.of("/Lab"));
+        groups.put("b", List.of("/Lab/Inner", "/Other"));
+        groups.put("c", List.of("/Other"));
+        groups.put("d", List.of("/", "/Lab"));
+        assertEquals(Map.of("a", List.of("/Bench"), "b", List.of("/Bench/Inner", "/Other"), "d", List.of("/", "/Bench")),
+                     GroupMoves.renameGroup(groups, "/Lab", "Bench"));
+        assertEquals(Map.of("b", List.of("/Lab/Deep", "/Other")), GroupMoves.renameGroup(groups, "/Lab/Inner", "Deep"));
+        /* Ungroup: one level up; a machine already in the parent is listed once. */
+        assertEquals(Map.of("a", List.of("/"), "b", List.of("/Inner", "/Other"), "d", List.of("/")),
+                     GroupMoves.ungroup(groups, "/Lab"));
+        assertEquals(Map.of("b", List.of("/Lab", "/Other")), GroupMoves.ungroup(groups, "/Lab/Inner"));
+    }
+
+    @Test
+    void aRenameCannotMergeWithAGroupBesideIt()
+    {
+        assertTrue(GroupMoves.renameProblem("/Lab", "Old", Set.of("Lab", "Old"), Set.of()).contains("already"));
+        assertNull(GroupMoves.renameProblem("/Lab", "Lab", Set.of("Lab", "Old"), Set.of()));
+        assertNull(GroupMoves.renameProblem("/Lab", "Bench", Set.of("Lab", "Old"), Set.of()));
+        assertTrue(GroupMoves.renameProblem("/Lab", "a:b", Set.of(), Set.of()).contains(":"));
+        assertTrue(GroupMoves.renameProblem("/Lab", "vm1", Set.of(), Set.of("vm1")).contains("machine"));
+    }
 }

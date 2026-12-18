@@ -76,6 +76,17 @@ launches the existing Qt `VirtualBoxVM` window via
   Activity panel. Running machines stay where they are, as in the Qt manager
   (Main refuses them). When a machine's first group changes, Main moves its
   folder too (for example into `…/Lab/`), as it does for the Qt manager.
+- **Search and group actions** (Phase 7): a search field above the tree
+  (Ctrl+F; Esc clears it, Enter goes to the first match) shows only the
+  machines whose name, OS type, state or group contains every word typed,
+  with the groups that lead to them; "debian running" finds running Debian
+  machines. The *Group* menu, and the context menu of a group row, have
+  *Rename Group…* (F2), *Ungroup* (its machines and subgroups move up to
+  where it was) and *Sort* (subgroups, then machines, by name; for a
+  machine row, its group). As in the Qt manager, Rename and Ungroup need
+  every machine in the group to be powered off, and Sort changes only the
+  stored order. While searching, dragging and these actions are off, and
+  the layout that is saved is the whole tree's, not the filtered one.
 - **Preferences** (Phase 5, *File > Preferences…*, Ctrl+G): default machine
   folder, remote display authentication library, update checks (how often,
   which releases), proxy, and, for the Qt VM windows of running machines,
@@ -149,6 +160,7 @@ Options (Maven properties passed through to the app):
 | `vboxfx.snapshotOva` | *(empty)* | also render the Import dialog for this appliance (nothing is imported) |
 | `vboxfx.snapshotDrop` | *(empty)* | `NAME=GROUP`: also move machine NAME into GROUP as a drop would. **This changes the machine**: for test machines only |
 | `vboxfx.snapshotIso` | *(empty)* | also render the New VM dialog with this installer ISO (nothing is created) |
+| `vboxfx.snapshotGroups` | *(empty)* | `op;op;…`, each run through the manager's own code and captured as `-groups-N.png`: `search:TEXT`, `sort:/PATH`, `rename:/PATH=NAME`, `ungroup:/PATH`. **All but search change machines or the stored layout**: for test machines only |
 | `vboxfx.snapshotInstall` | *(empty)* | with `vboxfx.snapshotIso`: press *Create and Install* for a machine of this NAME, started headless. **This creates and starts a machine**: for testing only |
 
 Scene captures cannot show the title bar buttons or open menus. The capture
@@ -197,6 +209,7 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    GroupMoves: new group lists for a drop; Main's group name rules (unit-tested)
                    LogSearch: log lines and find (unit-tested)
                    UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
+                   MachineFilter: the tree's search (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
@@ -352,6 +365,24 @@ sits idle after "Automatic boot in 0 seconds" (this build has no vboxdrv
 and runs guests without hardware virtualisation). So the installation
 itself is not tested; everything up to booting the generated installer is.
 
+Phase 7 (2026-12-17), with four test machines in `/fxp7-Lab`,
+`/fxp7-Lab/Inner` and `/`, the Lab group stored unsorted (Zeta before
+Alpha), driven by `vboxfx.snapshotGroups` in one app run:
+
+| Check | Result |
+|---|---|
+| Search "fxp7 alpha" / "fxp7" | Only fxp7-Alpha, inside its group / the four test machines with their groups |
+| Search "no such machine" / "running" (none running) | Empty tree with "No machine matches" |
+| Sort /fxp7-Lab | Inner, then Alpha, Zeta; only `GUI/GroupDefinitions/fxp7-Lab` changed |
+| Rename /fxp7-Lab to fxp7-Bench | All three machines (and Inner's) in `/fxp7-Bench…`; the layout moved with it, no old keys left; Main also moved the machine folders |
+| Ungroup /fxp7-Bench/Inner | fxp7-Beta in `/fxp7-Bench`, where Inner was |
+| Clear the search | The whole tree again, the user's machine included |
+| `mvn test` | 39 tests pass (6 new) |
+
+Not tested by hand: typing in the search field and using the menus (the
+same methods were called), and Rename or Ungroup being disabled while a
+machine in the group runs (Main's refusal was tested in Phase 5).
+
 Main's `detectIsoOS` returns E_NOTIMPL for every Linux and Windows ISO,
 even when it recognised it (only OS/2 detection reports success; see the
 todo in `UnattendedImpl.cpp`). The Qt wizard ignores the result code, and
@@ -401,8 +432,9 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   current state), appliance metadata on export (product, vendor, version,
   license), editing controllers or disk paths on import, cloud
   import/export, signed appliances and their certificate.
-- Groups not yet: renaming a group or ungrouping it, dropping a machine on
-  another to make a new group (the Qt manager does), sorting a group.
+- Groups not yet: dropping a machine on another to make a new group (the
+  Qt manager does), selecting several machines at once. Qt's Sort orders
+  names exactly as typed (upper case first); this one ignores case.
 - Preferences not yet: the host key and keyboard shortcuts, the Qt windows'
   colour theme and font size, checking for updates now.
 - Logs not yet: other logs (VBoxSVC, the installer), filters and bookmarks as
