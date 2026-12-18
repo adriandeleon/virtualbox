@@ -512,7 +512,18 @@ RTDECL(struct page *) rtR0MemObjLinuxVirtToPage(void *pv);
 
 
 extern struct mm_struct *g_pLnxInitMm;
-#if RTLNX_VER_MIN(6,19,0) && (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86))
+
+/** @def IPRT_LINUX_RESOLVE_FLUSH_TLB_ALL
+ * Defined when __flush_tlb_all can no longer be linked to directly and must be
+ * resolved at load time instead.  Linux 6.19 restricted the export to the KVM
+ * modules, and RHEL 10 backported that (CentOS Stream 10 kernels report 10.3
+ * or 10.4).  The load-time path also works where the symbol is still exported
+ * normally, so the RHEL check does not need to be exact. */
+#if (RTLNX_VER_MIN(6,19,0) || RTLNX_RHEL_MIN(10,3)) && (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86))
+# define IPRT_LINUX_RESOLVE_FLUSH_TLB_ALL
+#endif
+
+#ifdef IPRT_LINUX_RESOLVE_FLUSH_TLB_ALL
 extern void (*g_pfnLinuxFlushTlbAll)(void);
 #endif
 
