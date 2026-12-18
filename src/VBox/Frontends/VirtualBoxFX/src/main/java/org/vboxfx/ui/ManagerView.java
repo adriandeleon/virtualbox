@@ -1,5 +1,8 @@
 package org.vboxfx.ui;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,6 +65,7 @@ import org.vboxfx.VBoxFxApp;
 import org.vboxfx.api.ApplianceInfo;
 import org.vboxfx.api.CloneSpec;
 import org.vboxfx.api.ExportSpec;
+import org.vboxfx.api.GlobalPreferences;
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.SettingsOptions;
@@ -71,7 +75,10 @@ import org.vboxfx.api.VBoxClient;
 import org.vboxfx.api.VmEvent;
 import org.vboxfx.api.VmState;
 import org.vboxfx.model.GroupDefinitions;
+import org.vboxfx.model.GroupDefinitions.Child;
+import org.vboxfx.model.GroupMoves;
 import org.vboxfx.model.Operation;
+import org.vboxfx.model.PreferencesCheck;
 import org.vboxfx.model.VmItem;
 import org.vboxfx.model.VmListModel;
 
@@ -97,6 +104,8 @@ public final class ManagerView extends BorderPane
     private final Button refreshBtn = new Button("Refresh");
     private final MenuButton toolsBtn = new MenuButton("Tools");
     private ToolsWindow tools;
+    private final Map<String, LogViewer> logViewers = new HashMap<>();
+    private String vboxHome = "";
     private final ToggleButton darkToggle = new ToggleButton("Dark");
     private final ToggleButton activityToggle = new ToggleButton("Activity");
 
@@ -152,6 +161,11 @@ public final class ManagerView extends BorderPane
         tree.setMinWidth(250);
         tree.getSelectionModel().selectedItemProperty().subscribe(i -> onSelection());
         tree.setContextMenu(buildContextMenu());
+        tree.setDropHandler(new MachineTree.DropHandler()
+        {
+            @Override public boolean canDrag(Object item) { return canMove(item); }
+            @Override public void drop(MachineTree.Drop d) { ManagerView.this.drop(d); }
+        });
         Label none = new Label("No virtual machines yet", Icons.of(Material2OutlinedAL.COMPUTER, 48));
         none.setContentDisplay(javafx.scene.control.ContentDisplay.TOP);
         none.getStyleClass().addAll(Styles.TITLE_4, Styles.TEXT_MUTED, "empty-state");
@@ -210,6 +224,7 @@ public final class ManagerView extends BorderPane
     /** Connects to VBoxSVC and loads the tree. The future completes once it is shown. */
     public CompletableFuture<Void> connect(String vboxHome)
     {
+        this.vboxHome = vboxHome == null ? "" : vboxHome;
         return VBoxClient.connect(vboxHome, ev -> Platform.runLater(() -> onEvent(ev)))
                 .thenCompose(c ->
                 {
@@ -294,7 +309,12 @@ public final class ManagerView extends BorderPane
                 if (r.registered())
                     refetch(r.machineId());
                 else
+                {
                     model.remove(r.machineId());
+                    LogViewer v = logViewers.remove(r.machineId());
+                    if (v != null)
+                        v.close();
+                }
             }
             case VmEvent.DataChanged d -> refetch(d.machineId());
             case VmEvent.ExtraDataChanged x ->
@@ -642,6 +662,226 @@ public final class ManagerView extends BorderPane
             run("Deleting snapshot " + s.name(), vm, p -> client.deleteSnapshot(vm.id(), s.id(), p));
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Preferences                                                        */
+    /* ------------------------------------------------------------------ */
+
+    private void openPreferences()
+    {
+        if (client == null)
+            return;
+        preparePreferencesDialog().thenAccept(d -> d.showAndWait().ifPresent(after ->
+        {
+            GlobalPreferences before = d.original();
+            if (!after.equals(before))
+                run("Saving preferences", null, p -> client.savePreferences(before, after));
+        })).exceptionally(t ->
+        {
+            Platform.runLater(() -> showError("Could not read the preferences", t));
+            return null;
+        });
+    }
+
+    /** Reads the preferences and makes the dialog, on the FX thread; used by DevCapture too. */
+    CompletableFuture<PreferencesDialog> preparePreferencesDialog()
+    {
+        return client.preferences().thenApplyAsync(prefs ->
+                new PreferencesDialog(getScene().getWindow(), prefs, PreferencesCheck.languageIds(nlsFolder()),
+                                      maxScale(), autoCaptureDefault()), Platform::runLater);
+    }
+
+    /** Where the Qt translations are: beside the binaries in a build, the shared folder in a Linux package. */
+    private Path nlsFolder()
+    {
+        Path own = Path.of(vboxHome, "nls");
+        return Files.isDirectory(own) ? own : Path.of("/usr/share/virtualbox/nls");
+    }
+
+    /** The Qt scale factor editor's limit: 100% plus 100% per device pixel of the densest screen. */
+    private static int maxScale()
+    {
+        double dpr = javafx.stage.Screen.getScreens().stream().mapToDouble(javafx.stage.Screen::getOutputScaleX)
+                                        .max().orElse(1);
+        return (int) Math.ceil(100 + 100 * dpr);
+    }
+
+    /**
+     * What the Qt GUI does when auto-capture was never set: off in Linux
+     * debug builds, on otherwise. The build type is not in the API, so a
+     * debug output folder ("out/linux.amd64/debug/bin") is taken as the sign.
+     */
+    private boolean autoCaptureDefault()
+    {
+        boolean linux = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("linux");
+        return !(linux && vboxHome.replace('\\', '/').contains("/debug/"));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Logs                                                               */
+    /* ------------------------------------------------------------------ */
+
+    private void withLogMachine(VmAction action)
+    {
+        VmItem vm = tree.selectedMachine();
+        if (vm != null && client != null && vm.accessibleProperty().get())
+            action.run(vm);
+    }
+
+    private void showLog(VmItem vm)
+    {
+        openLog(vm);
+    }
+
+    /** Shows the machine's log window, reading its logs again; one window per machine. */
+    CompletableFuture<LogViewer> openLog(VmItem vm)
+    {
+        javafx.stage.Window owner = getScene().getWindow();
+        LogViewer v = logViewers.get(vm.id());
+        if (v == null || v.getOwner() != owner)
+        {
+            if (v != null)
+                v.close();
+            v = new LogViewer(owner, client, vm.id(), vm.nameProperty().get(), darkProperty());
+            logViewers.put(vm.id(), v);
+        }
+        LogViewer viewer = v;
+        viewer.show();
+        viewer.toFront();
+        return viewer.reload().thenApply(x -> viewer);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Groups                                                             */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * Whether a machine, or every machine in a group, can change groups now.
+     * Main only allows it while a machine is not running, and the Qt manager
+     * does not let such rows be dragged either.
+     */
+    private boolean canMove(Object item)
+    {
+        if (client == null)
+            return false;
+        List<VmItem> vms = item instanceof VmItem vm ? List.of(vm)
+                                                     : tree.machinesUnder(((MachineTree.GroupNode) item).path());
+        return !vms.isEmpty() && vms.stream().allMatch(vm -> !busy.contains(vm.id()) && vm.accessibleProperty().get()
+                                                             && vm.stateProperty().get().canStart());
+    }
+
+    private void fillMoveMenu(Menu menu)
+    {
+        menu.getItems().clear();
+        VmItem vm = tree.selectedMachine();
+        boolean ok = vm != null && canMove(vm);
+        menu.setDisable(!ok);
+        if (!ok)
+            return;
+        String from = tree.selectedParentGroup();
+        for (String path : tree.groupPaths())
+        {
+            MenuItem i = new MenuItem(groupLabel(path));
+            i.setDisable(vm.groupPaths().contains(path));
+            i.setOnAction(e -> drop(new MachineTree.Drop(vm, from, path, null, false, false)));
+            menu.getItems().add(i);
+        }
+        MenuItem newGroup = new MenuItem("New Group…", Icons.of(Material2OutlinedAL.CREATE_NEW_FOLDER));
+        newGroup.setOnAction(e -> newGroup(vm, from));
+        menu.getItems().addAll(new SeparatorMenuItem(), newGroup);
+    }
+
+    private static String groupLabel(String path)
+    {
+        return path.equals("/") ? "Top Level" : path.substring(1);
+    }
+
+    /** Asks for a name, then moves the machine into a new group beside the one it is shown in. */
+    private void newGroup(VmItem vm, String parent)
+    {
+        TextField name = new TextField();
+        name.setPromptText("Lab");
+        GridPane g = ToolsWindow.grid();
+        ToolsWindow.row(g, 0, "Name", name);
+        ToolsWindow.row(g, 1, "", ToolsWindow.note("The group is made in " + groupLabel(parent) + ", and "
+                                                   + vm.nameProperty().get() + " moves into it."));
+        Dialog<String> d = ToolsWindow.form(getScene().getWindow(), "New Group", Material2OutlinedAL.CREATE_NEW_FOLDER,
+                "Create", g,
+                () ->
+                {
+                    String problem = GroupMoves.nameProblem(name.getText().strip(), machineNames());
+                    return problem == null ? List.of() : List.of(problem);
+                },
+                () -> name.getText().strip(), name.textProperty());
+        Platform.runLater(name::requestFocus);
+        d.showAndWait().ifPresent(n -> drop(new MachineTree.Drop(vm, parent, parent.equals("/") ? "/" + n
+                                                                                               : parent + "/" + n,
+                                                                 null, false, false)));
+    }
+
+    /**
+     * Carries out a drop or a Move to Group: the new order is stored at once
+     * (GUI/GroupDefinitions, as the Qt manager keeps it), then each machine
+     * that changes group is saved in the Activity panel.
+     */
+    CompletableFuture<Void> drop(MachineTree.Drop d)
+    {
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        for (VmItem vm : model.items())
+            groups.put(vm.id(), vm.groupPaths());
+        GroupDefinitions defs = tree.definitions();
+        Map<String, String> layout = new LinkedHashMap<>();
+        Map<String, List<String>> changes;
+        Child child;
+        String what;
+        if (d.dragged() instanceof VmItem vm)
+        {
+            changes = GroupMoves.moveMachine(groups, vm.id(), d.from(), d.to(), d.copy());
+            child = new Child(false, vm.id(), false);
+            what = vm.nameProperty().get();
+        }
+        else
+        {
+            MachineTree.GroupNode g = (MachineTree.GroupNode) d.dragged();
+            try
+            {
+                changes = GroupMoves.moveGroup(groups, g.path(), d.to());
+            }
+            catch (IllegalArgumentException e)
+            {
+                return CompletableFuture.failedFuture(e);
+            }
+            child = new Child(true, g.name(), d.expanded());
+            what = "group " + g.name();
+            String target = GroupMoves.movedPath(g.path(), d.to());
+            if (!target.equals(g.path()))
+                layout.putAll(defs.moveGroup(g.path(), target));
+        }
+        if (!d.copy() && !d.from().equals(d.to()))
+            layout.putAll(defs.remove(d.from(), child));
+        layout.putAll(defs.placeBefore(d.to(), tree.layoutOf(d.to()), child, d.before()));
+        tree.setDefinitions(defs); /* A change of order shows at once. */
+
+        CompletableFuture<Void> saveLayout = client.setGlobalExtraData(layout);
+        if (changes.isEmpty())
+            return saveLayout;
+        String title = (d.copy() ? "Adding " : "Moving ") + what + " to " + groupLabel(d.to());
+        return run(title, null, p -> saveLayout.thenCompose(v -> client.setGroups(changes, p)))
+                .whenComplete((v, t) ->
+                {
+                    if (t != null)
+                        Platform.runLater(this::reload); /* Show where the machines really are. */
+                });
+    }
+
+    /** For DevCapture: moves the machine called name into group "to", at the end, as a drop there would. */
+    CompletableFuture<Void> moveForCapture(String name, String to)
+    {
+        VmItem vm = model.items().stream().filter(i -> i.nameProperty().get().equals(name)).findFirst().orElse(null);
+        if (vm == null)
+            return CompletableFuture.failedFuture(new IllegalArgumentException("No machine called " + name));
+        return drop(new MachineTree.Drop(vm, vm.groupPaths().get(0), to, null, false, false));
+    }
+
     /** True while the dark theme is on; the window follows it for its own buttons. */
     public ReadOnlyBooleanProperty darkProperty()
     {
@@ -670,10 +910,16 @@ public final class ManagerView extends BorderPane
         exportItem.setAccelerator(KeyCombination.keyCombination("Shortcut+E"));
         exportItem.setOnAction(e -> exportAppliance());
         exportItem.disableProperty().bind(newBtn.disableProperty());
+        MenuItem prefsItem = new MenuItem("Preferences…", Icons.of(Material2OutlinedMZ.TUNE));
+        prefsItem.setAccelerator(KeyCombination.keyCombination("Shortcut+G"));
+        prefsItem.setOnAction(e -> openPreferences());
+        prefsItem.disableProperty().bind(newBtn.disableProperty());
         Menu file = new Menu("File", null,
                              item("New Machine…", Material2OutlinedAL.ADD_CIRCLE_OUTLINE, "Shortcut+N", newBtn),
                              new SeparatorMenuItem(),
                              importItem, exportItem,
+                             new SeparatorMenuItem(),
+                             prefsItem,
                              new SeparatorMenuItem(),
                              item("Refresh", Material2OutlinedMZ.REFRESH, "F5", refreshBtn),
                              new SeparatorMenuItem(),
@@ -684,6 +930,10 @@ public final class ManagerView extends BorderPane
         MenuItem clone = new MenuItem("Clone…", Icons.of(Material2OutlinedAL.CONTENT_COPY));
         clone.setAccelerator(KeyCombination.keyCombination("Shortcut+O"));
         clone.setOnAction(e -> withMachine(this::cloneVm));
+        MenuItem showLog = new MenuItem("Show Log…", Icons.of(Material2OutlinedAL.ARTICLE));
+        showLog.setAccelerator(KeyCombination.keyCombination("Shortcut+L"));
+        showLog.setOnAction(e -> withLogMachine(this::showLog));
+        Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
         Menu machine = new Menu("Machine", null,
                                 item("Start", Material2OutlinedMZ.PLAY_ARROW, null, startBtn),
                                 item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, null, acpiBtn),
@@ -693,6 +943,9 @@ public final class ManagerView extends BorderPane
                                 item("Settings…", Material2OutlinedMZ.SETTINGS, "Shortcut+S", settingsBtn),
                                 clone,
                                 snapshot,
+                                moveTo,
+                                new SeparatorMenuItem(),
+                                showLog,
                                 new SeparatorMenuItem(),
                                 item("Remove…", Material2OutlinedAL.DELETE, null, removeBtn));
         machine.setOnShowing(e ->
@@ -701,6 +954,8 @@ public final class ManagerView extends BorderPane
             snapshot.setDisable(!(vm != null && client != null && !busy.contains(vm.id())
                                   && vm.accessibleProperty().get()));
             clone.setDisable(snapshot.isDisable());
+            showLog.setDisable(vm == null || client == null || !vm.accessibleProperty().get());
+            fillMoveMenu(moveTo);
         });
 
         Menu toolsMenu = new Menu("Tools", null, toolItems(true).toArray(MenuItem[]::new));
@@ -804,8 +1059,11 @@ public final class ManagerView extends BorderPane
         clone.setOnAction(e -> withMachine(this::cloneVm));
         MenuItem remove = new MenuItem("Remove…", Icons.of(Material2OutlinedAL.DELETE));
         remove.setOnAction(e -> removeBtn.fire());
-        ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, clone, snapshot,
-                                          new SeparatorMenuItem(), remove);
+        MenuItem showLog = new MenuItem("Show Log…", Icons.of(Material2OutlinedAL.ARTICLE));
+        showLog.setOnAction(e -> withLogMachine(this::showLog));
+        Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
+        ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, clone, snapshot, moveTo,
+                                          new SeparatorMenuItem(), showLog, new SeparatorMenuItem(), remove);
         menu.setOnShowing(e ->
         {
             VmItem vm = tree.selectedMachine();
@@ -815,6 +1073,8 @@ public final class ManagerView extends BorderPane
             clone.setDisable(snapshot.isDisable());
             settings.setDisable(settingsBtn.isDisabled());
             remove.setDisable(removeBtn.isDisabled());
+            showLog.setDisable(vm == null || client == null || !vm.accessibleProperty().get());
+            fillMoveMenu(moveTo);
         });
         return menu;
     }

@@ -10,10 +10,16 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import javafx.collections.ListChangeListener;
+import javafx.css.PseudoClass;
 import javafx.scene.control.Label;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
+import javafx.scene.input.ClipboardContent;
+import javafx.scene.input.DataFormat;
+import javafx.scene.input.DragEvent;
+import javafx.scene.input.Dragboard;
+import javafx.scene.input.TransferMode;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
@@ -37,6 +43,31 @@ final class MachineTree extends TreeView<Object>
 {
     /** A group row. */
     record GroupNode(String path, String name, int machineCount) {}
+
+    /**
+     * A drop the user made: put the dragged machine or group into group "to",
+     * just before "before" (at the end when null). "from" is the group the
+     * dragged row was in; a copy keeps it there too (machines only).
+     */
+    record Drop(Object dragged, String from, String to, Child before, boolean copy, boolean expanded) {}
+
+    /** What the manager decides and does about drags. */
+    interface DropHandler
+    {
+        /** Whether this machine or group may be dragged now; the Qt manager keeps running machines in place. */
+        boolean canDrag(Object item);
+
+        void drop(Drop drop);
+    }
+
+    private static final DataFormat TREE_ITEM = new DataFormat("application/x-vboxfx-tree-item");
+    private static final PseudoClass DROP_INTO = PseudoClass.getPseudoClass("drop-into");
+    private static final PseudoClass DROP_BEFORE = PseudoClass.getPseudoClass("drop-before");
+    private static final PseudoClass DROP_AFTER = PseudoClass.getPseudoClass("drop-after");
+
+    private DropHandler dropHandler;
+    /** The row being dragged, while a drag started in this tree is going on. */
+    private TreeItem<Object> dragging;
 
     private final VmListModel model;
     private GroupDefinitions defs = GroupDefinitions.empty();
@@ -117,6 +148,173 @@ final class MachineTree extends TreeView<Object>
     GroupDefinitions definitions()
     {
         return defs;
+    }
+
+    void setDropHandler(DropHandler handler)
+    {
+        dropHandler = handler;
+    }
+
+    /** The group of the selected row's parent: where a selected machine is shown. */
+    String selectedParentGroup()
+    {
+        TreeItem<Object> item = getSelectionModel().getSelectedItem();
+        return item != null && item.getParent() != null ? ((GroupNode) item.getParent().getValue()).path() : "/";
+    }
+
+    /** The children of group path as shown now, or none for a group not in the tree. */
+    List<Child> layoutOf(String path)
+    {
+        return currentLayout().getOrDefault(path, List.of());
+    }
+
+    /** Every group path in the tree, root first, in display order. */
+    List<String> groupPaths()
+    {
+        List<String> out = new ArrayList<>();
+        out.add("/");
+        collectGroups(getRoot(), out);
+        return out;
+    }
+
+    /** Whether the group row for path is open. */
+    boolean isExpanded(String path)
+    {
+        TreeItem<Object> item = find(getRoot(), true, path);
+        return item == null || item.isExpanded();
+    }
+
+    /** The machines in group path and its subgroups, each once. */
+    List<VmItem> machinesUnder(String path)
+    {
+        String prefix = path + "/";
+        return model.items().stream()
+                    .filter(vm -> vm.groupPaths().stream().anyMatch(p -> p.equals(path) || p.startsWith(prefix)))
+                    .toList();
+    }
+
+    private static void collectGroups(TreeItem<Object> from, List<String> out)
+    {
+        for (TreeItem<Object> c : from.getChildren())
+            if (c.getValue() instanceof GroupNode g)
+            {
+                out.add(g.path());
+                collectGroups(c, out);
+            }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Drag and drop                                                      */
+    /* ------------------------------------------------------------------ */
+
+    /** Where a drop over a row would go. */
+    private enum Zone { BEFORE, INTO, AFTER }
+
+    private record Target(Zone zone, String to, Child before) {}
+
+    /**
+     * The drop target for the dragged row over row "over" (null for the empty
+     * space below the rows), or null if it may not go there. Over a group's
+     * upper quarter it goes before the group, elsewhere into it; over a
+     * machine, before or after it in its group.
+     */
+    private Target target(TreeItem<Object> over, double y, double height)
+    {
+        if (dragging == null)
+            return null;
+        Object d = dragging.getValue();
+        if (over == null)
+            return allowed(d, "/") ? new Target(Zone.INTO, "/", null) : null;
+        if (over == dragging)
+            return null;
+        String parent = over.getParent() == null ? "/" : ((GroupNode) over.getParent().getValue()).path();
+        Target t;
+        if (over.getValue() instanceof GroupNode g)
+        {
+            /* A machine is always listed after the groups, so it can only go into one. */
+            t = d instanceof GroupNode && y < height / 4 ? new Target(Zone.BEFORE, parent, child(over))
+                                                         : new Target(Zone.INTO, g.path(), null);
+        }
+        else if (y < height / 2)
+            t = new Target(Zone.BEFORE, parent, d instanceof GroupNode ? null : child(over));
+        else
+            t = new Target(Zone.AFTER, parent, d instanceof GroupNode ? null : nextMachine(over));
+        return allowed(d, t.to()) ? t : null;
+    }
+
+    /** A group cannot go into itself or below itself. */
+    private static boolean allowed(Object dragged, String to)
+    {
+        return !(dragged instanceof GroupNode g) || !(to.equals(g.path()) || to.startsWith(g.path() + "/"));
+    }
+
+    private static Child child(TreeItem<Object> item)
+    {
+        if (item.getValue() instanceof GroupNode g)
+            return new Child(true, g.name(), item.isExpanded());
+        return new Child(false, ((VmItem) item.getValue()).id(), false);
+    }
+
+    private static Child nextMachine(TreeItem<Object> item)
+    {
+        List<TreeItem<Object>> siblings = item.getParent().getChildren();
+        int i = siblings.indexOf(item);
+        return i + 1 < siblings.size() ? child(siblings.get(i + 1)) : null;
+    }
+
+    private void startDrag(TreeCell<Object> cell)
+    {
+        TreeItem<Object> item = cell.getTreeItem();
+        if (item == null || dropHandler == null || !dropHandler.canDrag(item.getValue()))
+            return;
+        dragging = item;
+        boolean machine = item.getValue() instanceof VmItem;
+        Dragboard db = cell.startDragAndDrop(machine ? TransferMode.COPY_OR_MOVE : new TransferMode[] { TransferMode.MOVE });
+        ClipboardContent content = new ClipboardContent();
+        content.put(TREE_ITEM, machine ? GroupDefinitions.itemDefinition(false, ((VmItem) item.getValue()).id())
+                                       : GroupDefinitions.itemDefinition(true, ((GroupNode) item.getValue()).path()));
+        db.setContent(content);
+        db.setDragView(cell.snapshot(null, null));
+    }
+
+    private void dragOver(TreeCell<Object> cell, DragEvent e)
+    {
+        Target t = e.getDragboard().hasContent(TREE_ITEM) ? target(cellItem(cell), e.getY(), cell.getHeight()) : null;
+        mark(cell, t);
+        if (t == null)
+            return;
+        if (dragging.getValue() instanceof VmItem)
+            e.acceptTransferModes(TransferMode.COPY_OR_MOVE);
+        else
+            e.acceptTransferModes(TransferMode.MOVE);
+        e.consume();
+    }
+
+    private void dropped(TreeCell<Object> cell, DragEvent e)
+    {
+        Target t = target(cellItem(cell), e.getY(), cell.getHeight());
+        mark(cell, null);
+        if (t == null || dragging == null)
+            return;
+        String from = dragging.getParent() == null ? "/" : ((GroupNode) dragging.getParent().getValue()).path();
+        boolean copy = e.getTransferMode() == TransferMode.COPY && dragging.getValue() instanceof VmItem;
+        Drop drop = new Drop(dragging.getValue(), from, t.to(), t.before(), copy, dragging.isExpanded());
+        dragging = null;
+        e.setDropCompleted(true);
+        e.consume();
+        dropHandler.drop(drop);
+    }
+
+    private static TreeItem<Object> cellItem(TreeCell<Object> cell)
+    {
+        return cell.isEmpty() ? null : cell.getTreeItem();
+    }
+
+    private static void mark(TreeCell<Object> cell, Target t)
+    {
+        cell.pseudoClassStateChanged(DROP_INTO, t != null && t.zone() == Zone.INTO && !cell.isEmpty());
+        cell.pseudoClassStateChanged(DROP_BEFORE, t != null && t.zone() == Zone.BEFORE);
+        cell.pseudoClassStateChanged(DROP_AFTER, t != null && t.zone() == Zone.AFTER);
     }
 
     /* ------------------------------------------------------------------ */
@@ -256,7 +454,7 @@ final class MachineTree extends TreeView<Object>
     }
 
     /** Group rows show name and machine count; machine rows a state dot, name, and state. */
-    private static final class MachineTreeCell extends TreeCell<Object>
+    private final class MachineTreeCell extends TreeCell<Object>
     {
         private final StackPane osHolder = new StackPane();
         private final Label name = new Label();
@@ -279,6 +477,16 @@ final class MachineTree extends TreeView<Object>
             folder.getStyleClass().add("group-icon");
             groupBox = new HBox(8, folder, groupName, groupCount);
             groupBox.getStyleClass().add("group-cell");
+
+            setOnDragDetected(e ->
+            {
+                startDrag(this);
+                e.consume();
+            });
+            setOnDragOver(e -> dragOver(this, e));
+            setOnDragExited(e -> mark(this, null));
+            setOnDragDropped(e -> dropped(this, e));
+            setOnDragDone(e -> dragging = null);
         }
 
         @Override

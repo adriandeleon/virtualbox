@@ -144,6 +144,80 @@ public final class GroupDefinitions
         return changed;
     }
 
+    /**
+     * Puts child into group path just before "before" (at the end when before
+     * is null or not there), for a drop in the tree. The group's list is first
+     * brought in line with what the tree shows, so the drop lands where it was
+     * aimed even among children the definitions did not list yet.
+     *
+     * @param current the group's children as the tree shows them now
+     * @return the extradata values that change
+     */
+    public Map<String, String> placeBefore(String path, List<Child> current, Child child, Child before)
+    {
+        Map<String, String> changed = new LinkedHashMap<>(changedValues(Map.of(path, current)));
+        List<String> after = new ArrayList<>(lists.getOrDefault(path, List.of()));
+        int at = indexOf(after, child);
+        if (at >= 0)
+            after.remove(at);
+        int pos = before == null ? -1 : indexOf(after, before);
+        String entry = child.group() ? "g" + (child.opened() ? "o" : "") + "=" + child.nameOrId()
+                                     : "m=" + child.nameOrId();
+        after.add(pos < 0 ? after.size() : pos, entry);
+        store(path, after, changed);
+        return changed;
+    }
+
+    /** Takes child out of group path's list, after it was moved elsewhere; returns the values that change. */
+    public Map<String, String> remove(String path, Child child)
+    {
+        Map<String, String> changed = new LinkedHashMap<>();
+        List<String> after = new ArrayList<>(lists.getOrDefault(path, List.of()));
+        int at = indexOf(after, child);
+        if (at < 0)
+            return changed;
+        after.remove(at);
+        store(path, after, changed);
+        return changed;
+    }
+
+    /**
+     * Moves the stored layout of group "from" and its subgroups to "to", so a
+     * moved group keeps its order and open/closed subgroups. Entries already
+     * stored under the target (when groups merge) come first.
+     *
+     * @return the extradata values that change; an emptied key has the value ""
+     */
+    public Map<String, String> moveGroup(String from, String to)
+    {
+        Map<String, String> changed = new LinkedHashMap<>();
+        for (String path : List.copyOf(lists.keySet()))
+        {
+            if (!path.equals(from) && !path.startsWith(from + "/"))
+                continue;
+            String target = to + path.substring(from.length());
+            List<String> merged = new ArrayList<>(lists.getOrDefault(target, List.of()));
+            for (String e : lists.get(path))
+                if (!merged.contains(e))
+                    merged.add(e);
+            lists.remove(path);
+            changed.put(KEY_PREFIX + path, "");
+            store(target, merged, changed);
+        }
+        return changed;
+    }
+
+    private void store(String path, List<String> entries, Map<String, String> changed)
+    {
+        lists.put(path, entries);
+        changed.put(KEY_PREFIX + path, String.join(",", entries));
+    }
+
+    private static int indexOf(List<String> entries, Child c)
+    {
+        return c.group() ? indexOfGroup(entries, c.nameOrId()) : indexOfMachine(entries, c.nameOrId());
+    }
+
     /** "m=uuid" for a machine, "g=/path" for a group: the Qt LastItemSelected format. */
     public static String itemDefinition(boolean group, String pathOrId)
     {
