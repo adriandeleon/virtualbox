@@ -25,17 +25,74 @@ public record MachineSettings(General general, SystemSettings system, Display di
 
     public record Display(long vramMb, long monitors, String controller, boolean accelerate3d) {}
 
-    public record Controller(String name, String bus, String type, long portCount, List<Attachment> attachments) {}
+    /**
+     * A storage controller. originalName is its name when the dialog opened,
+     * or "" for one the dialog added: Main knows a controller by name, so a
+     * rename is found through it.
+     */
+    public record Controller(String name, String bus, String type, long portCount, boolean hostIoCache,
+                             String originalName, List<Attachment> attachments)
+    {
+        /** An existing controller without host I/O cache. */
+        public Controller(String name, String bus, String type, long portCount, List<Attachment> attachments)
+        {
+            this(name, bus, type, portCount, false, name, attachments);
+        }
+
+        public boolean isNew()
+        {
+            return originalName.isEmpty();
+        }
+
+        public Controller withAttachments(List<Attachment> list)
+        {
+            return new Controller(name, bus, type, portCount, hostIoCache, originalName, List.copyOf(list));
+        }
+    }
 
     /**
      * A device on a controller. type is "HardDisk", "DVD" or "Floppy";
      * mediumLocation is empty for an empty optical or floppy drive.
+     *
+     * @param nonRotational a hard disk the guest sees as a solid-state drive
+     * @param hotPluggable  the guest may treat the device as removable (SATA, USB)
+     * @param tempEject     Live CD/DVD: the disc stays in when the guest ejects it
+     * @param newDiskBytes  above 0: a dynamically allocated VDI of this size is
+     *                      created at mediumLocation when the settings are saved
      */
-    public record Attachment(int port, int device, String type, String mediumLocation, String mediumName)
+    public record Attachment(int port, int device, String type, String mediumLocation, String mediumName,
+                             boolean nonRotational, boolean hotPluggable, boolean tempEject, long newDiskBytes)
     {
+        /** A device without flags, for an existing medium or an empty drive. */
+        public Attachment(int port, int device, String type, String mediumLocation, String mediumName)
+        {
+            this(port, device, type, mediumLocation, mediumName, false, false, false, 0);
+        }
+
         public boolean sameSlot(Attachment o)
         {
             return port == o.port && device == o.device;
+        }
+
+        public boolean isNewDisk()
+        {
+            return newDiskBytes > 0;
+        }
+
+        public Attachment withSlot(int newPort, int newDevice)
+        {
+            return new Attachment(newPort, newDevice, type, mediumLocation, mediumName, nonRotational, hotPluggable,
+                                  tempEject, newDiskBytes);
+        }
+
+        public Attachment withMedium(String location, String name)
+        {
+            return new Attachment(port, device, type, location, name, nonRotational, hotPluggable, tempEject, 0);
+        }
+
+        public Attachment withFlags(boolean ssd, boolean hotPlug, boolean liveCd)
+        {
+            return new Attachment(port, device, type, mediumLocation, mediumName, ssd, hotPlug, liveCd, newDiskBytes);
         }
     }
 

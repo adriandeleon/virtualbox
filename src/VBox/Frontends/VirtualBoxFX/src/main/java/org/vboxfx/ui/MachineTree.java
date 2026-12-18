@@ -31,6 +31,7 @@ import atlantafx.base.theme.Styles;
 
 import org.vboxfx.model.GroupDefinitions;
 import org.vboxfx.model.GroupDefinitions.Child;
+import org.vboxfx.model.MachineFilter;
 import org.vboxfx.model.VmItem;
 import org.vboxfx.model.VmListModel;
 
@@ -74,6 +75,14 @@ final class MachineTree extends TreeView<Object>
     /** Groups the user opened or closed in this session; these win over the stored definitions. */
     private final Map<String, Boolean> expandedOverride = new HashMap<>();
     private String signature = "";
+    /**
+     * The whole tree, filtered or not. Layout questions (what to save, which
+     * groups exist) are answered from it, so a search never loses the order
+     * of rows it hides. The view shows it, or a filtered copy while searching.
+     */
+    private TreeItem<Object> fullRoot = new TreeItem<>(new GroupNode("/", "", 0));
+    private MachineFilter filter = new MachineFilter("");
+    private final javafx.beans.property.IntegerProperty shownMachines = new javafx.beans.property.SimpleIntegerProperty();
 
     MachineTree(VmListModel model)
     {
@@ -137,12 +146,43 @@ final class MachineTree extends TreeView<Object>
         return item != null && item.getValue() instanceof GroupNode g ? g : null;
     }
 
-    /** What the tree shows now, per group path, for GroupDefinitions.changedValues. */
+    /**
+     * The layout, per group path, for GroupDefinitions.changedValues: as the
+     * tree shows it, or would without the search.
+     */
     Map<String, List<Child>> currentLayout()
     {
         Map<String, List<Child>> layout = new LinkedHashMap<>();
-        collectLayout(getRoot(), layout);
+        collectLayout(fullRoot, layout);
         return layout;
+    }
+
+    /** Shows only machines that match query (see MachineFilter); "" shows all. */
+    void setFilter(String query)
+    {
+        MachineFilter f = new MachineFilter(query);
+        boolean wasEmpty = filter.isEmpty();
+        filter = f;
+        if (!(wasEmpty && f.isEmpty()))
+            rebuild();
+    }
+
+    boolean isFiltered()
+    {
+        return !filter.isEmpty();
+    }
+
+    /** How many machines the tree shows (each once, though one can be in several groups). */
+    javafx.beans.property.ReadOnlyIntegerProperty shownMachinesProperty()
+    {
+        return shownMachines;
+    }
+
+    private boolean shown(VmItem vm)
+    {
+        return filter.matches(vm.nameProperty().get(), vm.osTypeIdProperty().get(),
+                              vm.stateProperty().get() == null ? "" : vm.stateProperty().get().label(),
+                              vm.groupPaths());
     }
 
     GroupDefinitions definitions()
@@ -173,14 +213,14 @@ final class MachineTree extends TreeView<Object>
     {
         List<String> out = new ArrayList<>();
         out.add("/");
-        collectGroups(getRoot(), out);
+        collectGroups(fullRoot, out);
         return out;
     }
 
     /** Whether the group row for path is open. */
     boolean isExpanded(String path)
     {
-        TreeItem<Object> item = find(getRoot(), true, path);
+        TreeItem<Object> item = find(fullRoot, true, path);
         return item == null || item.isExpanded();
     }
 
@@ -265,7 +305,8 @@ final class MachineTree extends TreeView<Object>
     private void startDrag(TreeCell<Object> cell)
     {
         TreeItem<Object> item = cell.getTreeItem();
-        if (item == null || dropHandler == null || !dropHandler.canDrag(item.getValue()))
+        /* While searching, rows are missing, so "before" and "after" would mean little. */
+        if (item == null || dropHandler == null || isFiltered() || !dropHandler.canDrag(item.getValue()))
             return;
         dragging = item;
         boolean machine = item.getValue() instanceof VmItem;
@@ -321,9 +362,11 @@ final class MachineTree extends TreeView<Object>
 
     private void onModelChanged()
     {
+        /* While searching, a change of state can show or hide a machine ("running"). */
         String sig = model.items().stream()
                           .sorted(Comparator.comparing(VmItem::id))
-                          .map(i -> i.id() + "|" + i.nameProperty().get() + "|" + i.groupPaths())
+                          .map(i -> i.id() + "|" + i.nameProperty().get() + "|" + i.groupPaths()
+                                    + (filter.isEmpty() ? "" : "|" + i.stateProperty().get()))
                           .collect(Collectors.joining(";"));
         if (sig.equals(signature))
         {
@@ -345,16 +388,32 @@ final class MachineTree extends TreeView<Object>
                 for (String q = p; !q.equals("/"); q = parentOf(q))
                     paths.add(q);
 
-        TreeItem<Object> root = new TreeItem<>(new GroupNode("/", "", model.items().size()));
-        build(root, "/", paths);
-        root.setExpanded(true);
+        fullRoot = new TreeItem<>(new GroupNode("/", "", model.items().size()));
+        build(fullRoot, "/", paths, null);
+        fullRoot.setExpanded(true);
+        TreeItem<Object> root = fullRoot;
+        if (!filter.isEmpty())
+        {
+            List<VmItem> matching = model.items().stream().filter(this::shown).toList();
+            root = new TreeItem<>(new GroupNode("/", "", matching.size()));
+            build(root, "/", paths, matching);
+            root.setExpanded(true);
+            shownMachines.set(matching.size());
+        }
+        else
+            shownMachines.set(model.items().size());
         setRoot(root);
 
         if (selected == null || !select(selected))
             selectFirstMachine();
     }
 
-    private void build(TreeItem<Object> parent, String path, TreeSet<String> paths)
+    /**
+     * Adds group path's subgroups and machines under parent. With only set
+     * (searching), just those machines and the groups that lead to them,
+     * all open, and opening or closing them is not remembered.
+     */
+    private void build(TreeItem<Object> parent, String path, TreeSet<String> paths, List<VmItem> only)
     {
         List<String> subgroups = paths.stream().filter(p -> !p.equals("/") && parentOf(p).equals(path))
                                       .map(MachineTree::nameOf)
@@ -364,24 +423,32 @@ final class MachineTree extends TreeView<Object>
         for (String name : subgroups)
         {
             String childPath = path.equals("/") ? "/" + name : path + "/" + name;
+            if (only != null && only.stream().noneMatch(vm -> under(vm, childPath)))
+                continue;
             TreeItem<Object> item = new TreeItem<>(new GroupNode(childPath, name, countMachines(childPath)));
             Boolean stored = defs.isOpened(path, name);
-            item.setExpanded(expandedOverride.getOrDefault(childPath, stored == null || stored));
+            item.setExpanded(only != null || expandedOverride.getOrDefault(childPath, stored == null || stored));
             item.expandedProperty().addListener((o, was, open) ->
             {
-                expandedOverride.put(childPath, open);
+                if (only == null)
+                    expandedOverride.put(childPath, open);
                 refresh(); /* Swap the open/closed folder icon. */
             });
-            build(item, childPath, paths);
+            build(item, childPath, paths, only);
             parent.getChildren().add(item);
         }
 
-        List<VmItem> machines = new ArrayList<>(model.items().stream().filter(vm -> vm.groupPaths().contains(path))
-                                                     .toList());
+        List<VmItem> machines = new ArrayList<>((only == null ? model.items() : only).stream()
+                                                     .filter(vm -> vm.groupPaths().contains(path)).toList());
         machines.sort(Comparator.comparingInt((VmItem vm) -> orderOf(defs.machinePosition(path, vm.id())))
                                 .thenComparing(vm -> vm.nameProperty().get(), String.CASE_INSENSITIVE_ORDER));
         for (VmItem vm : machines)
             parent.getChildren().add(new TreeItem<>(vm));
+    }
+
+    private static boolean under(VmItem vm, String path)
+    {
+        return vm.groupPaths().stream().anyMatch(p -> p.equals(path) || p.startsWith(path + "/"));
     }
 
     private int countMachines(String path)

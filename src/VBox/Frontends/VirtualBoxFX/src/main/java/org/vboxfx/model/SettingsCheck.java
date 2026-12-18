@@ -58,11 +58,7 @@ public final class SettingsCheck
         if (d.accelerate3d() && !o.controllersWith3d().contains(d.controller()))
             out.add("Display: the " + d.controller() + " controller does not support 3D acceleration.");
 
-        Set<String> disks = new HashSet<>();
-        for (MachineSettings.Controller c : s.storage())
-            for (MachineSettings.Attachment a : c.attachments())
-                if (a.type().equals("HardDisk") && !a.mediumLocation().isEmpty() && !disks.add(a.mediumLocation()))
-                    out.add("Storage: " + new File(a.mediumLocation()).getName() + " is attached more than once.");
+        out.addAll(StorageCheck.problems(s.storage(), o.buses(), path -> new File(path).exists()));
 
         for (MachineSettings.Adapter n : s.network())
         {

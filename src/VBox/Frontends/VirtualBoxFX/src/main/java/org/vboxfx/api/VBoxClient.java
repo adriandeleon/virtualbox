@@ -8,10 +8,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -24,6 +26,7 @@ import java.util.function.DoubleConsumer;
 
 import org.virtualbox_7_3.AccessMode;
 import org.virtualbox_7_3.AudioControllerType;
+import org.virtualbox_7_3.ChipsetType;
 import org.virtualbox_7_3.CleanupMode;
 import org.virtualbox_7_3.DeviceType;
 import org.virtualbox_7_3.FirmwareType;
@@ -68,10 +71,12 @@ import org.virtualbox_7_3.ISnapshot;
 import org.virtualbox_7_3.IStorageController;
 import org.virtualbox_7_3.ISystemProperties;
 import org.virtualbox_7_3.IUSBController;
+import org.virtualbox_7_3.IUnattended;
 import org.virtualbox_7_3.IUpdateAgent;
 import org.virtualbox_7_3.IVirtualBox;
 import org.virtualbox_7_3.IVirtualBoxErrorInfo;
 import org.virtualbox_7_3.LockType;
+import org.virtualbox_7_3.MediumType;
 import org.virtualbox_7_3.MediumVariant;
 import org.virtualbox_7_3.NetworkAdapterType;
 import org.virtualbox_7_3.NetworkAttachmentType;
@@ -79,6 +84,7 @@ import org.virtualbox_7_3.PlatformArchitecture;
 import org.virtualbox_7_3.ProxyMode;
 import org.virtualbox_7_3.SessionState;
 import org.virtualbox_7_3.StorageBus;
+import org.virtualbox_7_3.StorageControllerType;
 import org.virtualbox_7_3.TpmType;
 import org.virtualbox_7_3.UpdateChannel;
 import org.virtualbox_7_3.USBControllerType;
@@ -340,14 +346,21 @@ public final class VBoxClient implements AutoCloseable
             try
             {
                 IMachine sm = session.getMachine();
+                List<IMedium> created = new ArrayList<>();
                 try
                 {
-                    writeSettings(sm, before, after);
+                    writeSettings(sm, before, after, created);
                     sm.saveSettings();
                 }
                 catch (RuntimeException e)
                 {
                     safeRun(sm::discardSettings);
+                    /* Disks made for this save would otherwise be left registered and on disk. */
+                    for (IMedium disk : created)
+                    {
+                        safeRun(() -> disk.deleteStorage().waitForCompletion(-1));
+                        safeRun(disk::close);
+                    }
                     throw e;
                 }
             }
@@ -580,6 +593,82 @@ public final class VBoxClient implements AutoCloseable
     }
 
     /**
+     * Copies a hard disk to a new image at path in format (VDI, VMDK or VHD),
+     * pre-allocated if fixed. A differencing disk is copied with its parents
+     * merged in, as the Qt GUI does. A copy that fails is unregistered. An
+     * existing file is refused here: cloning onto one crashes VBoxSVC
+     * (seen with VBoxManage clonemedium as well, on 7.2.97 debug).
+     */
+    public CompletableFuture<Void> copyMedium(String id, String path, String format, boolean fixed,
+                                              DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            refuseExisting(path);
+            IMedium source = findMedium(id, DeviceType.HardDisk);
+            IMedium target = vbox.createMedium(format, path, AccessMode.ReadWrite, DeviceType.HardDisk);
+            IProgress progress;
+            try
+            {
+                progress = source.cloneTo(target, List.of(fixed ? MediumVariant.Fixed : MediumVariant.Standard),
+                                          null);
+            }
+            catch (RuntimeException e)
+            {
+                safeRun(target::close);
+                throw e;
+            }
+            return track(progress, percent, () -> {}).whenComplete((v, t) ->
+            {
+                if (t != null)
+                    api.execute(() -> safeRun(target::close));
+            });
+        }).thenCompose(f -> f);
+    }
+
+    /** Moves (or renames) the medium's file; Main refuses while a running machine uses it. */
+    public CompletableFuture<Void> moveMedium(String id, String deviceType, String path, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            refuseExisting(path);
+            return track(findMedium(id, DeviceType.valueOf(deviceType)).moveTo(path), percent, () -> {});
+        }).thenCompose(f -> f);
+    }
+
+    private static void refuseExisting(String path)
+    {
+        if (new File(path).exists())
+            throw new VBoxApiException("A file called " + new File(path).getName() + " is already in "
+                                       + new File(path).getParent() + ".", 0, null);
+    }
+
+    /** Gives the space of zeroed blocks back to the host; VDI and VHD only. */
+    public CompletableFuture<Void> compactMedium(String id, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMedium disk = findMedium(id, DeviceType.HardDisk);
+            /* As after a resize: the sizes are stale until the state is read again. */
+            return track(disk.compact(), percent, () -> disk.refreshState());
+        }).thenCompose(f -> f);
+    }
+
+    /** Changes the medium's type (a MediumType name) and description where they differ. */
+    public CompletableFuture<Void> setMediumProperties(String id, String deviceType, String type, String description)
+    {
+        return call(() ->
+        {
+            IMedium m = findMedium(id, DeviceType.valueOf(deviceType));
+            if (!m.getType().name().equals(type))
+                m.setType(MediumType.valueOf(type));
+            if (!Objects.requireNonNullElse(m.getDescription(), "").equals(description))
+                m.setDescription(description);
+            return null;
+        });
+    }
+
+    /**
      * Detaches the medium from the current state of every machine using it
      * (ejects it, for optical and floppy images). Snapshots keep theirs.
      */
@@ -760,9 +849,56 @@ public final class VBoxClient implements AutoCloseable
     /* ------------------------------------------------------------------ */
 
     /**
+     * Reads an installer ISO the way the Qt New VM wizard does: which OS it
+     * holds, whether VirtualBox can install it unattended, and the defaults.
+     * An ISO that is not recognised is not an error: problem says why.
+     */
+    public CompletableFuture<IsoInfo> detectIso(String path)
+    {
+        return call(() ->
+        {
+            IUnattended u = vbox.createUnattendedInstaller();
+            u.setIsoPath(path);
+            String problem = detectIsoOS(u);
+            List<String> names = u.getDetectedImageNames();
+            List<Long> indices = u.getDetectedImageIndices();
+            return new IsoInfo(path, nonNull(u.getDetectedOSTypeId()), nonNull(u.getDetectedOSVersion()),
+                               nonNull(u.getDetectedOSFlavor()), nonNull(u.getDetectedOSLanguages()),
+                               names == null ? List.of() : List.copyOf(names),
+                               indices == null ? List.of() : List.copyOf(indices),
+                               u.getIsUnattendedInstallSupported(), u.getProductKeyRequired(),
+                               nonNull(u.getUser()), nonNull(u.getAdditionsIsoPath()),
+                               nonNull(u.getDetectedOSTypeId()).isEmpty() ? problem : "");
+        });
+    }
+
+    /**
+     * IUnattended::detectIsoOS, keeping what it found. Main returns
+     * E_NOTIMPL for a Linux or Windows ISO even when it recognised it (only
+     * OS/2 detection reports success, see the todo in UnattendedImpl.cpp), so
+     * the error alone means nothing; the Qt wizard ignores it too. Returns
+     * the error text, for when nothing was recognised.
+     */
+    private static String detectIsoOS(IUnattended u)
+    {
+        try
+        {
+            u.detectIsoOS();
+            return "";
+        }
+        catch (VBoxException e)
+        {
+            return translate(e).getMessage();
+        }
+    }
+
+    /**
      * Creates and registers a machine with the OS type's defaults, then creates
      * and attaches a disk and inserts an ISO if asked. Returns the new UUID.
      * If a later step fails the machine stays registered, like the Qt wizard.
+     * With an unattended installation the ISO is not inserted here: Main puts
+     * it in, with its own answer-file image, in reconfigureVM. The machine is
+     * not started: the caller starts it, as the Qt manager does.
      */
     public CompletableFuture<String> createVm(NewVmSpec spec, DoubleConsumer percent)
     {
@@ -778,7 +914,50 @@ public final class VBoxClient implements AutoCloseable
             m.saveSettings();
             vbox.registerMachine(m);
             return m.getId();
-        }).thenCompose(id -> attachNewMedia(id, spec, percent).thenApply(v -> id));
+        }).thenCompose(id -> attachNewMedia(id, spec, percent)
+                .thenCompose(v -> spec.unattended() == null ? CompletableFuture.<Void>completedFuture(null)
+                                                            : prepareUnattended(id, spec))
+                .thenApply(v -> id));
+    }
+
+    /**
+     * Prepares the unattended installation of a new machine: the order the
+     * Qt GUI uses (UIWizardNewVM, then UIVirtualBoxManager), on a fresh
+     * IUnattended. prepare() writes the answer files next to the machine,
+     * constructMedia() builds the auxiliary ISO and reconfigureVM() inserts
+     * both images and sets the boot order.
+     */
+    private CompletableFuture<Void> prepareUnattended(String id, NewVmSpec spec)
+    {
+        return call(() ->
+        {
+            UnattendedSpec un = spec.unattended();
+            IUnattended u = vbox.createUnattendedInstaller();
+            try
+            {
+                u.setIsoPath(spec.isoPath());
+                detectIsoOS(u);
+                u.setMachine(vbox.findMachine(id));
+                u.setUser(un.user());
+                u.setUserPassword(un.password());
+                u.setHostname(un.hostname());
+                if (!un.productKey().isBlank())
+                    u.setProductKey(un.productKey());
+                u.setInstallGuestAdditions(un.installAdditions());
+                if (un.installAdditions())
+                    u.setAdditionsIsoPath(un.additionsIso());
+                if (un.imageIndex() > 0)
+                    u.setImageIndex(un.imageIndex());
+                u.prepare();
+                u.constructMedia();
+                u.reconfigureVM();
+            }
+            finally
+            {
+                safeRun(u::done);
+            }
+            return (Void) null;
+        });
     }
 
     /**
@@ -1084,7 +1263,7 @@ public final class VBoxClient implements AutoCloseable
 
     private CompletableFuture<Void> attachNewMedia(String id, NewVmSpec spec, DoubleConsumer percent)
     {
-        boolean wantIso = spec.isoPath() != null && !spec.isoPath().isBlank();
+        boolean wantIso = spec.isoPath() != null && !spec.isoPath().isBlank() && spec.unattended() == null;
         if (spec.diskBytes() <= 0 && !wantIso)
             return CompletableFuture.completedFuture(null);
 
@@ -1162,12 +1341,15 @@ public final class VBoxClient implements AutoCloseable
                 IMedium medium = a.getMedium();
                 devices.add(new MachineSettings.Attachment(a.getPort(), a.getDevice(), a.getType().name(),
                                                            medium == null ? "" : medium.getLocation(),
-                                                           medium == null ? "" : medium.getName()));
+                                                           medium == null ? "" : medium.getName(),
+                                                           a.getNonRotational(), a.getHotPluggable(),
+                                                           a.getTemporaryEject(), 0));
             }
             devices.sort(Comparator.comparingInt(MachineSettings.Attachment::port)
                                    .thenComparingInt(MachineSettings.Attachment::device));
             storage.add(new MachineSettings.Controller(c.getName(), c.getBus().name(), c.getControllerType().name(),
-                                                       c.getPortCount(), List.copyOf(devices)));
+                                                       c.getPortCount(), c.getUseHostIOCache(), c.getName(),
+                                                       List.copyOf(devices)));
         }
 
         IAudioAdapter audio = m.getAudioSettings().getAdapter();
@@ -1237,10 +1419,19 @@ public final class VBoxClient implements AutoCloseable
         }
 
         Map<String, SettingsOptions.Bus> buses = new HashMap<>();
+        ChipsetType chipset = m.getPlatform().getChipsetType();
         for (StorageBus b : pp.getSupportedStorageBuses())
+        {
+            List<StorageControllerType> types = pp.getStorageControllerTypesForBus(b);
             buses.put(b.name(), new SettingsOptions.Bus(pp.getMaxPortCountForStorageBus(b),
                                                         pp.getMaxDevicesPerPortForStorageBus(b),
-                                                        names(pp.getDeviceTypesForStorageBus(b))));
+                                                        names(pp.getDeviceTypesForStorageBus(b)),
+                                                        pp.getMinPortCountForStorageBus(b),
+                                                        pp.getMaxInstancesOfStorageBus(chipset, b), names(types),
+                                                        names(types.stream()
+                                                                   .filter(pp::getStorageControllerHotplugCapable)
+                                                                   .toList())));
+        }
 
         List<String> usb = new ArrayList<>();
         usb.add(MachineSettings.USB_NONE);
@@ -1268,14 +1459,14 @@ public final class VBoxClient implements AutoCloseable
                 interfaceNames(host, HostNetworkInterfaceType.HostOnly),
                 List.copyOf(vbox.getInternalNetworks()),
                 vbox.getNATNetworks().stream().map(INATNetwork::getNetworkName).toList(),
-                hostOnlyNetworkNames());
+                hostOnlyNetworkNames(), new File(m.getSettingsFilePath()).getParent());
     }
 
     /**
      * Applies after - before to a write-locked machine. Order matters for
      * storage: devices are detached before new ones take their slots.
      */
-    private void writeSettings(IMachine sm, MachineSettings before, MachineSettings after)
+    private void writeSettings(IMachine sm, MachineSettings before, MachineSettings after, List<IMedium> created)
     {
         MachineSettings.General g0 = before.general(), g1 = after.general();
         if (!g0.name().equals(g1.name()))
@@ -1312,7 +1503,7 @@ public final class VBoxClient implements AutoCloseable
         if (d0.monitors() != d1.monitors())
             gfx.setMonitorCount(d1.monitors());
 
-        writeStorage(sm, before.storage(), after.storage());
+        writeStorage(sm, before.storage(), after.storage(), created);
 
         MachineSettings.Audio a0 = before.audio(), a1 = after.audio();
         IAudioAdapter audio = sm.getAudioSettings().getAdapter();
@@ -1372,50 +1563,125 @@ public final class VBoxClient implements AutoCloseable
                 sm.createSharedFolder(f1.name(), f1.hostPath(), f1.writable(), f1.autoMount(), f1.mountPoint());
     }
 
+    /**
+     * Applies the Storage page in the order Main needs: controllers that are
+     * gone are removed with their devices; devices that moved, went or now
+     * hold another disk are detached; controllers are renamed (through a
+     * temporary name, so two can swap names), reconfigured and added; new
+     * disks are created; then devices are attached and their flags set.
+     * Every disk created is added to created, for the caller to delete if
+     * the save fails.
+     */
     private void writeStorage(IMachine sm, List<MachineSettings.Controller> before,
-                              List<MachineSettings.Controller> after)
+                              List<MachineSettings.Controller> after, List<IMedium> created)
     {
+        Map<String, MachineSettings.Controller> old = new HashMap<>();
+        for (MachineSettings.Controller c : before)
+            old.put(c.name(), c);
+        Set<String> kept = new HashSet<>();
+        for (MachineSettings.Controller c : after)
+            if (!c.isNew())
+                kept.add(c.originalName());
+        for (MachineSettings.Controller c0 : before)
+            if (!kept.contains(c0.name()))
+                sm.removeStorageController(c0.name());
+
         for (MachineSettings.Controller c1 : after)
         {
-            MachineSettings.Controller c0 = before.stream().filter(c -> c.name().equals(c1.name()))
-                                                  .findFirst().orElse(null);
-            if (c0 == null || c0.equals(c1))
-                continue; /* The dialog does not add or remove controllers. */
-
+            if (c1.isNew())
+                continue;
+            MachineSettings.Controller c0 = old.get(c1.originalName());
             for (MachineSettings.Attachment a0 : c0.attachments())
-            {
-                MachineSettings.Attachment a1 = c1.attachments().stream().filter(a0::sameSlot)
-                                                  .findFirst().orElse(null);
-                if (a1 == null || !a1.type().equals(a0.type())
-                    || (a0.type().equals("HardDisk") && !a1.mediumLocation().equals(a0.mediumLocation())))
-                    sm.detachDevice(c1.name(), a0.port(), a0.device());
-            }
+                if (staying(a0, c1) == null)
+                    sm.detachDevice(c0.name(), a0.port(), a0.device());
+        }
 
-            long ports = c1.attachments().stream().mapToLong(a -> a.port() + 1L).max().orElse(0);
-            if (ports > sm.getStorageControllerByName(c1.name()).getPortCount())
-                sm.getStorageControllerByName(c1.name()).setPortCount(ports);
+        List<MachineSettings.Controller> renamed = after.stream()
+                                                        .filter(c -> !c.isNew() && !c.name().equals(c.originalName()))
+                                                        .toList();
+        for (int i = 0; i < renamed.size(); i++)
+            sm.getStorageControllerByName(renamed.get(i).originalName()).setName("vboxfx-rename-" + i);
+        for (int i = 0; i < renamed.size(); i++)
+            sm.getStorageControllerByName("vboxfx-rename-" + i).setName(renamed.get(i).name());
 
+        for (MachineSettings.Controller c1 : after)
+        {
+            MachineSettings.Controller c0 = c1.isNew() ? null : old.get(c1.originalName());
+            IStorageController ctrl = c0 == null ? sm.addStorageController(c1.name(), StorageBus.valueOf(c1.bus()))
+                                                 : sm.getStorageControllerByName(c1.name());
+            if (!ctrl.getControllerType().name().equals(c1.type()))
+                ctrl.setControllerType(StorageControllerType.valueOf(c1.type()));
+            if (ctrl.getPortCount() != c1.portCount())
+                ctrl.setPortCount(c1.portCount());
+            if (ctrl.getUseHostIOCache() != c1.hostIoCache())
+                ctrl.setUseHostIOCache(c1.hostIoCache());
+        }
+
+        Map<String, IMedium> fresh = new HashMap<>();
+        for (MachineSettings.Controller c1 : after)
+            for (MachineSettings.Attachment a : c1.attachments())
+                if (a.isNewDisk())
+                {
+                    IMedium disk = vbox.createMedium("VDI", a.mediumLocation(), AccessMode.ReadWrite,
+                                                     DeviceType.HardDisk);
+                    created.add(disk);
+                    /* A dynamically allocated VDI takes moments to create, so wait here. */
+                    IProgress progress = disk.createBaseStorage(a.newDiskBytes(), List.of(MediumVariant.Standard));
+                    progress.waitForCompletion(-1);
+                    if (progress.getResultCode() != 0)
+                    {
+                        IVirtualBoxErrorInfo info = progress.getErrorInfo();
+                        throw new VBoxApiException(info != null ? info.getText()
+                                                                : "Creating " + a.mediumLocation() + " failed",
+                                                   progress.getResultCode(), null);
+                    }
+                    fresh.put(a.mediumLocation(), disk);
+                }
+
+        for (MachineSettings.Controller c1 : after)
+        {
+            MachineSettings.Controller c0 = c1.isNew() ? null : old.get(c1.originalName());
+            boolean usb = c1.type().equals(StorageControllerType.USB.name());
             for (MachineSettings.Attachment a1 : c1.attachments())
             {
-                MachineSettings.Attachment a0 = c0.attachments().stream().filter(a1::sameSlot)
-                                                  .findFirst().orElse(null);
-                boolean attached = a0 != null && a0.type().equals(a1.type())
-                                   && !(a1.type().equals("HardDisk")
-                                        && !a1.mediumLocation().equals(a0.mediumLocation()));
+                MachineSettings.Attachment a0 = c0 == null ? null
+                        : c0.attachments().stream().filter(a -> a.sameSlot(a1) && staying(a, c1) == a1)
+                            .findFirst().orElse(null);
                 DeviceType type = DeviceType.valueOf(a1.type());
-                if (!attached)
+                if (a0 == null)
+                    sm.attachDevice(c1.name(), a1.port(), a1.device(), type,
+                                    a1.isNewDisk() ? fresh.get(a1.mediumLocation()) : openMedium(a1, type));
+                else if (!a1.mediumLocation().equals(a0.mediumLocation()))
                 {
-                    sm.attachDevice(c1.name(), a1.port(), a1.device(), type, openMedium(a1, type));
-                    continue;
+                    if (a1.mediumLocation().isEmpty())
+                        sm.unmountMedium(c1.name(), a1.port(), a1.device(), false);
+                    else
+                        sm.mountMedium(c1.name(), a1.port(), a1.device(), openMedium(a1, type), false);
                 }
-                if (a1.mediumLocation().equals(a0.mediumLocation()))
-                    continue;
-                if (a1.mediumLocation().isEmpty())
-                    sm.unmountMedium(c1.name(), a1.port(), a1.device(), false);
-                else
-                    sm.mountMedium(c1.name(), a1.port(), a1.device(), openMedium(a1, type), false);
+
+                /* A device attached now starts with every flag off (USB devices are always hot-pluggable). */
+                if (type == DeviceType.HardDisk && a1.nonRotational() != (a0 != null && a0.nonRotational()))
+                    sm.nonRotationalDevice(c1.name(), a1.port(), a1.device(), a1.nonRotational());
+                if (type == DeviceType.DVD && a1.tempEject() != (a0 != null && a0.tempEject()))
+                    sm.temporaryEjectDevice(c1.name(), a1.port(), a1.device(), a1.tempEject());
+                if (!usb && type != DeviceType.Floppy && a1.hotPluggable() != (a0 != null && a0.hotPluggable()))
+                    sm.setHotPluggableForDevice(c1.name(), a1.port(), a1.device(), a1.hotPluggable());
             }
         }
+    }
+
+    /**
+     * The device in c1 that a0 stays attached as: the one in the same slot
+     * with the same type and, for a hard disk, the same disk. An optical or
+     * floppy drive stays even if its medium changed (it is remounted).
+     */
+    private static MachineSettings.Attachment staying(MachineSettings.Attachment a0, MachineSettings.Controller c1)
+    {
+        for (MachineSettings.Attachment a1 : c1.attachments())
+            if (a1.sameSlot(a0) && a1.type().equals(a0.type()) && !a1.isNewDisk()
+                && (!a0.type().equals("HardDisk") || a1.mediumLocation().equals(a0.mediumLocation())))
+                return a1;
+        return null;
     }
 
     /** The medium for an attachment, or null for an empty drive. Registers it if needed. */
@@ -1518,7 +1784,9 @@ public final class VBoxClient implements AutoCloseable
         String error = state == org.virtualbox_7_3.MediumState.Inaccessible ? m.getLastAccessError() : "";
         return new MediumInfo(m.getId(), m.getName(), m.getLocation(), m.getDeviceType().name(), state.name(),
                               m.getFormat(), m.getLogicalSize(), m.getSize(), m.getType().name(), m.getReadOnly(),
-                              Objects.requireNonNullElse(error, ""), List.copyOf(users), now, children);
+                              Objects.requireNonNullElse(error, ""), List.copyOf(users), now, children,
+                              m.getMachineIds().size(), m.getVariant().contains(MediumVariant.Fixed),
+                              m.getParent() != null, Objects.requireNonNullElse(m.getDescription(), ""));
     }
 
     /** A registered medium by UUID; openMedium returns the registered object for a known id. */

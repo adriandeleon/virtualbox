@@ -63,6 +63,64 @@ public final class GroupMoves
         return changed;
     }
 
+    /** New group lists after renaming group "path" (with its subgroups) to newName. */
+    public static Map<String, List<String>> renameGroup(Map<String, List<String>> groups, String path, String newName)
+    {
+        String parent = path.substring(0, Math.max(path.lastIndexOf('/'), 0));
+        String target = (parent.isEmpty() ? "" : parent) + "/" + newName;
+        return mapGroups(groups, g -> rebase(g, path, target));
+    }
+
+    /**
+     * New group lists after Ungroup on "path": its machines and subgroups move
+     * one level up, into the group that held it.
+     */
+    public static Map<String, List<String>> ungroup(Map<String, List<String>> groups, String path)
+    {
+        int slash = path.lastIndexOf('/');
+        String parent = slash <= 0 ? "/" : path.substring(0, slash);
+        return mapGroups(groups, g ->
+        {
+            if (g.equals(path))
+                return parent;
+            if (g.startsWith(path + "/"))
+                return (parent.equals("/") ? "" : parent) + g.substring(path.length());
+            return g;
+        });
+    }
+
+    /**
+     * Why newName cannot replace the last part of group path, in words, or null.
+     * Besides Main's rules, refuses the name of another group beside it: the
+     * two would merge, which a rename should not do silently.
+     */
+    public static String renameProblem(String path, String newName, Set<String> siblingNames, Set<String> machineNames)
+    {
+        String problem = nameProblem(newName, machineNames);
+        if (problem != null)
+            return problem;
+        String old = path.substring(path.lastIndexOf('/') + 1);
+        if (!newName.equals(old) && siblingNames.contains(newName))
+            return "There is already a group called " + newName + " here.";
+        return null;
+    }
+
+    private static Map<String, List<String>> mapGroups(Map<String, List<String>> groups,
+                                                       java.util.function.UnaryOperator<String> map)
+    {
+        Map<String, List<String>> changed = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> e : groups.entrySet())
+        {
+            Set<String> after = new LinkedHashSet<>();
+            for (String g : e.getValue())
+                after.add(map.apply(g));
+            List<String> list = List.copyOf(after);
+            if (!list.equals(e.getValue()))
+                changed.put(e.getKey(), list);
+        }
+        return changed;
+    }
+
     /** Where group "path" ends up when moved into "toParent". */
     public static String movedPath(String path, String toParent)
     {

@@ -39,6 +39,10 @@
         <vboxfx.snapshotDelayMs>1500</vboxfx.snapshotDelayMs>
         <vboxfx.snapshotOva></vboxfx.snapshotOva>
         <vboxfx.snapshotDrop></vboxfx.snapshotDrop>
+        <vboxfx.snapshotIso></vboxfx.snapshotIso>
+        <vboxfx.snapshotInstall></vboxfx.snapshotInstall>
+        <vboxfx.snapshotGroups></vboxfx.snapshotGroups>
+        <vboxfx.snapshotStorage></vboxfx.snapshotStorage>
         <vboxfx.trace>false</vboxfx.trace>
     </properties>
 
@@ -130,6 +134,10 @@
                         <argument>-Dvboxfx.snapshotDelayMs=${vboxfx.snapshotDelayMs}</argument>
                         <argument>-Dvboxfx.snapshotOva=${vboxfx.snapshotOva}</argument>
                         <argument>-Dvboxfx.snapshotDrop=${vboxfx.snapshotDrop}</argument>
+                        <argument>-Dvboxfx.snapshotIso=${vboxfx.snapshotIso}</argument>
+                        <argument>-Dvboxfx.snapshotInstall=${vboxfx.snapshotInstall}</argument>
+                        <argument>-Dvboxfx.snapshotGroups=${vboxfx.snapshotGroups}</argument>
+                        <argument>-Dvboxfx.snapshotStorage=${vboxfx.snapshotStorage}</argument>
                         <argument>-Dvboxfx.trace=${vboxfx.trace}</argument>
                         <argument>--module-path</argument>
                         <modulepath/>

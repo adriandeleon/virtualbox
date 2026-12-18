@@ -1,10 +1,12 @@
 package org.vboxfx.model;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -205,6 +207,118 @@ public final class GroupDefinitions
             store(target, merged, changed);
         }
         return changed;
+    }
+
+    /**
+     * Renames subgroup oldName of parentPath to newName: its entry keeps its
+     * place and open flag, and its stored layout (and its subgroups') moves
+     * to the new path.
+     *
+     * @param parentCurrent the parent's children as the tree shows them now
+     * @return the extradata values that change; an emptied key has the value ""
+     */
+    public Map<String, String> renameGroup(String parentPath, List<Child> parentCurrent, String oldName, String newName)
+    {
+        Map<String, String> changed = new LinkedHashMap<>(changedValues(Map.of(parentPath, parentCurrent)));
+        List<String> after = new ArrayList<>(lists.getOrDefault(parentPath, List.of()));
+        int at = indexOfGroup(after, oldName);
+        if (at >= 0)
+        {
+            Matcher m = ENTRY.matcher(after.get(at));
+            m.matches();
+            after.set(at, "g" + m.group(2) + "=" + newName);
+            store(parentPath, after, changed);
+        }
+        String from = child(parentPath, oldName);
+        changed.putAll(moveGroup(from, child(parentPath, newName)));
+        return changed;
+    }
+
+    /**
+     * Takes group groupName out of parentPath and puts its children where it
+     * was, as the Qt manager's Ungroup does. Children the parent already has
+     * keep their place there; subgroups of the same name merge.
+     *
+     * @param parentCurrent the parent's children as the tree shows them now
+     * @param groupCurrent  the group's children as the tree shows them now
+     * @return the extradata values that change; an emptied key has the value ""
+     */
+    public Map<String, String> ungroup(String parentPath, List<Child> parentCurrent, String groupName,
+                                       List<Child> groupCurrent)
+    {
+        String path = child(parentPath, groupName);
+        Map<String, String> changed = new LinkedHashMap<>(
+                changedValues(Map.of(parentPath, parentCurrent, path, groupCurrent)));
+        List<String> parent = new ArrayList<>(lists.getOrDefault(parentPath, List.of()));
+        List<String> inner = lists.getOrDefault(path, List.of());
+        int at = indexOfGroup(parent, groupName);
+        if (at >= 0)
+            parent.remove(at);
+        int pos = at < 0 ? parent.size() : at;
+        for (String e : inner)
+        {
+            Matcher m = ENTRY.matcher(e);
+            boolean known = m.matches() && ("g".equals(m.group(1)) ? indexOfGroup(parent, m.group(3)) >= 0
+                                                                     : indexOfMachine(parent, m.group(3)) >= 0);
+            if (!known)
+                parent.add(pos++, e);
+        }
+        store(parentPath, parent, changed);
+        for (String e : inner)
+        {
+            Matcher m = ENTRY.matcher(e);
+            if (m.matches() && "g".equals(m.group(1)))
+                changed.putAll(moveGroup(child(path, m.group(3)), child(parentPath, m.group(3))));
+        }
+        lists.remove(path);
+        changed.put(KEY_PREFIX + path, "");
+        return changed;
+    }
+
+    /**
+     * Sorts group path as the Qt manager's Sort does: subgroups by name, then
+     * machines by name (only this level). Entries this app does not
+     * understand go last, in their order.
+     *
+     * @param current     the group's children as the tree shows them now
+     * @param machineName a machine's name by its UUID
+     */
+    public Map<String, String> sort(String path, List<Child> current, Function<String, String> machineName)
+    {
+        Map<String, String> changed = new LinkedHashMap<>(changedValues(Map.of(path, current)));
+        List<String> groups = new ArrayList<>(), machines = new ArrayList<>(), other = new ArrayList<>();
+        for (String e : lists.getOrDefault(path, List.of()))
+        {
+            Matcher m = ENTRY.matcher(e);
+            if (m.matches() && "g".equals(m.group(1)))
+                groups.add(e);
+            else if (m.matches() && "m".equals(m.group(1)))
+                machines.add(e);
+            else
+                other.add(e);
+        }
+        Comparator<String> byName = String.CASE_INSENSITIVE_ORDER;
+        groups.sort(Comparator.comparing(GroupDefinitions::entryName, byName));
+        machines.sort(Comparator.comparing((String e) -> {
+            String n = machineName.apply(entryName(e));
+            return n == null ? "" : n;
+        }, byName));
+        List<String> after = new ArrayList<>(groups);
+        after.addAll(machines);
+        after.addAll(other);
+        if (!after.equals(lists.getOrDefault(path, List.of())))
+            store(path, after, changed);
+        return changed;
+    }
+
+    private static String entryName(String entry)
+    {
+        return entry.substring(entry.indexOf('=') + 1);
+    }
+
+    private static String child(String parentPath, String name)
+    {
+        return parentPath.equals("/") ? "/" + name : parentPath + "/" + name;
     }
 
     private void store(String path, List<String> entries, Map<String, String> changed)

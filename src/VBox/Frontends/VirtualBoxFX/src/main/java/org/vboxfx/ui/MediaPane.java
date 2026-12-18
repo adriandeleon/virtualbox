@@ -19,6 +19,7 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.SplitPane;
@@ -26,6 +27,7 @@ import javafx.scene.control.Spinner;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
+import javafx.scene.control.Tooltip;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeTableCell;
 import javafx.scene.control.TreeTableColumn;
@@ -33,9 +35,11 @@ import javafx.scene.control.TreeTableView;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 import javafx.stage.Window;
+import javafx.util.StringConverter;
 
 import atlantafx.base.theme.Styles;
 import org.kordamp.ikonli.Ikon;
@@ -50,12 +54,26 @@ import org.vboxfx.model.ToolsCheck;
  * The Media tab: registered hard disks, optical and floppy images, like the
  * Qt Virtual Media Manager. Differencing disks made by snapshots are shown
  * under their parent. A medium can be removed only once nothing uses it;
- * Release detaches it from the current state of every machine first.
+ * Release detaches it from the current state of every machine first. Disks
+ * can be copied (to VDI, VMDK or VHD), moved, compacted (VDI and VHD) and
+ * resized; any medium's type and description are edited in the details.
  */
 final class MediaPane extends ToolsWindow.ToolPane
 {
     private static final long MB = 1024L * 1024;
     private static final long GB = 1024 * MB;
+
+    /** MediumType names as the Qt GUI shows them. */
+    private static final java.util.Map<String, String> TYPES = java.util.Map.of(
+            "Normal", "Normal", "Immutable", "Immutable", "Writethrough", "Writethrough", "Shareable", "Shareable",
+            "MultiAttach", "Multi-attach", "Readonly", "Read-only");
+    private static final java.util.Map<String, String> TYPE_NOTES = java.util.Map.of(
+            "Normal", "Snapshots record its changes.",
+            "Immutable", "Changes are thrown away when the machine powers off.",
+            "Writethrough", "Snapshots leave it out: changes are always kept.",
+            "Shareable", "Several machines may use it at once.",
+            "MultiAttach", "Several machines use it, each with its own changes.",
+            "Readonly", "Machines can only read it.");
 
     private enum Kind
     {
@@ -93,7 +111,10 @@ final class MediaPane extends ToolsWindow.ToolPane
 
     private final Button addBtn = button("Add…", Material2OutlinedAL.ADD, this::add);
     private final Button createBtn = button("Create…", Material2OutlinedMZ.NOTE_ADD, this::create);
+    private final Button copyBtn = button("Copy…", Material2OutlinedAL.CONTENT_COPY, this::copy);
+    private final Button moveBtn = button("Move…", Material2OutlinedMZ.MOVE_TO_INBOX, this::move);
     private final Button resizeBtn = button("Resize…", Material2OutlinedMZ.OPEN_IN_FULL, this::resize);
+    private final Button compactBtn = button("Compact…", Material2OutlinedMZ.UNFOLD_LESS, this::compact);
     private final Button releaseBtn = button("Release…", Material2OutlinedAL.LINK_OFF, this::release);
     private final Button removeBtn = button("Remove…", Material2OutlinedAL.DELETE, this::remove);
 
@@ -125,10 +146,13 @@ final class MediaPane extends ToolsWindow.ToolPane
             kind = (Kind) now.getUserData();
             show(null);
         });
-        Button refreshBtn = button("Refresh", Material2OutlinedMZ.REFRESH, this::refresh);
+        Button refreshBtn = button(null, Material2OutlinedMZ.REFRESH, this::refresh);
+        refreshBtn.getStyleClass().add(Styles.BUTTON_ICON);
+        refreshBtn.setTooltip(new Tooltip("Read the list again"));
         HBox kindRow = new HBox(kindBox);
         kindRow.setPadding(new Insets(0, 12, 10, 12));
-        setTop(new VBox(ToolsWindow.toolbar(addBtn, createBtn, resizeBtn, releaseBtn, removeBtn, null, refreshBtn),
+        setTop(new VBox(ToolsWindow.toolbar(addBtn, createBtn, copyBtn, moveBtn, resizeBtn, compactBtn, releaseBtn,
+                                            removeBtn, null, refreshBtn),
                         kindRow));
 
         TreeTableColumn<MediumInfo, MediumInfo> name = new TreeTableColumn<>("Name");
@@ -256,8 +280,12 @@ final class MediaPane extends ToolsWindow.ToolPane
     {
         Optional<MediumInfo> sel = selected();
         boolean disks = kind == Kind.HARD_DISK;
+        boolean usable = sel.isPresent() && !inaccessible(sel.get());
         createBtn.setDisable(!disks);
-        resizeBtn.setDisable(!(disks && sel.isPresent() && !inaccessible(sel.get())));
+        copyBtn.setDisable(!(disks && usable));
+        moveBtn.setDisable(!usable);
+        resizeBtn.setDisable(!(disks && usable));
+        compactBtn.setDisable(!(disks && usable && ToolsCheck.canCompact(sel.get().format())));
         releaseBtn.setDisable(!(sel.isPresent() && sel.get().attachedNow()));
         removeBtn.setDisable(!(sel.isPresent() && !sel.get().inUse()));
 
@@ -267,8 +295,50 @@ final class MediaPane extends ToolsWindow.ToolPane
         MediumInfo m = sel.get();
         int row = 0;
         ToolsWindow.row(details, row++, "Location", value(m.location()));
-        String type = m.type() + " · " + m.format() + (m.readOnly() ? " · read-only" : "");
-        ToolsWindow.row(details, row++, "Type", value(type));
+        String format = m.format() + (disks ? m.fixed() ? " · pre-allocated" : " · dynamically allocated" : "")
+                        + (m.differencing() ? " · differencing (snapshot)" : "") + (m.readOnly() ? " · read-only" : "");
+        ToolsWindow.row(details, row++, "Format", value(format));
+
+        /* Type and description, applied together; the type list says why Main would refuse a choice. */
+        ComboBox<String> type = new ComboBox<>();
+        type.getItems().setAll(ToolsCheck.mediumTypes(m.deviceType()));
+        if (!type.getItems().contains(m.type()))
+            type.getItems().add(0, m.type());
+        type.setValue(m.type());
+        type.setConverter(new StringConverter<>()
+        {
+            @Override public String toString(String t) { return t == null ? "" : TYPES.getOrDefault(t, t); }
+            @Override public String fromString(String t) { return t; }
+        });
+        type.setDisable(type.getItems().size() < 2 || inaccessible(m));
+        TextField description = new TextField(m.description());
+        description.setPromptText("None");
+        description.setDisable(inaccessible(m));
+        Button apply = new Button("Apply", Icons.of(Material2OutlinedAL.CHECK));
+        Label why = ToolsWindow.note("");
+        why.setWrapText(true);
+        Runnable check = () ->
+        {
+            String problem = type.getValue().equals(m.type()) ? ""
+                             : ToolsCheck.typeProblem(m.deviceType(), type.getValue(), m.machineCount(),
+                                                      !m.children().isEmpty(), m.fixed(), m.differencing());
+            why.setText(problem.isEmpty() ? TYPE_NOTES.getOrDefault(type.getValue(), "") : problem);
+            why.getStyleClass().removeAll(Styles.DANGER);
+            if (!problem.isEmpty())
+                why.getStyleClass().add(Styles.DANGER);
+            boolean changed = !type.getValue().equals(m.type()) || !description.getText().equals(m.description());
+            apply.setDisable(!changed || !problem.isEmpty());
+        };
+        type.valueProperty().addListener(o -> check.run());
+        description.textProperty().addListener(o -> check.run());
+        check.run();
+        apply.setOnAction(e -> after(runner.run("Changing " + m.name(),
+                                                p -> client.setMediumProperties(m.id(), m.deviceType(),
+                                                                                type.getValue(),
+                                                                                description.getText()))));
+        ToolsWindow.row(details, row++, "Type", new HBox(10, type, why));
+        HBox.setHgrow(description, Priority.ALWAYS);
+        ToolsWindow.row(details, row++, "Description", new HBox(10, description, apply));
         ToolsWindow.row(details, row++, "Attached to", value(m.attachedTo().isEmpty()
                                                              ? "Not attached" : String.join(", ", m.attachedTo())));
         ToolsWindow.row(details, row++, "UUID", value(m.id()));
@@ -344,6 +414,115 @@ final class MediaPane extends ToolsWindow.ToolPane
                                                          exists(path.getText())),
                                 () -> new NewDisk(path.getText().strip(), size.getValue() * GB, fixed.isSelected()),
                                 path.textProperty(), size.valueProperty());
+    }
+
+    /** What the Copy dialog gives back. */
+    record DiskCopy(String path, boolean fixed) {}
+
+    private void copy()
+    {
+        MediumInfo m = selected().orElseThrow();
+        copyDialog(m).showAndWait().ifPresent(c -> after(runner.run(
+                "Copying " + m.name() + " to " + new File(c.path()).getName(),
+                p -> client.copyMedium(m.id(), c.path(), ToolsCheck.formatFor(c.path()), c.fixed(), p))));
+    }
+
+    Dialog<DiskCopy> copyDialog(MediumInfo m)
+    {
+        File source = new File(m.location());
+        String base = source.getName().replaceFirst("\\.[^.]*$", "");
+        File proposed = new File(source.getParentFile(), base + "_copy.vdi");
+        for (int i = 2; proposed.exists(); i++)
+            proposed = new File(source.getParentFile(), base + "_copy" + i + ".vdi");
+        TextField path = new TextField(proposed.getPath());
+        Button browse = browseButton(path, "Copy " + m.name() + " to", true);
+        HBox.setHgrow(path, Priority.ALWAYS);
+        CheckBox fixed = new CheckBox("Pre-allocate the full size (" + size(m.logicalSize()) + ")");
+        GridPane g = ToolsWindow.grid();
+        ToolsWindow.row(g, 0, "Disk", new Label(m.name() + "  ·  " + size(m.logicalSize())));
+        ToolsWindow.row(g, 1, "Copy to", new HBox(8, path, browse));
+        ToolsWindow.row(g, 2, "", fixed);
+        ToolsWindow.row(g, 3, "", ToolsWindow.note(
+                "The format follows the extension: .vdi (VirtualBox), .vmdk (VMware), .vhd (Hyper-V). "
+                + (m.differencing() ? "This snapshot image is copied with its parents merged into one disk. " : "")
+                + "The copy is a new disk with its own UUID; it is not attached to any machine."));
+        return ToolsWindow.form(window(), "Copy Hard Disk", Material2OutlinedAL.CONTENT_COPY, "Copy", g,
+                                () -> ToolsCheck.copy(path.getText(), m.location(), exists(path.getText())),
+                                () -> new DiskCopy(path.getText().strip(), fixed.isSelected()), path.textProperty());
+    }
+
+    private void move()
+    {
+        MediumInfo m = selected().orElseThrow();
+        moveDialog(m).showAndWait().ifPresent(to -> after(runner.run(
+                "Moving " + m.name() + " to " + new File(to).getParent(),
+                p -> client.moveMedium(m.id(), m.deviceType(), to, p))));
+    }
+
+    Dialog<String> moveDialog(MediumInfo m)
+    {
+        TextField path = new TextField(m.location());
+        Button browse = browseButton(path, "Move " + m.name() + " to", false);
+        HBox.setHgrow(path, Priority.ALWAYS);
+        GridPane g = ToolsWindow.grid();
+        ToolsWindow.row(g, 0, "Now", new Label(m.location()));
+        ToolsWindow.row(g, 1, "Move to", new HBox(8, path, browse));
+        ToolsWindow.row(g, 2, "", ToolsWindow.note(
+                "The file is moved or renamed; machines using it keep it. Main refuses while one of them runs."));
+        return ToolsWindow.form(window(), "Move " + (kind == Kind.HARD_DISK ? "Hard Disk" : "Image"),
+                                Material2OutlinedMZ.MOVE_TO_INBOX, "Move", g,
+                                () ->
+                                {
+                                    /* Unchanged is not a mistake yet: Move just waits for a new path. */
+                                    if (path.getText().strip().equals(m.location()))
+                                        return List.of();
+                                    File to = new File(path.getText().strip());
+                                    return ToolsCheck.move(path.getText(), m.location(), exists(path.getText()),
+                                                           to.getParentFile() != null
+                                                           && to.getParentFile().isDirectory());
+                                },
+                                () -> !path.getText().strip().equals(m.location()),
+                                () -> path.getText().strip(), path.textProperty());
+    }
+
+    private void compact()
+    {
+        MediumInfo m = selected().orElseThrow();
+        if (ToolsWindow.confirm(window(), Material2OutlinedMZ.UNFOLD_LESS, "Compact", "Compact " + m.name() + "?",
+                                "Blocks the guest filled with zeros are given back to the host, so the file "
+                                + "shrinks; its virtual size stays " + size(m.logicalSize()) + ". Zero the free "
+                                + "space inside the guest first (zerofree on Linux, sdelete -z on Windows). "
+                                + "Main refuses while a running machine uses the disk.", "Compact"))
+            after(runner.run("Compacting " + m.name(), p -> client.compactMedium(m.id(), p)));
+    }
+
+    /** A Browse button that puts a chosen file (to save, with the disk filters if disks) into path. */
+    private Button browseButton(TextField path, String title, boolean diskFormats)
+    {
+        Button browse = new Button("Browse…", Icons.of(Material2OutlinedAL.FOLDER_OPEN));
+        browse.setOnAction(e ->
+        {
+            FileChooser chooser = new FileChooser();
+            chooser.setTitle(title);
+            if (diskFormats)
+                chooser.getExtensionFilters().addAll(new FileChooser.ExtensionFilter("VirtualBox (VDI)", "*.vdi"),
+                                                     new FileChooser.ExtensionFilter("VMware (VMDK)", "*.vmdk"),
+                                                     new FileChooser.ExtensionFilter("Hyper-V (VHD)", "*.vhd"));
+            File current = new File(path.getText().strip());
+            if (current.getParentFile() != null && current.getParentFile().isDirectory())
+                chooser.setInitialDirectory(current.getParentFile());
+            chooser.setInitialFileName(current.getName());
+            File f = chooser.showSaveDialog(window());
+            if (f != null)
+                path.setText(f.getPath());
+        });
+        return browse;
+    }
+
+    /** The selected medium; used by DevCapture. */
+    Optional<MediumInfo> selectedForCapture()
+    {
+        return selected();
     }
 
     private void resize()
@@ -465,6 +644,7 @@ final class MediaPane extends ToolsWindow.ToolPane
     {
         Button b = new Button(text, Icons.of(icon));
         b.getStyleClass().add(Styles.FLAT);
+        b.setMinWidth(Region.USE_PREF_SIZE); /* Ten buttons: none gives up its label. */
         b.setOnAction(e -> action.run());
         return b;
     }

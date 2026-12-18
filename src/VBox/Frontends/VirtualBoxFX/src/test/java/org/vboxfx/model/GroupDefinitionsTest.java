@@ -128,4 +128,63 @@ class GroupDefinitionsTest
         assertEquals(-1, d.machinePosition("/Lab", A));
         assertEquals(Boolean.FALSE, d.isOpened("/Work/Lab", "Linux"));
     }
+
+    private static GroupDefinitions lab()
+    {
+        Map<String, String> ed = new LinkedHashMap<>();
+        ed.put("GUI/GroupDefinitions/", "go=Lab,m=" + B + ",g=Old");
+        ed.put("GUI/GroupDefinitions/Lab", "g=Inner,m=" + A);
+        ed.put("GUI/GroupDefinitions/Lab/Inner", "m=" + C);
+        return GroupDefinitions.parse(ed);
+    }
+
+    private static final String C = "0bd5c4f4-6d1c-4b5e-9a35-6b3c7c1b2d11";
+
+    @Test
+    void aRenamedGroupKeepsItsPlaceAndLayout()
+    {
+        GroupDefinitions d = lab();
+        List<Child> top = List.of(new Child(true, "Lab", true), new Child(true, "Old", false), new Child(false, B, false));
+        Map<String, String> changed = d.renameGroup("/", top, "Lab", "Bench");
+        assertEquals("go=Bench,m=" + B + ",g=Old", changed.get("GUI/GroupDefinitions/"));
+        assertEquals("", changed.get("GUI/GroupDefinitions/Lab"));
+        assertEquals("g=Inner,m=" + A, changed.get("GUI/GroupDefinitions/Bench"));
+        assertEquals("m=" + C, changed.get("GUI/GroupDefinitions/Bench/Inner"));
+        assertEquals("", changed.get("GUI/GroupDefinitions/Lab/Inner"));
+        assertEquals(0, d.groupPosition("/", "Bench"));
+        assertTrue(d.isOpened("/", "Bench"));
+    }
+
+    @Test
+    void ungroupPutsTheChildrenWhereTheGroupWas()
+    {
+        GroupDefinitions d = lab();
+        List<Child> top = List.of(new Child(true, "Lab", true), new Child(true, "Old", false), new Child(false, B, false));
+        List<Child> labShown = List.of(new Child(true, "Inner", false), new Child(false, A, false));
+        Map<String, String> changed = d.ungroup("/", top, "Lab", labShown);
+        assertEquals("g=Inner,m=" + A + ",m=" + B + ",g=Old", changed.get("GUI/GroupDefinitions/"));
+        assertEquals("", changed.get("GUI/GroupDefinitions/Lab"));
+        assertEquals("m=" + C, changed.get("GUI/GroupDefinitions/Inner"));
+        assertEquals("", changed.get("GUI/GroupDefinitions/Lab/Inner"));
+
+        /* A machine the parent already lists keeps its place there. */
+        GroupDefinitions e = lab();
+        List<Child> labWithB = List.of(new Child(true, "Inner", false), new Child(false, A, false),
+                                       new Child(false, B, false));
+        assertEquals("g=Inner,m=" + A + ",m=" + B + ",g=Old",
+                     e.ungroup("/", top, "Lab", labWithB).get("GUI/GroupDefinitions/"));
+    }
+
+    @Test
+    void sortPutsGroupsThenMachinesInNameOrder()
+    {
+        GroupDefinitions d = lab();
+        Map<String, String> names = Map.of(A, "zeta", B, "Alpha", C, "beta");
+        List<Child> top = List.of(new Child(true, "Lab", true), new Child(false, B, false),
+                                  new Child(true, "Old", false), new Child(false, C, false), new Child(false, A, false));
+        Map<String, String> changed = d.sort("/", top, names::get);
+        assertEquals("go=Lab,g=Old,m=" + B + ",m=" + C + ",m=" + A, changed.get("GUI/GroupDefinitions/"));
+        /* Sorting again changes nothing more. */
+        assertTrue(d.sort("/", top, names::get).isEmpty());
+    }
 }

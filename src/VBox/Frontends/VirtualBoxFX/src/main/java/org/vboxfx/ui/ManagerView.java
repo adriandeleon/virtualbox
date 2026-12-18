@@ -66,6 +66,7 @@ import org.vboxfx.api.ApplianceInfo;
 import org.vboxfx.api.CloneSpec;
 import org.vboxfx.api.ExportSpec;
 import org.vboxfx.api.GlobalPreferences;
+import org.vboxfx.api.NewVmSpec;
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.SettingsOptions;
@@ -89,6 +90,7 @@ public final class ManagerView extends BorderPane
 
     private final VmListModel model = new VmListModel();
     private final MachineTree tree = new MachineTree(model);
+    private final atlantafx.base.controls.CustomTextField search = new atlantafx.base.controls.CustomTextField();
     private final DetailsPane details = new DetailsPane();
     private final SnapshotsPane snapshots;
     private final OperationsPane operations = new OperationsPane();
@@ -174,9 +176,18 @@ public final class ManagerView extends BorderPane
         createFirst.setOnAction(e -> newVm());
         javafx.scene.layout.VBox emptyBox = new javafx.scene.layout.VBox(12, none, createFirst);
         emptyBox.setAlignment(Pos.CENTER);
-        StackPane treeHolder = new StackPane(tree, emptyBox);
+        Label noMatch = new Label("No machine matches", Icons.of(Material2OutlinedMZ.SEARCH_OFF, 32));
+        noMatch.setContentDisplay(javafx.scene.control.ContentDisplay.TOP);
+        noMatch.getStyleClass().addAll(Styles.TEXT_MUTED, "empty-state");
+        noMatch.setMouseTransparent(true);
+        StackPane treeHolder = new StackPane(tree, emptyBox, noMatch);
         emptyBox.visibleProperty().bind(javafx.beans.binding.Bindings.isEmpty(model.items())
                                                                      .and(serverLabel.textProperty().isNotEqualTo("Connecting to VBoxSVC…")));
+        noMatch.visibleProperty().bind(tree.shownMachinesProperty().isEqualTo(0)
+                                           .and(search.textProperty().isNotEmpty())
+                                           .and(javafx.beans.binding.Bindings.isNotEmpty(model.items())));
+        javafx.scene.layout.VBox treeColumn = new javafx.scene.layout.VBox(searchBar(), treeHolder);
+        javafx.scene.layout.VBox.setVgrow(treeHolder, javafx.scene.layout.Priority.ALWAYS);
 
         Tab detailsTab = new Tab("Details", details);
         detailsTab.setGraphic(Icons.of(Material2OutlinedAL.INFO));
@@ -186,7 +197,7 @@ public final class ManagerView extends BorderPane
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         tabs.getStyleClass().add(Styles.TABS_CLASSIC);
 
-        SplitPane split = new SplitPane(treeHolder, tabs);
+        SplitPane split = new SplitPane(treeColumn, tabs);
         split.setDividerPositions(0.3);
         setCenter(split);
 
@@ -417,18 +428,28 @@ public final class ManagerView extends BorderPane
     {
         if (client == null)
             return;
-        prepareNewVmDialog().thenAccept(dialog -> dialog.showAndWait().ifPresent(spec ->
-                run("Creating " + spec.name(), null, p -> client.createVm(spec, p))
-                        .thenAccept(id -> client.machine(id).thenAcceptAsync(info ->
-                        {
-                            model.upsert(info);
-                            tree.select(GroupDefinitions.itemDefinition(false, id));
-                        }, Platform::runLater))))
+        prepareNewVmDialog().thenAccept(dialog -> dialog.showAndWait().ifPresent(this::create))
                 .exceptionally(t ->
                 {
                     Platform.runLater(() -> showError("Could not read the guest OS types", t));
                     return null;
                 });
+    }
+
+    /** Creates what the New VM dialog asked for; package-private for DevCapture. */
+    void create(NewVmSpec spec)
+    {
+        run(spec.unattended() == null ? "Creating " + spec.name() : "Preparing to install " + spec.name(),
+            null, p -> client.createVm(spec, p))
+                .thenAccept(id -> client.machine(id).thenAcceptAsync(info ->
+                {
+                    model.upsert(info);
+                    tree.select(GroupDefinitions.itemDefinition(false, id));
+                    /* As the Qt manager does: an unattended installation starts at once. */
+                    if (spec.unattended() != null)
+                        run("Starting " + spec.name(), model.get(id),
+                            p -> client.start(id, spec.unattended().headless() ? "headless" : "gui", p));
+                }, Platform::runLater));
     }
 
     /* ------------------------------------------------------------------ */
@@ -537,10 +558,23 @@ public final class ManagerView extends BorderPane
                 return;
             }
             MachineSettings before = dialog.original();
-            dialog.showAndWait().filter(after -> !after.equals(before)).ifPresent(after ->
-                    run("Saving the settings of " + name, vm, p -> client.applySettings(vm.id(), before, after))
-                            .thenRun(() -> refetch(vm.id())));
+            dialog.showAndWait().filter(after -> !after.equals(before)).ifPresent(after -> saveSettings(vm, before,
+                                                                                                       after));
         }));
+    }
+
+    /** Saves the Settings dialog's changes in the Activity panel, then rereads the machine. */
+    CompletableFuture<Void> saveSettings(VmItem vm, MachineSettings before, MachineSettings after)
+    {
+        return run("Saving the settings of " + vm.nameProperty().get(), vm,
+                   p -> client.applySettings(vm.id(), before, after))
+                .thenRun(() -> refetch(vm.id()));
+    }
+
+    /** The machine called name, or null; used by DevCapture. */
+    VmItem machineNamed(String name)
+    {
+        return model.items().stream().filter(i -> i.nameProperty().get().equals(name)).findFirst().orElse(null);
     }
 
     /** Reads what the Settings dialog needs from VBoxSVC; completes on the FX thread. */
@@ -566,7 +600,8 @@ public final class ManagerView extends BorderPane
                      {
                          Set<String> names = model.items().stream().map(i -> i.nameProperty().get().toLowerCase())
                                                   .collect(Collectors.toSet());
-                         return new NewVmDialog(getScene().getWindow(), e.getKey(), e.getValue(), names);
+                         return new NewVmDialog(getScene().getWindow(), e.getKey(), e.getValue(), names,
+                                                client::detectIso);
                      }, Platform::runLater);
     }
 
@@ -818,6 +853,160 @@ public final class ManagerView extends BorderPane
                                                                  null, false, false)));
     }
 
+    /* ------------------------------------------------------------------ */
+    /* Search, rename, ungroup, sort                                      */
+    /* ------------------------------------------------------------------ */
+
+    private javafx.scene.Node searchBar()
+    {
+        search.setPromptText("Search machines");
+        search.setLeft(Icons.of(Material2OutlinedMZ.SEARCH));
+        Button clear = new Button(null, Icons.of(Material2OutlinedAL.CLOSE));
+        clear.getStyleClass().addAll(Styles.BUTTON_ICON, Styles.FLAT, Styles.SMALL);
+        clear.setCursor(javafx.scene.Cursor.DEFAULT);
+        clear.setOnAction(e -> search.clear());
+        clear.visibleProperty().bind(search.textProperty().isNotEmpty());
+        clear.setTooltip(new javafx.scene.control.Tooltip("Show all machines (Esc)"));
+        search.setRight(clear);
+        search.setTooltip(new javafx.scene.control.Tooltip(
+                "Finds machines by name, OS type, state or group; every word must match"));
+        search.textProperty().subscribe(q -> tree.setFilter(q));
+        search.setOnKeyPressed(e ->
+        {
+            if (e.getCode() == javafx.scene.input.KeyCode.ESCAPE)
+            {
+                search.clear();
+                tree.requestFocus();
+                e.consume();
+            }
+            else if (e.getCode() == javafx.scene.input.KeyCode.ENTER || e.getCode() == javafx.scene.input.KeyCode.DOWN)
+            {
+                if (tree.selectedMachine() == null)
+                    tree.selectFirstMachine();
+                tree.requestFocus();
+                e.consume();
+            }
+        });
+        HBox bar = new HBox(search);
+        HBox.setHgrow(search, javafx.scene.layout.Priority.ALWAYS);
+        bar.setPadding(new Insets(6, 6, 6, 6));
+        bar.getStyleClass().add("search-bar");
+        return bar;
+    }
+
+    /** Ctrl+F: to the search field, with what is there selected. */
+    private void focusSearch()
+    {
+        search.requestFocus();
+        search.selectAll();
+    }
+
+    /** The group a Group menu action is about: the selected group, or for Sort the selected machine's group. */
+    private MachineTree.GroupNode selectedGroupNode()
+    {
+        return tree.selectedGroup();
+    }
+
+    private String sortTarget()
+    {
+        MachineTree.GroupNode g = tree.selectedGroup();
+        if (g != null)
+            return g.path();
+        return tree.selectedMachine() != null ? tree.selectedParentGroup() : null;
+    }
+
+    private Map<String, List<String>> currentGroups()
+    {
+        Map<String, List<String>> groups = new LinkedHashMap<>();
+        for (VmItem vm : model.items())
+            groups.put(vm.id(), vm.groupPaths());
+        return groups;
+    }
+
+    /** Asks for the group's new name; Main's rules and the names beside it are checked as it is typed. */
+    private void renameGroup(MachineTree.GroupNode g)
+    {
+        String parent = MachineTree.parentOf(g.path());
+        Set<String> siblings = tree.groupPaths().stream()
+                                   .filter(p -> !p.equals("/") && MachineTree.parentOf(p).equals(parent))
+                                   .map(p -> p.substring(p.lastIndexOf('/') + 1)).collect(Collectors.toSet());
+        TextField name = new TextField(g.name());
+        GridPane grid = ToolsWindow.grid();
+        ToolsWindow.row(grid, 0, "Name", name);
+        ToolsWindow.row(grid, 1, "", ToolsWindow.note("Every machine in " + groupLabel(g.path())
+                                                      + " and its subgroups is saved with the new name."));
+        Dialog<String> d = ToolsWindow.form(getScene().getWindow(), "Rename Group", Material2OutlinedAL.EDIT,
+                "Rename", grid,
+                () ->
+                {
+                    String problem = GroupMoves.renameProblem(g.path(), name.getText().strip(), siblings,
+                                                              machineNames());
+                    return problem == null ? List.of() : List.of(problem);
+                },
+                () -> name.getText().strip(), name.textProperty());
+        Platform.runLater(() -> { name.requestFocus(); name.selectAll(); });
+        d.showAndWait().filter(n -> !n.equals(g.name())).ifPresent(n -> renameGroup(g.path(), n));
+    }
+
+    /** Renames group path to newName; package-private for DevCapture. */
+    CompletableFuture<Void> renameGroup(String path, String newName)
+    {
+        String parent = MachineTree.parentOf(path);
+        String oldName = path.substring(path.lastIndexOf('/') + 1);
+        Map<String, List<String>> changes = GroupMoves.renameGroup(currentGroups(), path, newName);
+        GroupDefinitions defs = tree.definitions();
+        Map<String, String> layout = defs.renameGroup(parent, tree.layoutOf(parent), oldName, newName);
+        String target = parent.equals("/") ? "/" + newName : parent + "/" + newName;
+        return applyGroupChange("Renaming group " + oldName + " to " + newName, layout, changes,
+                                GroupDefinitions.itemDefinition(true, target));
+    }
+
+    /** Ungroup: the group's machines and subgroups move up into its parent, where it was. */
+    CompletableFuture<Void> ungroup(String path)
+    {
+        String parent = MachineTree.parentOf(path);
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        Map<String, List<String>> changes = GroupMoves.ungroup(currentGroups(), path);
+        GroupDefinitions defs = tree.definitions();
+        Map<String, String> layout = defs.ungroup(parent, tree.layoutOf(parent), name, tree.layoutOf(path));
+        return applyGroupChange("Ungrouping " + name, layout, changes, null);
+    }
+
+    /** Sorts group path's subgroups, then its machines, by name; only the stored order changes. */
+    CompletableFuture<Void> sortGroup(String path)
+    {
+        Map<String, String> names = new HashMap<>();
+        for (VmItem vm : model.items())
+            names.put(vm.id().toLowerCase(), vm.nameProperty().get());
+        GroupDefinitions defs = tree.definitions();
+        Map<String, String> layout = defs.sort(path, tree.layoutOf(path), id -> names.get(id.toLowerCase()));
+        return applyGroupChange("Sorting " + groupLabel(path), layout, Map.of(), null);
+    }
+
+    /**
+     * Shows a new layout at once and stores it (GUI/GroupDefinitions*), then
+     * saves each machine whose groups change, in the Activity panel. On a
+     * failure the tree is read again, to show where the machines really are.
+     *
+     * @param select an item definition to select once the machines moved, or null
+     */
+    private CompletableFuture<Void> applyGroupChange(String title, Map<String, String> layout,
+                                                     Map<String, List<String>> changes, String select)
+    {
+        tree.setDefinitions(tree.definitions()); /* A change of order shows at once. */
+        CompletableFuture<Void> saveLayout = client.setGlobalExtraData(layout);
+        if (changes.isEmpty())
+            return saveLayout;
+        return run(title, null, p -> saveLayout.thenCompose(v -> client.setGroups(changes, p)))
+                .whenComplete((v, t) -> Platform.runLater(() ->
+                {
+                    if (t != null)
+                        reload();
+                    else if (select != null)
+                        tree.select(select);
+                }));
+    }
+
     /**
      * Carries out a drop or a Move to Group: the new order is stored at once
      * (GUI/GroupDefinitions, as the Qt manager keeps it), then each machine
@@ -825,9 +1014,7 @@ public final class ManagerView extends BorderPane
      */
     CompletableFuture<Void> drop(MachineTree.Drop d)
     {
-        Map<String, List<String>> groups = new LinkedHashMap<>();
-        for (VmItem vm : model.items())
-            groups.put(vm.id(), vm.groupPaths());
+        Map<String, List<String>> groups = currentGroups();
         GroupDefinitions defs = tree.definitions();
         Map<String, String> layout = new LinkedHashMap<>();
         Map<String, List<String>> changes;
@@ -859,18 +1046,26 @@ public final class ManagerView extends BorderPane
         if (!d.copy() && !d.from().equals(d.to()))
             layout.putAll(defs.remove(d.from(), child));
         layout.putAll(defs.placeBefore(d.to(), tree.layoutOf(d.to()), child, d.before()));
-        tree.setDefinitions(defs); /* A change of order shows at once. */
-
-        CompletableFuture<Void> saveLayout = client.setGlobalExtraData(layout);
-        if (changes.isEmpty())
-            return saveLayout;
         String title = (d.copy() ? "Adding " : "Moving ") + what + " to " + groupLabel(d.to());
-        return run(title, null, p -> saveLayout.thenCompose(v -> client.setGroups(changes, p)))
-                .whenComplete((v, t) ->
-                {
-                    if (t != null)
-                        Platform.runLater(this::reload); /* Show where the machines really are. */
-                });
+        return applyGroupChange(title, layout, changes, null);
+    }
+
+    /** For DevCapture: one of search:TEXT, rename:/PATH=NAME, ungroup:/PATH, sort:/PATH. */
+    CompletableFuture<Void> groupOpForCapture(String op)
+    {
+        String arg = op.substring(op.indexOf(':') + 1);
+        return switch (op.substring(0, op.indexOf(':')))
+        {
+            case "search" ->
+            {
+                search.setText(arg);
+                yield CompletableFuture.completedFuture(null);
+            }
+            case "rename" -> renameGroup(arg.substring(0, arg.indexOf('=')), arg.substring(arg.indexOf('=') + 1));
+            case "ungroup" -> ungroup(arg);
+            case "sort" -> sortGroup(arg);
+            default -> CompletableFuture.failedFuture(new IllegalArgumentException(op));
+        };
     }
 
     /** For DevCapture: moves the machine called name into group "to", at the end, as a drop there would. */
@@ -958,6 +1153,24 @@ public final class ManagerView extends BorderPane
             fillMoveMenu(moveTo);
         });
 
+        MenuItem renameItem = new MenuItem("Rename Group…", Icons.of(Material2OutlinedAL.EDIT));
+        renameItem.setAccelerator(KeyCombination.keyCombination("F2"));
+        renameItem.setOnAction(e -> { if (selectedGroupNode() != null) renameGroup(selectedGroupNode()); });
+        MenuItem ungroupItem = new MenuItem("Ungroup", Icons.of(Material2OutlinedAL.FOLDER_OPEN));
+        ungroupItem.setOnAction(e -> { if (selectedGroupNode() != null) ungroup(selectedGroupNode().path()); });
+        MenuItem sortItem = new MenuItem("Sort", Icons.of(Material2OutlinedMZ.SORT_BY_ALPHA));
+        sortItem.setOnAction(e -> { if (sortTarget() != null) sortGroup(sortTarget()); });
+        MenuItem searchItem = new MenuItem("Search", Icons.of(Material2OutlinedMZ.SEARCH));
+        searchItem.setAccelerator(KeyCombination.keyCombination("Shortcut+F"));
+        searchItem.setOnAction(e -> focusSearch());
+        Menu groupMenu = new Menu("Group", null, renameItem, ungroupItem, new SeparatorMenuItem(), sortItem,
+                                  searchItem);
+        groupMenu.setOnShowing(e -> updateGroupItems(renameItem, ungroupItem, sortItem));
+        /* Accelerators fire without the menu being shown: check again there. */
+        updateGroupItems(renameItem, ungroupItem, sortItem);
+        tree.getSelectionModel().selectedItemProperty().subscribe(i -> updateGroupItems(renameItem, ungroupItem,
+                                                                                         sortItem));
+
         Menu toolsMenu = new Menu("Tools", null, toolItems(true).toArray(MenuItem[]::new));
 
         CheckMenuItem dark = new CheckMenuItem("Dark Theme");
@@ -972,7 +1185,7 @@ public final class ManagerView extends BorderPane
         about.setOnAction(e -> showAbout());
         Menu help = new Menu("Help", null, about);
 
-        MenuBar bar = new MenuBar(file, machine, toolsMenu, view, help);
+        MenuBar bar = new MenuBar(file, machine, groupMenu, toolsMenu, view, help);
         bar.getStyleClass().add("app-menu-bar");
         return bar;
     }
@@ -1047,6 +1260,21 @@ public final class ManagerView extends BorderPane
         a.showAndWait();
     }
 
+    /**
+     * Rename and Ungroup need a group whose machines can all change groups now
+     * (Main refuses running ones; the Qt manager disables these then too).
+     * Sort only changes the stored order, so it is always possible. None of
+     * them while searching: the tree does not show the whole group then.
+     */
+    private void updateGroupItems(MenuItem rename, MenuItem ungroup, MenuItem sort)
+    {
+        MachineTree.GroupNode g = selectedGroupNode();
+        boolean editable = g != null && client != null && !tree.isFiltered() && canMove(g);
+        rename.setDisable(!editable);
+        ungroup.setDisable(!editable);
+        sort.setDisable(client == null || tree.isFiltered() || sortTarget() == null);
+    }
+
     private ContextMenu buildContextMenu()
     {
         MenuItem start = new MenuItem("Start", Icons.of(Material2OutlinedMZ.PLAY_ARROW));
@@ -1062,10 +1290,27 @@ public final class ManagerView extends BorderPane
         MenuItem showLog = new MenuItem("Show Log…", Icons.of(Material2OutlinedAL.ARTICLE));
         showLog.setOnAction(e -> withLogMachine(this::showLog));
         Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
+        MenuItem renameItem = new MenuItem("Rename Group…", Icons.of(Material2OutlinedAL.EDIT));
+        renameItem.setOnAction(e -> { if (selectedGroupNode() != null) renameGroup(selectedGroupNode()); });
+        MenuItem ungroupItem = new MenuItem("Ungroup", Icons.of(Material2OutlinedAL.FOLDER_OPEN));
+        ungroupItem.setOnAction(e -> { if (selectedGroupNode() != null) ungroup(selectedGroupNode().path()); });
+        MenuItem sortItem = new MenuItem("Sort", Icons.of(Material2OutlinedMZ.SORT_BY_ALPHA));
+        sortItem.setOnAction(e -> { if (sortTarget() != null) sortGroup(sortTarget()); });
+        List<MenuItem> machineItems = List.of(start, settings, clone, snapshot, moveTo, showLog, remove);
+        List<MenuItem> groupItems = List.of(renameItem, ungroupItem);
         ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, clone, snapshot, moveTo,
-                                          new SeparatorMenuItem(), showLog, new SeparatorMenuItem(), remove);
+                                          new SeparatorMenuItem(), showLog, new SeparatorMenuItem(), remove,
+                                          renameItem, ungroupItem, new SeparatorMenuItem(), sortItem);
         menu.setOnShowing(e ->
         {
+            /* A group row gets the Group menu's items; a machine row the Machine menu's, and Sort for its group. */
+            boolean group = selectedGroupNode() != null;
+            machineItems.forEach(i -> i.setVisible(!group));
+            groupItems.forEach(i -> i.setVisible(group));
+            for (int i = 0; i < menu.getItems().size(); i++)
+                if (menu.getItems().get(i) instanceof SeparatorMenuItem sep)
+                    sep.setVisible(!group || i == menu.getItems().size() - 2);
+            updateGroupItems(renameItem, ungroupItem, sortItem);
             VmItem vm = tree.selectedMachine();
             boolean usable = vm != null && client != null && !busy.contains(vm.id());
             start.setDisable(startBtn.isDisabled());

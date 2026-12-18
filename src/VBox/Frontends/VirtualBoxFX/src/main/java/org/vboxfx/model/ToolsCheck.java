@@ -43,6 +43,99 @@ public final class ToolsCheck
         return List.of();
     }
 
+    /** The disk formats a copy can be made in, by file extension. */
+    public static String formatFor(String path)
+    {
+        String lower = path.strip().toLowerCase(Locale.ROOT);
+        return lower.endsWith(".vmdk") ? "VMDK" : lower.endsWith(".vhd") ? "VHD" : "VDI";
+    }
+
+    /** A copy goes to a new file whose extension (.vdi, .vmdk, .vhd) sets the format. */
+    public static List<String> copy(String path, String sourcePath, boolean exists)
+    {
+        List<String> p = newDisk(path, 4, exists);
+        if (p.isEmpty() && same(path.strip(), sourcePath))
+            p.add("Choose another file: this is the disk being copied.");
+        return p;
+    }
+
+    /**
+     * A move goes to a new path in an existing folder, keeping the file's
+     * extension: Main moves the file but does not convert it.
+     */
+    public static List<String> move(String path, String sourcePath, boolean exists, boolean folderExists)
+    {
+        String target = path.strip();
+        if (target.isEmpty())
+            return List.of("Choose where to move the file.");
+        if (!Path.of(target).isAbsolute())
+            return List.of("The new location needs a full path, starting with /.");
+        if (same(target, sourcePath))
+            return List.of("Choose another location: the file is already there.");
+        List<String> p = new ArrayList<>();
+        if (!extension(target).equals(extension(sourcePath)))
+            p.add("Keep the extension " + extension(sourcePath) + ": moving does not convert the file.");
+        if (!folderExists)
+            p.add("The folder does not exist.");
+        else if (exists)
+            p.add("A file with this name already exists.");
+        return p;
+    }
+
+    private static boolean same(String a, String b)
+    {
+        return Path.of(a).normalize().equals(Path.of(b).normalize());
+    }
+
+    private static String extension(String path)
+    {
+        String name = Path.of(path).getFileName().toString().toLowerCase(Locale.ROOT);
+        int dot = name.lastIndexOf('.');
+        return dot < 0 ? "" : name.substring(dot);
+    }
+
+    /** The types (MediumType names) a medium of this device type can have. */
+    public static List<String> mediumTypes(String deviceType)
+    {
+        return switch (deviceType)
+        {
+            case "HardDisk" -> List.of("Normal", "Immutable", "Writethrough", "Shareable", "MultiAttach");
+            case "Floppy" -> List.of("Writethrough", "Readonly");
+            default -> List.of("Readonly");
+        };
+    }
+
+    /**
+     * Why the medium's type cannot become type, or "" if Main allows it
+     * (Medium::setType): differencing images and media used by several
+     * machines keep theirs; Immutable and MultiAttach need it detached;
+     * Writethrough, Shareable and Readonly need it without snapshots;
+     * Shareable needs a pre-allocated image.
+     */
+    public static String typeProblem(String deviceType, String type, int machineCount, boolean hasChildren,
+                                     boolean fixed, boolean differencing)
+    {
+        if (!mediumTypes(deviceType).contains(type))
+            return "This kind of medium cannot be " + type + ".";
+        if (differencing)
+            return "A differencing image (made by a snapshot) keeps the type of its parent.";
+        if (machineCount > 1)
+            return "Used by " + machineCount + " machines: release it from all but one first.";
+        if ((type.equals("Immutable") || type.equals("MultiAttach")) && machineCount > 0)
+            return "Release it from its machine first: " + type + " disks are attached through a differencing image.";
+        if ((type.equals("Writethrough") || type.equals("Shareable") || type.equals("Readonly")) && hasChildren)
+            return "It has snapshot images; delete those snapshots first.";
+        if (type.equals("Shareable") && !fixed)
+            return "Only a pre-allocated (fixed size) disk can be shareable.";
+        return "";
+    }
+
+    /** Main can compact VDI and VHD images only (the other formats have no compact in their backend). */
+    public static boolean canCompact(String format)
+    {
+        return format.equalsIgnoreCase("VDI") || format.equalsIgnoreCase("VHD");
+    }
+
     /** cidr is the IPv4 prefix, such as 10.0.2.0/24. */
     public static List<String> natNetwork(String name, String cidr, Set<String> otherNames)
     {

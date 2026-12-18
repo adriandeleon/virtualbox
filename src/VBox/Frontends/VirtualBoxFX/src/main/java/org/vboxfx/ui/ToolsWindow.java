@@ -172,6 +172,14 @@ final class ToolsWindow extends Stage
     static <R> Dialog<R> form(Window owner, String title, Ikon icon, String okText, GridPane grid,
                               Supplier<List<String>> check, Supplier<R> result, Observable... inputs)
     {
+        return form(owner, title, icon, okText, grid, check, () -> true, result, inputs);
+    }
+
+    /** As above; the OK button also waits for ready, which says nothing (for "nothing changed yet"). */
+    static <R> Dialog<R> form(Window owner, String title, Ikon icon, String okText, GridPane grid,
+                              Supplier<List<String>> check, java.util.function.BooleanSupplier ready,
+                              Supplier<R> result, Observable... inputs)
+    {
         Dialog<R> d = new Dialog<>();
         d.initOwner(owner);
         d.setTitle(title);
@@ -191,7 +199,7 @@ final class ToolsWindow extends Stage
         {
             List<String> p = check.get();
             problems.getChildren().setAll(p.stream().map(ToolsWindow::problem).toList());
-            okButton.setDisable(!p.isEmpty());
+            okButton.setDisable(!p.isEmpty() || !ready.getAsBoolean());
             if (d.isShowing())
                 d.getDialogPane().getScene().getWindow().sizeToScene();
         };

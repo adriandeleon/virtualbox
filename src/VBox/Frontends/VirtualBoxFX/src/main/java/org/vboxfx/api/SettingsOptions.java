@@ -18,11 +18,16 @@ public record SettingsOptions(boolean editable, String readOnlyReason, String ar
                               List<String> usbControllers, Map<String, Bus> buses,
                               List<String> bridgedInterfaces, List<String> hostOnlyInterfaces,
                               List<String> internalNetworks, List<String> natNetworks,
-                              List<String> hostOnlyNetworks)
+                              List<String> hostOnlyNetworks, String machineFolder)
 {
     /** VRAM limits for a graphics controller, without and with 3D acceleration. */
     public record VramRange(long min, long max, long max3d) {}
 
-    /** Storage bus limits and which device types it takes. */
-    public record Bus(long maxPorts, long devicesPerPort, List<String> deviceTypes) {}
+    /**
+     * Storage bus limits, which device types it takes, and the controller
+     * types it has (those whose devices can be hot-plugged in hotplugTypes).
+     * maxInstances is for this machine's chipset.
+     */
+    public record Bus(long maxPorts, long devicesPerPort, List<String> deviceTypes, long minPorts, long maxInstances,
+                      List<String> controllerTypes, List<String> hotplugTypes) {}
 }

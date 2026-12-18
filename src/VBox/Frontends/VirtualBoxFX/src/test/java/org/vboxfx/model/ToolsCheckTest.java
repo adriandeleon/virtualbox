@@ -67,4 +67,47 @@ class ToolsCheckTest
         assertEquals(List.of("The DHCP server needs an address of its own, not the host's."),
                      ToolsCheck.hostOnly(ip, mask, true, ip, "192.168.56.101", "192.168.56.254"));
     }
+
+    @Test
+    void copyNeedsANewFileInAKnownFormat()
+    {
+        assertTrue(ToolsCheck.copy("/vms/b.vmdk", "/vms/a.vdi", false).isEmpty());
+        assertEquals("VMDK", ToolsCheck.formatFor("/vms/b.VMDK"));
+        assertEquals("VDI", ToolsCheck.formatFor("/vms/b.vdi"));
+        assertEquals(List.of("Choose another file: this is the disk being copied."),
+                     ToolsCheck.copy("/vms/./a.vdi", "/vms/a.vdi", false));
+        assertEquals(List.of("A file with this name already exists."), ToolsCheck.copy("/vms/b.vdi", "/vms/a.vdi", true));
+    }
+
+    @Test
+    void moveKeepsTheExtensionAndNeedsAFolder()
+    {
+        assertTrue(ToolsCheck.move("/new/a.vdi", "/vms/a.vdi", false, true).isEmpty());
+        assertEquals(List.of("Choose another location: the file is already there."),
+                     ToolsCheck.move("/vms/a.vdi", "/vms/a.vdi", true, true));
+        assertEquals(List.of("Keep the extension .vdi: moving does not convert the file."),
+                     ToolsCheck.move("/vms/a.vmdk", "/vms/a.vdi", false, true));
+        assertEquals(List.of("The folder does not exist."), ToolsCheck.move("/nope/a.vdi", "/vms/a.vdi", false, false));
+        assertEquals(List.of("The new location needs a full path, starting with /."),
+                     ToolsCheck.move("a.vdi", "/vms/a.vdi", false, true));
+    }
+
+    @Test
+    void typeChangesFollowMain()
+    {
+        assertEquals("", ToolsCheck.typeProblem("HardDisk", "Immutable", 0, true, false, false));
+        assertEquals("", ToolsCheck.typeProblem("HardDisk", "Writethrough", 1, false, false, false));
+        assertEquals("", ToolsCheck.typeProblem("HardDisk", "Shareable", 1, false, true, false));
+        assertTrue(ToolsCheck.typeProblem("HardDisk", "Immutable", 1, false, false, false).startsWith("Release"));
+        assertTrue(ToolsCheck.typeProblem("HardDisk", "Shareable", 0, false, false, false).contains("pre-allocated"));
+        assertTrue(ToolsCheck.typeProblem("HardDisk", "Writethrough", 1, true, false, false).contains("snapshot"));
+        assertTrue(ToolsCheck.typeProblem("HardDisk", "Normal", 2, false, false, false).contains("2 machines"));
+        assertTrue(ToolsCheck.typeProblem("HardDisk", "Normal", 0, false, false, true).contains("differencing"));
+        assertTrue(ToolsCheck.typeProblem("HardDisk", "Readonly", 0, false, false, false).contains("cannot be"));
+        assertEquals("", ToolsCheck.typeProblem("Floppy", "Readonly", 1, false, false, false));
+        assertEquals(List.of("Readonly"), ToolsCheck.mediumTypes("DVD"));
+        assertTrue(ToolsCheck.canCompact("VDI"));
+        assertTrue(ToolsCheck.canCompact("VHD"));
+        assertTrue(!ToolsCheck.canCompact("VMDK"));
+    }
 }

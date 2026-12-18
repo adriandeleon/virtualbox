@@ -19,7 +19,10 @@ import javafx.scene.image.WritableImage;
 import javafx.util.Duration;
 
 import org.vboxfx.api.HostOnlyInfo;
+import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.NatNetworkInfo;
+import org.vboxfx.api.NewVmSpec;
+import org.vboxfx.model.VmItem;
 
 /**
  * Development aid behind -Dvboxfx.snapshot=PREFIX: renders the main screens to
@@ -60,9 +63,32 @@ public final class DevCapture
             pause(900, () ->
             {
                 write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-newvm.png");
-                dialog.close();
+                /* With an installer ISO: VBoxSVC reads it and the installation side fills in. Nothing is created. */
+                String iso = System.getProperty("vboxfx.snapshotIso", "");
+                if (iso.isEmpty())
+                {
+                    dialog.close();
+                    return;
+                }
+                /* With -Dvboxfx.snapshotInstall=NAME this one is really created, installed and started headless. */
+                String install = System.getProperty("vboxfx.snapshotInstall", "");
+                dialog.fillForCapture(install.isEmpty() ? "Debian Trixie" : install);
+                dialog.setIsoForCapture(iso);
+                pause(2000, () ->
+                {
+                    write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-newvm-install.png");
+                    if (install.isEmpty())
+                    {
+                        dialog.close();
+                        return;
+                    }
+                    NewVmSpec spec = dialog.pressCreateForCapture();
+                    System.out.println("vboxfx: install " + spec);
+                    if (spec != null)
+                        view.create(spec);
+                });
             });
-        }), 2500));
+        }), 4500));
         steps.add(new Step(() ->
         {
             if (view.selectedMachine() == null)
@@ -135,6 +161,34 @@ public final class DevCapture
                                              System.out.println("vboxfx: drop " + (t == null ? "done" : "failed: " + t));
                                              pause(1500, () -> write(scene.snapshot(null), prefix + "-drop.png"));
                                          })), 4000));
+        /*
+         * -Dvboxfx.snapshotGroups="op;op;…" runs each through the manager's own
+         * code, then writes the tree as -groups-N.png. Ops: search:TEXT,
+         * rename:/PATH=NAME, ungroup:/PATH, sort:/PATH. All but search change
+         * machines or the stored layout: use them only with test machines.
+         */
+        String ops = System.getProperty("vboxfx.snapshotGroups", "");
+        int n = 0;
+        for (String op : ops.isEmpty() ? new String[0] : ops.split(";"))
+        {
+            int index = ++n;
+            steps.add(new Step(() -> view.groupOpForCapture(op).whenComplete((v, t) -> Platform.runLater(() ->
+            {
+                System.out.println("vboxfx: " + op + " " + (t == null ? "done" : "failed: " + t));
+                pause(1500, () -> write(scene.snapshot(null), prefix + "-groups-" + index + ".png"));
+            })), 3500));
+        }
+        /*
+         * -Dvboxfx.snapshotStorage="MACHINE|op;op;…" opens that machine's
+         * Settings on the Storage page, runs each op (see
+         * SettingsDialog.storageOpForCapture) and writes -storage-N.png after
+         * each, then saves through the manager's own path, reopens the dialog
+         * and prints the storage Main now reports. It changes the machine and
+         * may create disks: use it only with test machines.
+         */
+        String storage = System.getProperty("vboxfx.snapshotStorage", "");
+        if (!storage.isEmpty())
+            steps.add(new Step(() -> captureStorage(view, prefix, storage), 6000L + 1500L * storage.split(";").length));
         /* No javafx.scene.robot here: on a Wayland desktop it asks the user for screen-sharing permission. */
         steps.add(new Step(() ->
         {
@@ -152,6 +206,73 @@ public final class DevCapture
         steps.add(new Step(Platform::exit, 0));
 
         pause(firstDelayMs, () -> next(steps, 0));
+    }
+
+    private static void captureStorage(ManagerView view, String prefix, String spec)
+    {
+        String[] parts = spec.split("\\|", 2);
+        VmItem vm = view.machineNamed(parts[0]);
+        if (vm == null)
+        {
+            System.out.println("vboxfx: storage: no machine " + parts[0]);
+            return;
+        }
+        List<String> ops = parts.length > 1 && !parts[1].isEmpty() ? List.of(parts[1].split(";")) : List.of();
+        view.prepareSettingsDialog(vm).thenAccept(dialog ->
+        {
+            dialog.show();
+            dialog.showSection("Storage");
+            pause(800, () -> storageStep(view, vm, dialog, prefix, ops, 0));
+        });
+    }
+
+    private static void storageStep(ManagerView view, VmItem vm, SettingsDialog dialog, String prefix,
+                                    List<String> ops, int i)
+    {
+        if (i < ops.size())
+        {
+            String op = ops.get(i);
+            try
+            {
+                dialog.storageOpForCapture(op);
+                System.out.println("vboxfx: storage " + op + " done");
+            }
+            catch (RuntimeException e)
+            {
+                System.out.println("vboxfx: storage " + op + " failed: " + e.getMessage());
+            }
+            pause(700, () ->
+            {
+                write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-storage-" + (i + 1) + ".png");
+                storageStep(view, vm, dialog, prefix, ops, i + 1);
+            });
+            return;
+        }
+        List<String> problems = dialog.problemsForCapture();
+        MachineSettings before = dialog.original();
+        MachineSettings after = dialog.collect();
+        dialog.close();
+        if (!problems.isEmpty())
+        {
+            System.out.println("vboxfx: storage not saved: " + problems);
+            return;
+        }
+        System.out.println("vboxfx: storage saving " + after.storage());
+        view.saveSettings(vm, before, after).whenComplete((v, t) -> Platform.runLater(() ->
+        {
+            System.out.println("vboxfx: storage save " + (t == null ? "done" : "failed: " + t));
+            pause(1500, () -> view.prepareSettingsDialog(vm).thenAccept(again ->
+            {
+                again.show();
+                again.showSection("Storage");
+                System.out.println("vboxfx: storage now " + again.original().storage());
+                pause(900, () ->
+                {
+                    write(again.getDialogPane().getScene().snapshot(null), prefix + "-storage-after.png");
+                    again.close();
+                });
+            }));
+        }));
     }
 
     private static final List<String> SETTINGS_SECTIONS = List.of("General", "System", "Display", "Storage",
@@ -261,19 +382,28 @@ public final class DevCapture
     {
         List<Supplier<Dialog<?>>> dialogs = List.of(
                 () -> window.media().createDialog(),
+                () -> window.media().selectedForCapture().map(m -> (Dialog<?>) window.media().copyDialog(m))
+                            .orElse(null),
+                () -> window.media().selectedForCapture().map(m -> (Dialog<?>) window.media().moveDialog(m))
+                            .orElse(null),
                 () -> window.networks().natDialog(new NatNetworkInfo("Lab", "10.9.8.5/24", "", true, true),
                                                   java.util.Set.of("Lab"), true),
                 () -> window.networks().hostOnlyDialog(new HostOnlyInfo("-", "vboxnet0", "192.168.56.1",
                                                                         "255.255.255.0", "Up", true,
                                                                         "192.168.56.100", "192.168.56.101",
                                                                         "192.168.56.254")));
-        List<String> names = List.of("newdisk", "natnetwork", "hostonly");
+        List<String> names = List.of("newdisk", "copydisk", "movedisk", "natnetwork", "hostonly");
         if (i >= dialogs.size())
         {
             window.close();
             return;
         }
         Dialog<?> d = dialogs.get(i).get();
+        if (d == null)
+        {
+            captureToolDialogs(window, prefix, i + 1); /* Nothing selected to copy or move. */
+            return;
+        }
         d.show();
         pause(700, () ->
         {
