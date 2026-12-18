@@ -1310,7 +1310,13 @@ RTDECL(struct page *) rtR0MemObjLinuxVirtToPage(void *pv)
 # endif
 
 # if RTLNX_VER_MIN(6,5,0) || RTLNX_RHEL_RANGE(9,4, 9,99)
-    pEntry = __pte_map(&u.Middle, ulAddr);
+    /* Since 6.5 pte_unmap() does rcu_read_unlock() to pair with the
+       rcu_read_lock() in pte_offset_map(), but __pte_map() takes no lock, so
+       __pte_map() + pte_unmap() leaves the caller's RCU nesting count off by
+       one (stalls/hangs at boot, rcu_exp_handler warnings).  pv is a kernel
+       address and kernel page tables are never in highmem, so just read the
+       entry directly and don't unmap, like vmalloc_to_page() does. */
+    pEntry = pte_offset_kernel(&u.Middle, ulAddr);
 # elif RTLNX_VER_MIN(2,5,5) || defined(pte_offset_map) /* As usual, RHEL 3 had pte_offset_map earlier. */
     pEntry = pte_offset_map(&u.Middle, ulAddr);
 # else
@@ -1319,7 +1325,7 @@ RTDECL(struct page *) rtR0MemObjLinuxVirtToPage(void *pv)
     if (RT_UNLIKELY(!pEntry))
         return NULL;
     u.Entry = *pEntry;
-# if RTLNX_VER_MIN(2,5,5) || defined(pte_offset_map)
+# if (RTLNX_VER_MIN(2,5,5) || defined(pte_offset_map)) && !RTLNX_VER_MIN(6,5,0) && !RTLNX_RHEL_RANGE(9,4, 9,99)
     pte_unmap(pEntry);
 # endif
 
