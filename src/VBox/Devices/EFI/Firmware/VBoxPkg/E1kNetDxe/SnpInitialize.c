@@ -49,7 +49,7 @@ E1kNetInitTx (
   EFI_PHYSICAL_ADDRESS  DeviceAddress;
   VOID                  *TxRingBuffer;
 
-  Dev->TxMaxPending = E1K_NET_MAX_PENDING;
+  Dev->TxMaxPending = E1K_NET_MAX_TX_PENDING;
   Dev->TxCurPending = 0;
   Dev->TxBufCollection = OrderedCollectionInit (
                            E1kNetTxBufMapInfoCompare,
@@ -165,7 +165,7 @@ E1kNetInitRx (
   // BusMasterCommonBuffer so that it can be accessed by both guest and
   // hypervisor.
   //
-  NumBytes = E1K_NET_MAX_PENDING * RxBufSize;
+  NumBytes = E1K_NET_MAX_RX_PENDING * RxBufSize;
   Dev->RxBufNrPages = EFI_SIZE_TO_PAGES (NumBytes);
   Status = Dev->PciIo->AllocateBuffer (
                           Dev->PciIo,
@@ -194,13 +194,13 @@ E1kNetInitRx (
   }
 
   Dev->RxRing = RxBuffer;
-  Dev->RxBuf  = (UINT8 *)RxBuffer + sizeof(*Dev->RxRing) * E1K_NET_MAX_PENDING;
+  Dev->RxBuf  = (UINT8 *)RxBuffer + sizeof(*Dev->RxRing) * E1K_NET_MAX_RX_PENDING;
   Dev->RdhLastSeen = 0;
 
   // Set up the RX descriptors.
-  Dev->RxBufDeviceBase = Dev->RxDeviceBase + sizeof(*Dev->RxRing) * E1K_NET_MAX_PENDING;
+  Dev->RxBufDeviceBase = Dev->RxDeviceBase + sizeof(*Dev->RxRing) * E1K_NET_MAX_RX_PENDING;
   RxBufDeviceAddress = Dev->RxBufDeviceBase;
-  for (PktIdx = 0; PktIdx < E1K_NET_MAX_PENDING; ++PktIdx) {
+  for (PktIdx = 0; PktIdx < E1K_NET_MAX_RX_PENDING; ++PktIdx) {
     Dev->RxRing[PktIdx].AddrBufferLow  = (UINT32)RxBufDeviceAddress;
     Dev->RxRing[PktIdx].AddrBufferHigh = (UINT32)RShiftU64(RxBufDeviceAddress, 32);
     Dev->RxRing[PktIdx].BufferLength   = 2048;
@@ -212,9 +212,9 @@ E1kNetInitRx (
   MemoryFence ();
   E1kNetRegWrite32(Dev, E1K_REG_RDBAL, (UINT32)Dev->RxDeviceBase);
   E1kNetRegWrite32(Dev, E1K_REG_RDBAH, (UINT32)(RShiftU64 (Dev->RxDeviceBase, 32)));
-  E1kNetRegWrite32(Dev, E1K_REG_RDLEN, sizeof(*Dev->RxRing) * E1K_NET_MAX_PENDING);
+  E1kNetRegWrite32(Dev, E1K_REG_RDLEN, sizeof(*Dev->RxRing) * E1K_NET_MAX_RX_PENDING);
   E1kNetRegWrite32(Dev, E1K_REG_RDH, 0);
-  E1kNetRegWrite32(Dev, E1K_REG_RDT, E1K_NET_MAX_PENDING - 1);
+  E1kNetRegWrite32(Dev, E1K_REG_RDT, E1K_NET_MAX_RX_PENDING - 1);
   E1kNetRegClear32(Dev, E1K_REG_RCTL, E1K_REG_RCTL_BSIZE_MASK);
   E1kNetRegSet32(Dev, E1K_REG_RCTL, E1K_REG_RCTL_EN | E1K_REG_RCTL_MPE);
 

@@ -30,7 +30,14 @@
 //
 // maximum number of pending packets, separately for each direction
 //
-#define E1K_NET_MAX_PENDING 64
+#define E1K_NET_MAX_TX_PENDING 64
+//
+// The RX ring is recycled one descriptor per SNP.Receive() call, so a fast
+// sender filling a large TCP window (e.g. an iPXE HTTP download with a 2 MiB
+// window, ~1400 full-size frames) overran 64 descriptors and the device
+// dropped frames.  2048 descriptors of 2 KiB (4 MiB) absorb such a window.
+//
+#define E1K_NET_MAX_RX_PENDING 2048
 
 //
 // State diagram:
