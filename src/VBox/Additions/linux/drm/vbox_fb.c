@@ -216,8 +216,10 @@ static struct fb_ops vboxfb_ops = {
 	.fb_pan_display = drm_fb_helper_pan_display,
 	.fb_blank = drm_fb_helper_blank,
 	.fb_setcmap = drm_fb_helper_setcmap,
+#ifndef VBOX_DRM_FB_HELPER_NO_DEBUG_ENTER /* Detected by the Makefile. */
 	.fb_debug_enter = drm_fb_helper_debug_enter,
 	.fb_debug_leave = drm_fb_helper_debug_leave,
+#endif
 };
 
 static int vboxfb_create_object(struct vbox_fbdev *fbdev,
@@ -335,7 +337,12 @@ int vboxfb_create(struct drm_fb_helper *helper,
 		return ret;
 	}
 
-#if RTLNX_VER_MIN(6,19,0) || RTLNX_VER_RANGE(6,12,103, 6,13,0) || RTLNX_RHEL_RANGE(9,9, 9,99)
+	/* Newer kernels allocate fb_info before calling us.  Stable and distro
+	 * kernels backport that, so the Makefile also checks the header
+	 * (VBOX_DRM_FB_HELPER_INFO_PREALLOCATED).  Kernels older than 4.3 have no
+	 * allocation helper either, they use our local drm_fb_helper_alloc_fbi(). */
+#if RTLNX_VER_MIN(6,19,0) || RTLNX_VER_RANGE(6,12,103, 6,13,0) || RTLNX_RHEL_RANGE(9,9, 9,99) \
+    || (defined(VBOX_DRM_FB_HELPER_INFO_PREALLOCATED) && (RTLNX_VER_MIN(4,3,0) || RTLNX_RHEL_MAJ_PREREQ(7,3)))
 	info = helper->info;
 #elif RTLNX_VER_MIN(6,2,0) || RTLNX_RHEL_RANGE(8,9, 8,99) || RTLNX_RHEL_RANGE(9,3, 9,99)
 	info = drm_fb_helper_alloc_info(helper);
