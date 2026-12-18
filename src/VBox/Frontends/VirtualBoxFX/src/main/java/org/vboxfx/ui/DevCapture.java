@@ -99,6 +99,42 @@ public final class DevCapture
                                              System.out.println("vboxfx: import failed: " + t);
                                              return null;
                                          }), 3000));
+        steps.add(new Step(() -> view.preparePreferencesDialog().thenAccept(dialog -> Platform.runLater(() ->
+        {
+            dialog.show();
+            /* As for Settings: an untouched dialog must not write anything. */
+            System.out.println("vboxfx: preferences round trip " + (dialog.collect().equals(dialog.original())
+                                                                   ? "unchanged" : "CHANGED:\n  " + dialog.original()
+                                                                                   + "\n  " + dialog.collect()));
+            capturePreferences(dialog, prefix, PREFERENCES_SECTIONS, 0);
+        })), 1500L + 800L * PREFERENCES_SECTIONS.size()));
+        steps.add(new Step(() ->
+        {
+            if (view.selectedMachine() != null)
+                view.openLog(view.selectedMachine()).whenComplete((v, t) -> Platform.runLater(() ->
+                {
+                    if (t != null)
+                    {
+                        System.out.println("vboxfx: log failed: " + t);
+                        return;
+                    }
+                    captureLog(v, prefix);
+                }));
+        }, 4500));
+        /*
+         * -Dvboxfx.snapshotDrop=NAME=GROUP moves machine NAME into GROUP as a
+         * drop would, then writes the tree. This changes the machine: use it
+         * only with test machines.
+         */
+        String drop = System.getProperty("vboxfx.snapshotDrop", "");
+        if (drop.contains("="))
+            steps.add(new Step(() -> view.moveForCapture(drop.substring(0, drop.indexOf('=')),
+                                                         drop.substring(drop.indexOf('=') + 1))
+                                         .whenComplete((v, t) -> Platform.runLater(() ->
+                                         {
+                                             System.out.println("vboxfx: drop " + (t == null ? "done" : "failed: " + t));
+                                             pause(1500, () -> write(scene.snapshot(null), prefix + "-drop.png"));
+                                         })), 4000));
         /* No javafx.scene.robot here: on a Wayland desktop it asks the user for screen-sharing permission. */
         steps.add(new Step(() ->
         {
@@ -153,6 +189,46 @@ public final class DevCapture
            .map(CheckMenuItem.class::cast)
            .findFirst()
            .ifPresent(c -> c.setSelected(!c.isSelected()));
+    }
+
+    private static final List<String> PREFERENCES_SECTIONS = List.of("General", "Update", "Language", "Display",
+                                                                     "Input", "Proxy");
+
+    private static void capturePreferences(PreferencesDialog dialog, String prefix, List<String> sections, int i)
+    {
+        if (i >= sections.size())
+        {
+            dialog.close();
+            return;
+        }
+        dialog.showSection(sections.get(i));
+        pause(700, () ->
+        {
+            write(dialog.getDialogPane().getScene().snapshot(null),
+                  prefix + "-prefs-" + sections.get(i).toLowerCase(java.util.Locale.ROOT) + ".png");
+            capturePreferences(dialog, prefix, sections, i + 1);
+        });
+    }
+
+    /** The log as opened, then searched for "VMM" with only matching lines shown; then closed. */
+    private static void captureLog(LogViewer v, String prefix)
+    {
+        pause(800, () ->
+        {
+            write(v.getScene().snapshot(null), prefix + "-log.png");
+            v.findText("VMM");
+            System.out.println("vboxfx: log " + v.lines().size() + " lines, " + v.matches().size() + " with VMM");
+            pause(600, () ->
+            {
+                write(v.getScene().snapshot(null), prefix + "-log-find.png");
+                v.setOnlyMatching(true);
+                pause(600, () ->
+                {
+                    write(v.getScene().snapshot(null), prefix + "-log-only.png");
+                    v.close();
+                });
+            });
+        });
     }
 
     private static final List<String> TOOL_TABS = List.of(ToolsWindow.MEDIA, ToolsWindow.NETWORKS,

@@ -144,3 +144,28 @@
     -fx-padding: 0;
 }
 .tools-problem .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }
+
+/* Log viewer */
+.log-view .list-cell {
+    -fx-font-family: "monospace";
+    -fx-font-size: 12px;
+    -fx-padding: 1px 8px;
+}
+.log-view .list-cell:match { -fx-background-color: -color-warning-subtle; }
+.log-view .list-cell:match:selected { -fx-background-color: -color-accent-subtle; }
+.log-line-number {
+    -fx-text-fill: -color-fg-subtle;
+    -fx-min-width: 52px;
+    -fx-alignment: center-right;
+}
+
+/* Drag and drop in the machine tree: into a group, or between rows. */
+.machine-tree .tree-cell:drop-into { -fx-background-color: -color-accent-subtle; }
+.machine-tree .tree-cell:drop-before {
+    -fx-border-color: -color-accent-emphasis transparent transparent transparent;
+    -fx-border-width: 2px 0 0 0;
+}
+.machine-tree .tree-cell:drop-after {
+    -fx-border-color: transparent transparent -color-accent-emphasis transparent;
+    -fx-border-width: 0 0 2px 0;
+}

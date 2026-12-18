@@ -1,6 +1,10 @@
 package org.vboxfx.api;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -64,6 +68,7 @@ import org.virtualbox_7_3.ISnapshot;
 import org.virtualbox_7_3.IStorageController;
 import org.virtualbox_7_3.ISystemProperties;
 import org.virtualbox_7_3.IUSBController;
+import org.virtualbox_7_3.IUpdateAgent;
 import org.virtualbox_7_3.IVirtualBox;
 import org.virtualbox_7_3.IVirtualBoxErrorInfo;
 import org.virtualbox_7_3.LockType;
@@ -71,13 +76,17 @@ import org.virtualbox_7_3.MediumVariant;
 import org.virtualbox_7_3.NetworkAdapterType;
 import org.virtualbox_7_3.NetworkAttachmentType;
 import org.virtualbox_7_3.PlatformArchitecture;
+import org.virtualbox_7_3.ProxyMode;
 import org.virtualbox_7_3.SessionState;
 import org.virtualbox_7_3.StorageBus;
 import org.virtualbox_7_3.TpmType;
+import org.virtualbox_7_3.UpdateChannel;
 import org.virtualbox_7_3.USBControllerType;
 import org.virtualbox_7_3.VBoxEventType;
 import org.virtualbox_7_3.VBoxException;
 import org.virtualbox_7_3.VirtualBoxManager;
+
+import org.mozilla.xpcom.XPCOMException;
 
 /**
  * The only class that touches the generated Main API bindings.
@@ -792,6 +801,221 @@ public final class VBoxClient implements AutoCloseable
             List<IMedium> media = m.unregister(CleanupMode.DetachAllReturnHardDisksAndVMRemovable);
             return track(m.deleteConfig(media), percent, () -> {});
         }).thenCompose(f -> f);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Preferences, logs, groups                                          */
+    /* ------------------------------------------------------------------ */
+
+    /** The global preferences: system properties, the host update agent, and the Qt GUI's extradata. */
+    public CompletableFuture<GlobalPreferences> preferences()
+    {
+        return call(() ->
+        {
+            ISystemProperties sp = vbox.getSystemProperties();
+            boolean updates = false, enabled = false;
+            long frequency = 86400;
+            String channel = "Stable", last = "";
+            try
+            {
+                IUpdateAgent ua = vbox.getHost().getUpdateHost();
+                enabled = ua.getEnabled();
+                frequency = ua.getCheckFrequency();
+                channel = ua.getChannel().name();
+                last = nonNull(ua.getLastCheckDate());
+                updates = true;
+            }
+            catch (VBoxException e)
+            {
+                /* A build without the update agent: the page says so. */
+            }
+            return new GlobalPreferences(sp.getDefaultMachineFolder(), nonNull(sp.getVRDEAuthLibrary()),
+                                         updates, enabled, frequency, channel, last,
+                                         sp.getProxyMode().name(), nonNull(sp.getProxyURL()),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_LANGUAGE)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_MAX_RESOLUTION)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_SCALE)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_HOVER)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_SCREEN_SAVER)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_AUTO_CAPTURE)));
+        });
+    }
+
+    /**
+     * Writes what differs between before and after, as the Qt Preferences
+     * dialog does: system properties, the update agent, then the extradata
+     * (an empty value removes the key). VBoxSVC saves VirtualBox.xml itself.
+     */
+    public CompletableFuture<Void> savePreferences(GlobalPreferences before, GlobalPreferences after)
+    {
+        return call(() ->
+        {
+            ISystemProperties sp = vbox.getSystemProperties();
+            if (!before.defaultMachineFolder().equals(after.defaultMachineFolder()))
+                sp.setDefaultMachineFolder(after.defaultMachineFolder());
+            if (!before.vrdeAuthLibrary().equals(after.vrdeAuthLibrary()))
+                sp.setVRDEAuthLibrary(after.vrdeAuthLibrary());
+            if (!before.proxyMode().equals(after.proxyMode()))
+                sp.setProxyMode(ProxyMode.valueOf(after.proxyMode()));
+            if (!before.proxyUrl().equals(after.proxyUrl()))
+                sp.setProxyURL(after.proxyUrl());
+
+            if (after.updateSupported()
+                && (before.updateEnabled() != after.updateEnabled()
+                    || before.updateFrequency() != after.updateFrequency()
+                    || !before.updateChannel().equals(after.updateChannel())))
+            {
+                IUpdateAgent ua = vbox.getHost().getUpdateHost();
+                ua.setEnabled(after.updateEnabled());
+                ua.setCheckFrequency(after.updateFrequency());
+                ua.setChannel(UpdateChannel.valueOf(after.updateChannel()));
+            }
+
+            Map<String, String[]> extra = new LinkedHashMap<>();
+            extra.put(GlobalPreferences.KEY_LANGUAGE, new String[] { before.languageId(), after.languageId() });
+            extra.put(GlobalPreferences.KEY_MAX_RESOLUTION,
+                      new String[] { before.maxGuestResolution(), after.maxGuestResolution() });
+            extra.put(GlobalPreferences.KEY_SCALE, new String[] { before.scaleFactors(), after.scaleFactors() });
+            extra.put(GlobalPreferences.KEY_HOVER,
+                      new String[] { before.activateHoveredWindow(), after.activateHoveredWindow() });
+            extra.put(GlobalPreferences.KEY_SCREEN_SAVER,
+                      new String[] { before.disableHostScreenSaver(), after.disableHostScreenSaver() });
+            extra.put(GlobalPreferences.KEY_AUTO_CAPTURE, new String[] { before.autoCapture(), after.autoCapture() });
+            for (Map.Entry<String, String[]> e : extra.entrySet())
+                if (!e.getValue()[0].equals(e.getValue()[1]))
+                    vbox.setExtraData(e.getKey(), e.getValue()[1]);
+            return null;
+        });
+    }
+
+    /**
+     * The machine's log files that exist, newest first: VBox.log, VBox.log.1,
+     * ..., then VBoxHardening.log. The count is the log history plus two, as
+     * the Qt log viewer works it out.
+     */
+    public CompletableFuture<List<LogFile>> logFiles(String id)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            long count = vbox.getSystemProperties().getLogHistoryCount() + 2;
+            List<LogFile> out = new ArrayList<>();
+            for (long i = 0; i < count; i++)
+            {
+                String path = m.queryLogFilename(i);
+                if (path != null && !path.isEmpty() && new File(path).isFile())
+                    out.add(new LogFile((int) i, new File(path).getName(), path));
+            }
+            return out;
+        });
+    }
+
+    /** Reads a log file through Main in 1 MB chunks (Main returns at most 512 KB), up to limit bytes. */
+    public CompletableFuture<LogText> readLog(String id, LogFile file, long limit)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            long total = new File(file.path()).length();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream((int) Math.min(Math.max(total, 0), limit));
+            long offset = 0;
+            boolean truncated = false;
+            while (true)
+            {
+                byte[] chunk = m.readLog((long) file.index(), offset, Math.min(1L << 20, limit - offset));
+                if (chunk == null || chunk.length == 0)
+                    break;
+                buf.write(chunk, 0, chunk.length);
+                offset += chunk.length;
+                if (offset >= limit)
+                {
+                    truncated = true;
+                    break;
+                }
+            }
+            /* Decoded once, so a character split between chunks stays whole; bad bytes become U+FFFD. */
+            return new LogText(file, buf.toString(StandardCharsets.UTF_8), offset, Math.max(total, offset), truncated);
+        });
+    }
+
+    /**
+     * Sets new group lists, one machine at a time, as the Qt manager's
+     * UIThreadGroupSettingsSave does: lock, setGroups, saveSettings, unlock.
+     * Main refuses machines that are running. Stops at the first failure,
+     * naming the machine; those done before it keep their new groups.
+     */
+    public CompletableFuture<Void> setGroups(Map<String, List<String>> groups, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            int done = 0;
+            for (Map.Entry<String, List<String>> e : groups.entrySet())
+            {
+                IMachine m = vbox.findMachine(e.getKey());
+                String name = m.getName();
+                ISession session = mgr.getSessionObject();
+                try
+                {
+                    m.lockMachine(session, LockType.Write);
+                    IMachine sm = session.getMachine();
+                    setGroupsXpcom(sm, e.getValue());
+                    sm.saveSettings();
+                }
+                catch (VBoxException ex)
+                {
+                    VBoxApiException t = (VBoxApiException) translate(ex);
+                    throw new VBoxApiException(name + ": " + t.getMessage(), t.resultCode(), ex);
+                }
+                finally
+                {
+                    safeRun(session::unlockMachine);
+                }
+                percent.accept(100.0 * ++done / groups.size());
+            }
+            return null;
+        });
+    }
+
+    /**
+     * IMachine::groups = groups, past a bug in the Java XPCOM bindings: the
+     * generated setter for an array attribute (genjifaces.xsl) leaves out the
+     * array's size, so IMachine.setGroups(List) hands the native glue a
+     * String[] where the typelib has a PRUint32 count, and the JVM crashes.
+     * This calls the same native entry point the generated proxy uses, with
+     * the (count, array) pair the typelib describes; that stays right once
+     * the bindings are fixed, since the typelib does not change.
+     */
+    private static void setGroupsXpcom(IMachine sm, List<String> groups)
+    {
+        String[] array = groups.toArray(String[]::new);
+        Method call;
+        try
+        {
+            call = Class.forName("org.mozilla.xpcom.internal.XPCOMJavaProxy")
+                        .getDeclaredMethod("callXPCOMMethod", Object.class, String.class, Object[].class);
+            call.setAccessible(true);
+        }
+        catch (ReflectiveOperationException | RuntimeException e)
+        {
+            throw new IllegalStateException("Cannot change groups with these Java bindings: " + e, e);
+        }
+        try
+        {
+            call.invoke(null, sm.getTypedWrapped(), "setGroups", new Object[] { (long) array.length, array });
+        }
+        catch (InvocationTargetException e)
+        {
+            Throwable cause = e.getCause();
+            if (cause instanceof XPCOMException xe)
+                throw new VBoxException(xe.getMessage(), xe); /* As the generated wrapper does. */
+            if (cause instanceof RuntimeException re)
+                throw re;
+            throw new IllegalStateException(cause);
+        }
+        catch (IllegalAccessException e)
+        {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Override

@@ -58,6 +58,25 @@ launches the existing Qt `VirtualBoxVM` window via
     folder, MAC policy and conversion to VDI apply to all. A license, if
     the appliance has one, must be accepted. Each machine's settings file
     follows its new name and the base folder.
+- **Groups** (Phase 5): drag a machine, or a whole group, to another group
+  or to another place in the tree; hold Ctrl to add a machine to a group and
+  keep it where it was. *Machine > Move to Group* (also in the context menu)
+  does the same from a menu, with *New Group…*. The new order is saved at
+  once in the Qt layout keys; each machine's new groups are saved in the
+  Activity panel. Running machines stay where they are, as in the Qt manager
+  (Main refuses them). When a machine's first group changes, Main moves its
+  folder too (for example into `…/Lab/`), as it does for the Qt manager.
+- **Preferences** (Phase 5, *File > Preferences…*, Ctrl+G): default machine
+  folder, remote display authentication library, update checks (how often,
+  which releases), proxy, and, for the Qt VM windows of running machines,
+  language, maximum guest screen size, scale factor, raising the window under
+  the mouse, the host screen saver and keyboard capture. Settings live where
+  the Qt manager keeps them (system properties, the host update agent, global
+  extradata), so both managers show the same; only what changed is written.
+- **Logs** (Phase 5, *Machine > Show Log…*, Ctrl+L): VBox.log, its older
+  copies and VBoxHardening.log, read through Main, with line numbers; find
+  (Enter / Shift+Enter, F3) with a match count, only matching lines, copy
+  (Ctrl+C), reload, save a copy. Up to 64 MB of a log is shown.
 - **Remove**: Remove Only, or Delete All Files (settings, logs, snapshots, hard
   disks, and ISO or floppy images inside the machine's own folder; images
   elsewhere are kept, as in the Qt GUI). Running machines cannot be removed.
@@ -100,7 +119,7 @@ launches the existing Qt `VirtualBoxVM` window via
 ## Build, test, run
 
 ```bash
-mvn -q test              # unit tests (group definitions format)
+mvn -q test              # unit tests (formats and checks)
 mvn -q compile exec:exec # run the manager
 ```
 
@@ -115,8 +134,10 @@ Options (Maven properties passed through to the app):
 | `vboxfx.theme` | *(empty: last choice)* | `light` or `dark` |
 | `vboxfx.titleBarMenus` | *(empty: last choice, default `true`)* | menus in the title bar, or under a normal one |
 | `vboxfx.trace` | `false` | print every Main event with a timestamp |
-| `vboxfx.snapshot` | *(empty)* | development aid: write `<value>-main/-snapshots/-activity/-newvm.png`, open the Machine menu, switch the menu mode and back, then exit |
+| `vboxfx.snapshot` | *(empty)* | development aid: write `<value>-*.png` captures of the main window, the dialogs (nothing is saved), Tools, Preferences and the selected machine's log, open the Machine menu, switch the menu mode and back, then exit |
 | `vboxfx.snapshotDelayMs` | `1500` | delay before the first of those captures |
+| `vboxfx.snapshotOva` | *(empty)* | also render the Import dialog for this appliance (nothing is imported) |
+| `vboxfx.snapshotDrop` | *(empty)* | `NAME=GROUP`: also move machine NAME into GROUP as a drop would. **This changes the machine**: for test machines only |
 
 Scene captures cannot show the title bar buttons or open menus. The capture
 run prints `vboxfx: menu open` and `vboxfx: switched` and pauses at each, so
@@ -151,17 +172,21 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    VmInfo / VmEvent / VmState / SnapshotInfo / OsTypeInfo /
                    NewVmSpec / MachineSettings / SettingsOptions / MediumInfo /
                    MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
-                   CloneSpec / ExportSpec / ApplianceInfo / MacPolicy
+                   CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
+                   GlobalPreferences / LogFile / LogText
                    are plain values for the UI.
 org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
                    GroupDefinitions: the Qt group layout format (unit-tested)
                    SettingsCheck: settings validation, in words (unit-tested)
                    ToolsCheck: disk, NAT and host-only validation (unit-tested)
                    ApplianceCheck: clone, export, import validation (unit-tested)
+                   PreferencesCheck: the Qt preference formats and checks (unit-tested)
+                   GroupMoves: new group lists for a drop; Main's group name rules (unit-tested)
+                   LogSearch: log lines and find (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
-                   ImportDialog, DevCapture
+                   ImportDialog, PreferencesDialog, LogViewer, DevCapture
 ```
 
 Threading: every Main call, including event polling, runs on one
@@ -266,6 +291,33 @@ Delete All Files now uses the Qt GUI's cleanup mode
 (`DetachAllReturnHardDisksAndVMRemovable`): before Phase 4 it left behind
 ISO images that an imported appliance had put in the machine's folder.
 
+Phase 5 (2026-12-17), same method, with three test machines (one started
+headless twice to have two logs) and two app runs that moved one of them by
+`vboxfx.snapshotDrop`:
+
+| Check | Result |
+|---|---|
+| Save every preference, read them back | 64 ms; all as written, except that Main stores a proxy `host:port` as `http://host:port` |
+| Relative default machine folder | Refused by Main ("… is not fully qualified"); the dialog says so first |
+| Restore the first values | Identical; `VBoxManage list systemproperties` and `updatecheck list` unchanged |
+| Untouched Preferences dialog | Gives back exactly what was read, so nothing is written |
+| Set the groups of 1 machine / 2 at once | 47 ms; progress per machine |
+| Invalid group name / a group named like a machine | Refused by Main, naming the machine: "Invalid machine group '/bad:name'", "… conflicts with a virtual machine name" |
+| Groups of a running machine | Refused ("already locked for a session"); the tree does not let it be dragged |
+| Drop a machine into a group, then back to the top level (in the app) | About 1 s each; placed where dropped; Main moved its folder into `…/fxp5-Lab/` and back |
+| List logs / read VBox.log (326 KB) | 8 ms / 16 ms; the same text as the file |
+| Read with a 1000-byte limit | Exactly 1000 bytes, marked truncated |
+| Find "VMM" in 4,420 lines | 56 matches; "only matching lines" shows just those |
+| `mvn test` | 27 tests pass (10 new) |
+
+`IMachine.setGroups` in the Java XPCOM bindings crashes the JVM (SIGSEGV in
+`SetupParams`, libvboxjxpcom.so). `genjifaces.xsl` gives the setter of an
+array attribute no size parameter, so the native glue takes the `String[]`
+for the count. `VBoxClient` calls the same native entry point with
+(count, array), as the typelib describes. The same fault affects every
+settable array attribute, for any Java client: `forcedOptions`,
+`suppressedOptions`, `features`, `groups`, `buffer`, `environmentChanges`.
+
 This dev build runs without the vboxdrv kernel driver, so a VM with a bridged
 adapter does not start here ("Cannot attach to 'HostInterfaceNetworking-…'
 in driverless mode"); internal networking uses the same driver. The dialog
@@ -279,7 +331,9 @@ testing.
 
 Not tested: clicking through the dialogs by hand (they were rendered, not
 operated; Settings changes went through `VBoxClient` directly, not through
-the dialog's controls); a Qt manager and this one changing the layout at the same time
+the dialog's controls); dragging with the mouse (drops were made through the
+same code the tree calls, since `javafx.scene.robot` is not used here);
+whether the Qt VM windows follow the language and display preferences; a Qt manager and this one changing the layout at the same time
 (last writer wins, as between two Qt managers); macOS and Windows.
 
 ## Open questions
@@ -302,4 +356,12 @@ the dialog's controls); a Qt manager and this one changing the layout at the sam
   current state), appliance metadata on export (product, vendor, version,
   license), editing controllers or disk paths on import, cloud
   import/export, signed appliances and their certificate.
-- Not yet: drag and drop between groups, translations, packaging (jlink).
+- Groups not yet: renaming a group or ungrouping it, dropping a machine on
+  another to make a new group (the Qt manager does), sorting a group.
+- Preferences not yet: the host key and keyboard shortcuts, the Qt windows'
+  colour theme and font size, checking for updates now.
+- Logs not yet: other logs (VBoxSVC, the installer), filters and bookmarks as
+  in the Qt log viewer, several machines in one window.
+- The Java XPCOM bindings bug above should be fixed in `genjifaces.xsl` and
+  `glue-java.xsl`; the workaround stays correct after that.
+- Not yet: translations, packaging (jlink).

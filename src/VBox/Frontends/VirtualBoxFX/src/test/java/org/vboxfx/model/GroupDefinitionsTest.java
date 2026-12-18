@@ -88,4 +88,44 @@ class GroupDefinitionsTest
         assertEquals("m=" + A, GroupDefinitions.itemDefinition(false, A));
         assertEquals("g=/Lab/Linux", GroupDefinitions.itemDefinition(true, "/Lab/Linux"));
     }
+
+    @Test
+    void placesADroppedMachineWhereItWasAimed()
+    {
+        GroupDefinitions d = qtStyle();
+        String c = "0bd5c4f4-6d1c-4b5e-9a35-6b3c7c1b2d11";
+        /* The tree shows Lab, Old, B, then C (not listed yet); A is dropped between B and C. */
+        List<Child> shown = List.of(new Child(true, "Lab", true), new Child(true, "Old", false),
+                                    new Child(false, B, false), new Child(false, c, false));
+        Map<String, String> changed = d.placeBefore("/", shown, new Child(false, A, false), new Child(false, c, false));
+        assertEquals("p=OCI,go=Lab,g=Old,m=" + B + ",m=" + A + ",m=" + c, changed.get("GUI/GroupDefinitions/"));
+        assertEquals(4, d.machinePosition("/", A));
+
+        /* Moving within the group takes it out of its old place; null means the end. */
+        d.placeBefore("/", shown, new Child(false, B, false), null);
+        assertEquals(List.of(3, 4, 5), List.of(d.machinePosition("/", A), d.machinePosition("/", c),
+                                               d.machinePosition("/", B)));
+
+        /* And it leaves the group it came from. */
+        assertEquals("", d.remove("/Lab", new Child(false, A, false)).get("GUI/GroupDefinitions/Lab"));
+        assertTrue(d.remove("/Lab", new Child(false, A, false)).isEmpty());
+    }
+
+    @Test
+    void aMovedGroupKeepsItsLayout()
+    {
+        GroupDefinitions d = GroupDefinitions.parse(Map.of(
+                "GUI/GroupDefinitions/", "go=Lab,go=Work",
+                "GUI/GroupDefinitions/Lab", "g=Linux,m=" + A,
+                "GUI/GroupDefinitions/Lab/Linux", "m=" + B,
+                "GUI/GroupDefinitions/Work", "go=Lab"));
+        Map<String, String> changed = d.moveGroup("/Lab", "/Work/Lab");
+        assertEquals("", changed.get("GUI/GroupDefinitions/Lab"));
+        assertEquals("", changed.get("GUI/GroupDefinitions/Lab/Linux"));
+        assertEquals("g=Linux,m=" + A, changed.get("GUI/GroupDefinitions/Work/Lab"));
+        assertEquals("m=" + B, changed.get("GUI/GroupDefinitions/Work/Lab/Linux"));
+        assertEquals(1, d.machinePosition("/Work/Lab", A));
+        assertEquals(-1, d.machinePosition("/Lab", A));
+        assertEquals(Boolean.FALSE, d.isOpened("/Work/Lab", "Linux"));
+    }
 }
