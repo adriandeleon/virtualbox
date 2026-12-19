@@ -7669,6 +7669,8 @@ HRESULT Console::i_saveState(Reason_T aReason, const ComPtr<IProgress> &aProgres
                                                       Console::i_stateProgressCallback,
                                                       static_cast<IProgress *>(aProgress),
                                                       &aLeftPaused);
+                    if (RT_SUCCESS(vrc))
+                        mptrNvramStore->i_onStateSaved(fContinueAfterwards);
 
                     alock.acquire();
                 }
