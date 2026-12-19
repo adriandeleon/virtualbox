@@ -27,6 +27,7 @@ import java.util.function.DoubleConsumer;
 import org.virtualbox_7_3.AccessMode;
 import org.virtualbox_7_3.AudioControllerType;
 import org.virtualbox_7_3.AuthType;
+import org.virtualbox_7_3.BitmapFormat;
 import org.virtualbox_7_3.CPUArchitecture;
 import org.virtualbox_7_3.CPUPropertyTypeX86;
 import org.virtualbox_7_3.ChipsetType;
@@ -344,6 +345,63 @@ public final class VBoxClient implements AutoCloseable
         return withSession(id, LockType.Shared, percent, s -> s.getMachine().deleteSnapshot(snapshotId));
     }
 
+    /**
+     * Renames a snapshot and sets its description, as the Qt GUI's snapshot
+     * details do: with a session on the machine held meanwhile (a shared one
+     * while it runs). Main saves the settings file at each change.
+     */
+    public CompletableFuture<Void> editSnapshot(String id, String snapshotId, String name, String description)
+    {
+        return withSession(id, LockType.Shared, p -> {}, s ->
+        {
+            ISnapshot snapshot = s.getMachine().findSnapshot(snapshotId);
+            if (!snapshot.getName().equals(name))
+                snapshot.setName(name);
+            if (!snapshot.getDescription().equals(description))
+                snapshot.setDescription(description);
+            return null;
+        });
+    }
+
+    /** A snapshot's settings and the machine's current ones, for the Snapshots tab; see SnapshotDetails. */
+    public CompletableFuture<SnapshotDetails> snapshotDetails(String id, String snapshotId)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            ISnapshot snapshot = m.findSnapshot(snapshotId);
+            IMachine then = snapshot.getMachine();
+            Map<String, String> bases = new HashMap<>();
+            baseDisks(then, bases);
+            baseDisks(m, bases);
+            byte[] png = null;
+            if (snapshot.getOnline())
+            {
+                try
+                {
+                    png = then.readSavedScreenshotToArray(0L, BitmapFormat.PNG, new Holder<>(), new Holder<>());
+                }
+                catch (VBoxException e)
+                {
+                    /* Saved without a screenshot. */
+                }
+            }
+            return new SnapshotDetails(readSettings(then, true), readSettings(m, false), Map.copyOf(bases),
+                                       png == null || png.length == 0 ? null : png);
+        });
+    }
+
+    /** Each hard disk's location and the name of its base image. */
+    private static void baseDisks(IMachine m, Map<String, String> out)
+    {
+        for (IMediumAttachment a : m.getMediumAttachments())
+        {
+            IMedium medium = a.getMedium();
+            if (medium != null && a.getType() == DeviceType.HardDisk)
+                out.put(medium.getLocation(), medium.getBase().getName());
+        }
+    }
+
     /* ------------------------------------------------------------------ */
     /* Settings                                                           */
     /* ------------------------------------------------------------------ */
@@ -351,7 +409,7 @@ public final class VBoxClient implements AutoCloseable
     /** The machine's editable settings, with its temporary shared folders while it runs. */
     public CompletableFuture<MachineSettings> machineSettings(String id)
     {
-        return call(() -> readSettings(vbox.findMachine(id)));
+        return call(() -> readSettings(vbox.findMachine(id), false));
     }
 
     /**
@@ -479,11 +537,14 @@ public final class VBoxClient implements AutoCloseable
     /** Appliances read by readAppliance and not yet imported or discarded; API thread only. */
     private final Map<String, IAppliance> appliances = new HashMap<>();
 
-    /** Clones a machine's current state (and its snapshots, by scope); returns the clone's id once registered. */
+    /**
+     * Clones a machine's current state or one of its snapshots (and
+     * snapshots, by scope); returns the clone's id once registered.
+     */
     public CompletableFuture<String> cloneVm(CloneSpec spec, DoubleConsumer percent)
     {
         CompletableFuture<Void> base = CompletableFuture.completedFuture(null);
-        if (spec.linked())
+        if (spec.linked() && !spec.fromSnapshot())
             base = call(() -> vbox.findMachine(spec.sourceId()).getName())
                     .thenCompose(source -> takeSnapshot(spec.sourceId(), "Linked Base for " + source + " and "
                                                                          + spec.name(), "", p -> {}));
@@ -491,8 +552,10 @@ public final class VBoxClient implements AutoCloseable
         {
             IMachine src = vbox.findMachine(spec.sourceId());
             List<String> groups = src.getGroups();
-            /* A linked clone is made from the snapshot just taken, so its disks become differencing images. */
-            IMachine from = spec.linked() ? src.getCurrentSnapshot().getMachine() : src;
+            /* A linked clone is made from a snapshot (the one chosen, or the one just taken), so its disks
+               become differencing images. */
+            IMachine from = spec.fromSnapshot() ? src.findSnapshot(spec.snapshotId()).getMachine()
+                          : spec.linked() ? src.getCurrentSnapshot().getMachine() : src;
             String group = groups.isEmpty() || groups.getFirst().equals("/") ? "" : groups.getFirst();
             String settings = vbox.composeMachineFilename(spec.name(), group, "", spec.baseFolder());
             IMachine clone = vbox.createMachine(settings, spec.name(), src.getPlatform().getArchitecture(), groups,
@@ -1414,7 +1477,11 @@ public final class VBoxClient implements AutoCloseable
         }).thenCompose(f -> f);
     }
 
-    private MachineSettings readSettings(IMachine m)
+    /**
+     * The machine's settings; with snapshot, those of a snapshot's machine,
+     * which cannot be locked and has no temporary shared folders of its own.
+     */
+    private MachineSettings readSettings(IMachine m, boolean snapshot)
     {
         IPlatformProperties pp = vbox.getPlatformProperties(m.getPlatform().getArchitecture());
 
@@ -1433,7 +1500,8 @@ public final class VBoxClient implements AutoCloseable
                 m.getMemorySize(), m.getCPUCount(), m.getFirmwareSettings().getFirmwareType().name(), boot,
                 m.getTrustedPlatformModule().getType().name(), m.getPlatform().getRTCUseUTC(),
                 m.getPlatform().getChipsetType().name(), m.getPointingHIDType().name(),
-                m.getFirmwareSettings().getIOAPICEnabled(), secureBoot(m), m.getCPUExecutionCap(),
+                m.getFirmwareSettings().getIOAPICEnabled(), snapshot ? secureBootOf(m) : secureBoot(m),
+                m.getCPUExecutionCap(),
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.PAE),
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.HWVirt), m.getParavirtProvider().name(),
                 x86 != null && x86.getHWVirtExProperty(HWVirtExPropertyType.NestedPaging),
@@ -1482,7 +1550,7 @@ public final class VBoxClient implements AutoCloseable
         for (ISharedFolder f : m.getSharedFolders())
             shared.add(new MachineSettings.SharedFolder(f.getName(), f.getHostPath(), f.getWritable(),
                                                         f.getAutoMount(), f.getAutoMountPoint()));
-        if (access(m) == SettingsOptions.Access.RUNNING)
+        if (!snapshot && access(m) == SettingsOptions.Access.RUNNING)
             shared.addAll(temporaryFolders(m));
 
         List<MachineSettings.SerialPort> serial = new ArrayList<>();
@@ -2046,16 +2114,24 @@ public final class VBoxClient implements AutoCloseable
         }
         try
         {
-            return from.getNonVolatileStore().getUefiVariableStore().getSecureBootEnabled();
-        }
-        catch (VBoxException e)
-        {
-            return false;
+            return secureBootOf(from);
         }
         finally
         {
             if (locked)
                 safeRun(session::unlockMachine);
+        }
+    }
+
+    private static boolean secureBootOf(IMachine m)
+    {
+        try
+        {
+            return m.getNonVolatileStore().getUefiVariableStore().getSecureBootEnabled();
+        }
+        catch (VBoxException e)
+        {
+            return false;
         }
     }
 

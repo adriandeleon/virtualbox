@@ -24,10 +24,11 @@ import javafx.stage.Window;
 import org.kordamp.ikonli.material2.Material2OutlinedAL;
 import org.vboxfx.api.CloneSpec;
 import org.vboxfx.api.MacPolicy;
+import org.vboxfx.api.SnapshotInfo;
 import org.vboxfx.model.ApplianceCheck;
 import org.vboxfx.model.VmItem;
 
-/** The Clone dialog: the Qt Clone wizard's choices on one page. */
+/** The Clone dialog: the Qt Clone wizard's choices on one page, for the current state or a snapshot. */
 final class CloneDialog
 {
     /** A CloneMode with the words the Qt wizard uses for it. */
@@ -44,10 +45,21 @@ final class CloneDialog
             new Scope("MachineState", "Current state only"),
             new Scope("MachineAndChildStates", "Current snapshot and the snapshots after it"),
             new Scope("AllStates", "Everything, with all snapshots"));
+    /* From a snapshot the Qt wizard offers these two; the second only when the snapshot has children. */
+    private static final Scope SNAPSHOT_ONLY = new Scope("MachineState", "This snapshot's state only");
+    private static final Scope SNAPSHOT_AND_LATER = new Scope("MachineAndChildStates",
+                                                              "This snapshot and the snapshots after it");
 
     private CloneDialog() {}
 
     static Dialog<CloneSpec> create(Window owner, VmItem source, String baseFolder, Set<String> otherNames)
+    {
+        return create(owner, source, null, baseFolder, otherNames);
+    }
+
+    /** The dialog for a clone of snapshot, or of the current state when snapshot is null. */
+    static Dialog<CloneSpec> create(Window owner, VmItem source, SnapshotInfo snapshot, String baseFolder,
+                                    Set<String> otherNames)
     {
         String sourceName = source.nameProperty().get();
         TextField name = new TextField(freeName(sourceName + " Clone", otherNames));
@@ -74,12 +86,20 @@ final class CloneDialog
         full.setSelected(true);
         VBox kindBox = new VBox(6,
                 full, ToolsWindow.note("Copies every disk. The clone does not depend on " + sourceName + "."),
-                linked, ToolsWindow.note("Shares " + sourceName + "'s disks, so it is made at once and takes little "
-                                         + "space, but needs " + sourceName + " to stay. A snapshot named \"Linked "
-                                         + "Base\" is taken of " + sourceName + " first."));
+                linked, ToolsWindow.note(snapshot == null
+                        ? "Shares " + sourceName + "'s disks, so it is made at once and takes little space, but needs "
+                          + sourceName + " to stay. A snapshot named \"Linked Base\" is taken of " + sourceName
+                          + " first."
+                        : "Shares the disks as they were in this snapshot, so it is made at once and takes little "
+                          + "space, but needs " + sourceName + " and the snapshot to stay."));
 
         ComboBox<Scope> scope = new ComboBox<>();
-        scope.getItems().setAll(SCOPES);
+        if (snapshot == null)
+            scope.getItems().setAll(SCOPES);
+        else if (snapshot.children().isEmpty())
+            scope.getItems().setAll(SNAPSHOT_ONLY);
+        else
+            scope.getItems().setAll(SNAPSHOT_ONLY, SNAPSHOT_AND_LATER);
         scope.getSelectionModel().selectFirst();
         scope.disableProperty().bind(linked.selectedProperty());
 
@@ -94,14 +114,18 @@ final class CloneDialog
         ToolsWindow.row(g, row++, "Name", name);
         ToolsWindow.row(g, row++, "Folder", new HBox(8, folder, browse));
         ToolsWindow.row(g, row++, "Type", kindBox);
-        if (source.snapshotCountProperty().get() > 0)
+        if (snapshot != null)
+            ToolsWindow.row(g, row++, "From", ToolsWindow.note("Snapshot \"" + snapshot.name() + "\""));
+        if (snapshot == null ? source.snapshotCountProperty().get() > 0 : !snapshot.children().isEmpty())
             ToolsWindow.row(g, row++, "Snapshots", scope);
         ToolsWindow.row(g, row++, "MAC addresses", macs);
         ToolsWindow.row(g, row++, "", ToolsWindow.note("New addresses let the clone share a network with "
                                                        + sourceName + "."));
         ToolsWindow.row(g, row, "", new HBox(16, keepDiskNames, keepUuids));
 
-        return ToolsWindow.form(owner, "Clone " + sourceName, Material2OutlinedAL.CONTENT_COPY, "Clone", g,
+        String title = snapshot == null ? "Clone " + sourceName
+                                        : "Clone " + sourceName + " from \"" + snapshot.name() + "\"";
+        return ToolsWindow.form(owner, title, Material2OutlinedAL.CONTENT_COPY, "Clone", g,
                                 () ->
                                 {
                                     List<String> p = new ArrayList<>(ApplianceCheck.machineName(name.getText(),
@@ -112,7 +136,8 @@ final class CloneDialog
                                 },
                                 () -> new CloneSpec(source.id(), name.getText().strip(), folder.getText().strip(),
                                                     linked.isSelected(), scope.getValue().mode(), macs.getValue(),
-                                                    keepDiskNames.isSelected(), keepUuids.isSelected()),
+                                                    keepDiskNames.isSelected(), keepUuids.isSelected(),
+                                                    snapshot == null ? "" : snapshot.id()),
                                 name.textProperty(), folder.textProperty());
     }
 
