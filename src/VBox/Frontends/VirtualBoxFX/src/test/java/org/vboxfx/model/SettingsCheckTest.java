@@ -24,7 +24,9 @@ class SettingsCheckTest
             List.of("VMSVGA"), List.of("BIOS", "EFI"), List.of("Null", "Floppy", "DVD", "HardDisk", "Network"), 4,
             List.of("None", "v2_0"), List.of("VBoxVGA", "VMSVGA"), List.of("AC97", "HDA"), List.of("I82540EM"), 4,
             List.of("None", "OHCI"), Map.of(), List.of("eth0"), List.of(), List.of(), List.of(), List.of(), "/vm",
-            List.of("Disabled", "Bidirectional"), List.of("Disabled", "Bidirectional"));
+            List.of("Disabled", "Bidirectional"), List.of("Disabled", "Bidirectional"), 4,
+            List.of("Disconnected", "HostPipe", "HostDevice", "RawFile", "TCP"), List.of("Null", "External", "Guest"),
+            "", List.of("Video", "Audio"), List.of());
 
     private static MachineSettings valid()
     {
@@ -178,6 +180,106 @@ class SettingsCheckTest
                 "Storage: discs and floppies can be changed only while the machine is powered off or running.",
                 "Shared Folders: these can be changed only while the machine is powered off or running."),
                      SettingsCheck.lockedChanges(before, shared, SettingsOptions.Access.SAVED));
+    }
+
+    private static MachineSettings extras(MachineSettings v, List<MachineSettings.UsbFilter> filters,
+                                          List<MachineSettings.SerialPort> serial,
+                                          MachineSettings.RemoteDisplay remote, MachineSettings.Recording recording)
+    {
+        return new MachineSettings(v.general(), v.system(), v.display(), v.storage(), v.audio(), v.network(),
+                                   v.usbController(), v.sharedFolders(), filters, serial, remote, recording);
+    }
+
+    private static final MachineSettings.UsbFilter ANY_FILTER =
+            new MachineSettings.UsbFilter("Mouse", true, "046d", "0x0-0xff|0xc52b", "int:0100", "", "", "", "0x0002",
+                                          "");
+
+    private static final List<MachineSettings.SerialPort> PORTS_OFF =
+            List.of(new MachineSettings.SerialPort(0, false, 4, 0x3F8, "Disconnected", false, ""),
+                    new MachineSettings.SerialPort(1, false, 3, 0x2F8, "Disconnected", false, ""));
+
+    @Test
+    void checksFiltersPortsRemoteDisplayAndRecording()
+    {
+        MachineSettings v = valid();
+        MachineSettings good = extras(v, List.of(ANY_FILTER),
+                                      List.of(new MachineSettings.SerialPort(0, true, 4, 0x3F8, "RawFile", true,
+                                                                             "/tmp/com1.log"),
+                                              new MachineSettings.SerialPort(1, true, 3, 0x2F8, "TCP", true, "2023")),
+                                      new MachineSettings.RemoteDisplay(true, "5000-5010,5050", "Null", 5000, false),
+                                      new MachineSettings.Recording(true, true, false, "/vm/vm.webm", 1024, 768, 25,
+                                                                    512, List.of(true)));
+        assertEquals(List.of(), SettingsCheck.problems(good, OPTIONS, Set.of()));
+
+        MachineSettings bad = extras(v, List.of(new MachineSettings.UsbFilter("", true, "10000", "0-ff", "", "",
+                                                                              "", "", "1-2-3", "")),
+                                     List.of(new MachineSettings.SerialPort(0, true, 4, 0x3F8, "HostPipe", true, ""),
+                                             new MachineSettings.SerialPort(1, true, 4, 0x3F8, "Disconnected", true,
+                                                                            ""),
+                                             new MachineSettings.SerialPort(2, true, 300, -1, "Disconnected", true,
+                                                                            "")),
+                                     new MachineSettings.RemoteDisplay(true, "70000", "Null", 5000, false),
+                                     new MachineSettings.Recording(true, false, false, "vm.webm", 8, 768, 60, 512,
+                                                                   List.of(false)));
+        assertEquals(List.of(
+                "USB: every filter needs a name.",
+                "USB, an unnamed filter: the vendor ID must be one hexadecimal number up to FFFF (such as 046D), "
+                + "or ranges such as 0x10-0x1F joined by |.",
+                "USB, an unnamed filter: the product ID must be one hexadecimal number up to FFFF (such as 046D), "
+                + "or ranges such as 0x10-0x1F joined by |.",
+                "USB, an unnamed filter: the port must be one hexadecimal number up to FFFF (such as 046D), "
+                + "or ranges such as 0x10-0x1F joined by |.",
+                "Serial Ports, Port 1: give the path on the host.",
+                "Serial Ports, Port 2: another port has the same IRQ and I/O port.",
+                "Serial Ports, Port 3: the IRQ must be between 0 and 255.",
+                "Serial Ports, Port 3: the I/O port must be between 0x0 and 0xFFFF.",
+                "Display, Remote Display: port numbers go up to 65535.",
+                "Display, Recording: record video, audio or both.",
+                "Display, Recording: choose at least one screen to record.",
+                "Display, Recording: the file needs a full path."),
+                     SettingsCheck.problems(bad, OPTIONS, Set.of()));
+
+        /* Turned off, what they hold is not checked (as in the Qt GUI). */
+        MachineSettings off = extras(v, List.of(), PORTS_OFF,
+                                     new MachineSettings.RemoteDisplay(false, "", "Null", 5000, false),
+                                     new MachineSettings.Recording(false, false, false, "", 0, 0, 0, 0, List.of()));
+        assertEquals(List.of(), SettingsCheck.problems(off, OPTIONS, Set.of()));
+    }
+
+    @Test
+    void usbFieldsFollowMainsGrammar()
+    {
+        for (String ok : List.of("", "046D", "0x046d", "ffff", "09", "0-9", "0x0-0xff", "0x10,0x20", "-20",
+                                 "1-2|0x30|-5", "int:0x1-0x2", "1|int:2", "3|0x10-", "017"))
+            assertTrue(SettingsCheck.usbFieldOk(ok), ok);
+        for (String bad : List.of("10000", "0-ff", "ff-", "1-2-3", "1,2,3", "zz", "0x", "|", "1||2", "0x10-|2",
+                                  "018-1", "1-a"))
+            assertTrue(!SettingsCheck.usbFieldOk(bad), bad);
+    }
+
+    @Test
+    void filtersAndRemoteDisplayChangeAnytimeSerialPortsOnlyOff()
+    {
+        MachineSettings before = extras(valid(), List.of(), PORTS_OFF, MachineSettings.RemoteDisplay.OFF,
+                                        MachineSettings.Recording.OFF);
+        MachineSettings live = extras(before, List.of(ANY_FILTER), PORTS_OFF,
+                                      new MachineSettings.RemoteDisplay(true, "3390", "External", 10000, true),
+                                      MachineSettings.Recording.OFF);
+        for (SettingsOptions.Access a : List.of(SettingsOptions.Access.RUNNING, SettingsOptions.Access.SAVED))
+            assertEquals(List.of(), SettingsCheck.lockedChanges(before, live, a));
+
+        MachineSettings serial = extras(before, List.of(), List.of(
+                new MachineSettings.SerialPort(0, true, 4, 0x3F8, "Disconnected", false, ""), PORTS_OFF.get(1)),
+                                        MachineSettings.RemoteDisplay.OFF, MachineSettings.Recording.OFF);
+        assertEquals(List.of("Serial Ports: these settings can be changed only while the machine is powered off."),
+                     SettingsCheck.lockedChanges(before, serial, SettingsOptions.Access.SAVED));
+
+        MachineSettings recording = extras(before, List.of(), PORTS_OFF, MachineSettings.RemoteDisplay.OFF,
+                                           new MachineSettings.Recording(true, true, true, "", 1024, 768, 25, 512,
+                                                                         List.of(true)));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, recording, SettingsOptions.Access.SAVED));
+        assertEquals(List.of("Display: recording can be changed only while the machine is powered off or saved."),
+                     SettingsCheck.lockedChanges(before, recording, SettingsOptions.Access.RUNNING));
     }
 
     @Test

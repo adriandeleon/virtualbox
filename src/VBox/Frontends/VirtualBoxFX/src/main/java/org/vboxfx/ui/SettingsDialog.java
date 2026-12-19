@@ -7,10 +7,12 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 import javafx.beans.Observable;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.collections.FXCollections;
 import javafx.application.Platform;
 import javafx.collections.ObservableList;
@@ -45,6 +47,7 @@ import javafx.scene.control.Tooltip;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
+import javafx.scene.control.cell.CheckBoxTableCell;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
@@ -69,8 +72,10 @@ import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.MachineSettings.Adapter;
 import org.vboxfx.api.MachineSettings.Attachment;
 import org.vboxfx.api.MachineSettings.Controller;
+import org.vboxfx.api.MachineSettings.UsbFilter;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.SettingsOptions;
+import org.vboxfx.api.VBoxClient;
 import org.vboxfx.model.SettingsCheck;
 import org.vboxfx.model.StorageCheck;
 
@@ -112,6 +117,18 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private static final Map<String, String> USB = labels("None", "No USB controller", "OHCI", "USB 1.1 (OHCI)",
                                                           "EHCI", "USB 2.0 (OHCI + EHCI)", "XHCI", "USB 3.0 (xHCI)");
     /** Attachment types the user can pick; Generic and Cloud are shown only if already set. */
+    private static final Map<String, String> PORT_MODES = labels("Disconnected", "Disconnected", "HostPipe", "Host pipe",
+                                                                 "HostDevice", "Host device", "RawFile", "Raw file",
+                                                                 "TCP", "TCP");
+    private static final Map<String, String> AUTH = labels("Null", "None", "External", "External (host)",
+                                                           "Guest", "Guest");
+    private static final Map<String, String> RECORDING_MODES = labels("VideoAudio", "Video and audio",
+                                                                      "Video", "Video only", "Audio", "Audio only");
+    private static final Map<String, String> REMOTE = labels("", "Any", "yes", "Yes", "no", "No");
+    private static final String USER_DEFINED = "User-defined";
+    /** The standard COM ports (IRQ, I/O port), as the Qt GUI offers them. */
+    private static final List<long[]> COM_PORTS = List.of(new long[] { 4, 0x3F8 }, new long[] { 3, 0x2F8 },
+                                                          new long[] { 4, 0x3E8 }, new long[] { 3, 0x2E8 });
     private static final Map<String, String> CONTROLLER_TYPES = labels(
             "PIIX3", "IDE (PIIX3)", "PIIX4", "IDE (PIIX4)", "ICH6", "IDE (ICH6)", "IntelAhci", "SATA (AHCI)",
             "LsiLogic", "SCSI (LsiLogic)", "BusLogic", "SCSI (BusLogic)", "LsiLogicSas", "SAS (LsiLogic SAS)",
@@ -163,6 +180,29 @@ final class SettingsDialog extends Dialog<MachineSettings>
     /* Shared folders */
     private final ObservableList<MachineSettings.SharedFolder> folders = FXCollections.observableArrayList();
 
+    private final ObservableList<UsbFilter> usbFilters = FXCollections.observableArrayList();
+
+    private final List<SerialControls> serials = new ArrayList<>();
+
+    private final CheckBox vrdeOn = new CheckBox("Enable server");
+    private final TextField vrdePorts = new TextField();
+    private final ComboBox<String> vrdeAuth;
+    private final Spinner<Integer> vrdeTimeout;
+    private final CheckBox vrdeMulti = new CheckBox("Allow multiple connections");
+
+    private final CheckBox recordingOn = new CheckBox("Enable recording");
+    private final ComboBox<String> recordingMode;
+    private final String recordingModeAtOpen;
+    private final TextField recordingFile = new TextField();
+    private final Spinner<Integer> recordingWidth;
+    private final Spinner<Integer> recordingHeight;
+    private final Spinner<Integer> recordingFps;
+    private final Spinner<Integer> recordingKbps;
+    private final List<CheckBox> recordingScreens = new ArrayList<>();
+
+    /** The Display page's tabs, for showSection("Display/TAB"). */
+    private TabPane displayTabs;
+
     /** A controller as the dialog has it: its settings so far and its devices. Compared by identity. */
     private static final class StorageController
     {
@@ -207,6 +247,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private record NicControls(long slot, CheckBox enabled, ComboBox<String> attachment, ComboBox<String> network,
                                ComboBox<String> type, TextField mac, CheckBox cable) {}
 
+    private record SerialControls(long slot, CheckBox enabled, ComboBox<String> number, TextField irq, TextField io,
+                                  ComboBox<String> mode, CheckBox connect, TextField path) {}
+
     SettingsDialog(Window owner, MachineSettings settings, SettingsOptions options, List<OsTypeInfo> osTypes,
                    Set<String> otherNames)
     {
@@ -248,6 +291,39 @@ final class SettingsDialog extends Dialog<MachineSettings>
         for (Controller c : settings.storage())
             storage.add(new StorageController(c, c.attachments()));
         folders.setAll(settings.sharedFolders());
+        usbFilters.setAll(settings.usbFilters());
+
+        MachineSettings.RemoteDisplay rd = settings.remoteDisplay();
+        vrdeOn.setSelected(rd.enabled());
+        vrdePorts.setText(rd.ports());
+        vrdeAuth = choice(options.authTypes(), AUTH, rd.authType());
+        vrdeTimeout = intSpinner(0, 600_000, rd.authTimeoutMs(), 1000);
+        vrdeMulti.setSelected(rd.multipleConnections());
+
+        MachineSettings.Recording rec = settings.recording();
+        recordingOn.setSelected(rec.enabled());
+        boolean canVideo = options.recordingFeatures().contains("Video");
+        boolean canAudio = options.recordingFeatures().contains("Audio");
+        List<String> modes = new ArrayList<>();
+        if (canVideo && canAudio)
+            modes.add("VideoAudio");
+        if (canVideo)
+            modes.add("Video");
+        if (canAudio)
+            modes.add("Audio");
+        recordingModeAtOpen = rec.video() && rec.audio() ? "VideoAudio" : rec.audio() ? "Audio" : "Video";
+        recordingMode = choice(modes, RECORDING_MODES, recordingModeAtOpen);
+        recordingFile.setText(rec.file());
+        recordingWidth = intSpinner(16, 2880, rec.width(), 16);
+        recordingHeight = intSpinner(16, 1800, rec.height(), 16);
+        recordingFps = intSpinner(1, 30, rec.fps(), 1);
+        recordingKbps = intSpinner(32, 2048, rec.videoKbps(), 32);
+        for (int i = 0; i < rec.screens().size(); i++)
+        {
+            CheckBox c = new CheckBox("Screen " + (i + 1));
+            c.setSelected(rec.screens().get(i));
+            recordingScreens.add(c);
+        }
 
         name.setText(settings.general().name());
         description.setText(settings.general().description());
@@ -268,11 +344,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
         Map<String, Node> pages = new LinkedHashMap<>();
         pages.put("General", generalPage());
         pages.put("System", lockedUnless(systemPage(), full(), "powered off"));
-        pages.put("Display", lockedUnless(displayPage(), full(), "powered off"));
+        pages.put("Display", displayPage());
         pages.put("Storage", storagePage());
         pages.put("Audio", audioPage());
         pages.put("Network", networkPage(settings.network()));
-        pages.put("USB", lockedUnless(usbPage(settings.usbController()), full(), "powered off"));
+        pages.put("Serial Ports", lockedUnless(serialPage(settings.serialPorts()), full(), "powered off"));
+        pages.put("USB", usbPage(settings.usbController()));
         pages.put("Shared Folders", lockedUnless(sharedFoldersPage(), full() || running(), "powered off or running"));
         Map<String, Ikon> icons = Map.of("General", Material2OutlinedAL.INFO,
                                          "System", Material2OutlinedAL.DEVELOPER_BOARD,
@@ -280,6 +357,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
                                          "Storage", Material2OutlinedMZ.STORAGE,
                                          "Audio", Material2OutlinedMZ.VOLUME_UP,
                                          "Network", Material2OutlinedMZ.SETTINGS_ETHERNET,
+                                         "Serial Ports", Material2OutlinedMZ.SETTINGS_INPUT_COMPONENT,
                                          "USB", Material2OutlinedMZ.USB,
                                          "Shared Folders", Material2OutlinedAL.FOLDER_SHARED);
 
@@ -349,7 +427,15 @@ final class SettingsDialog extends Dialog<MachineSettings>
               cpus.valueProperty(), firmware.valueProperty(), tpm.valueProperty(), utc.selectedProperty(),
               graphics.valueProperty(), vram.valueProperty(), monitors.valueProperty(), accel3d.selectedProperty(),
               audioOn.selectedProperty(), audioController.valueProperty(), audioIn.selectedProperty(),
-              audioOut.selectedProperty(), usb.selectedToggleProperty(), folders);
+              audioOut.selectedProperty(), usb.selectedToggleProperty(), folders, usbFilters,
+              vrdeOn.selectedProperty(), vrdePorts.textProperty(), vrdeAuth.valueProperty(),
+              vrdeTimeout.valueProperty(), vrdeMulti.selectedProperty(), recordingOn.selectedProperty(),
+              recordingMode.valueProperty(), recordingFile.textProperty(), recordingWidth.valueProperty(),
+              recordingHeight.valueProperty(), recordingFps.valueProperty(), recordingKbps.valueProperty());
+        recordingScreens.forEach(c -> watch(c.selectedProperty()));
+        for (SerialControls c : serials)
+            watch(c.enabled().selectedProperty(), c.irq().textProperty(), c.io().textProperty(),
+                  c.mode().valueProperty(), c.connect().selectedProperty(), c.path().textProperty());
         boot.forEach(b -> watch(b.valueProperty()));
         storage.forEach(c -> watch(c.devices()));
         for (NicControls n : nics)
@@ -514,8 +600,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
     /** Shows the named section; used by DevCapture. */
     void showSection(String section)
     {
+        String[] parts = section.split("/", 2);
         if (getDialogPane().getContent() instanceof BorderPane b && b.getLeft() instanceof ListView<?> list)
-            ((ListView<String>) list).getSelectionModel().select(section);
+            ((ListView<String>) list).getSelectionModel().select(parts[0]);
+        if (parts[0].equals("Display") && displayTabs != null)
+            displayTabs.getTabs().stream().filter(t -> parts.length == 1 || t.getText().equals(parts[1])).findFirst()
+                       .ifPresent(t -> displayTabs.getSelectionModel().select(t));
     }
 
     /** The settings as the controls show them now. */
@@ -537,7 +627,53 @@ final class SettingsDialog extends Dialog<MachineSettings>
         List<Adapter> network = nics.stream().map(this::collectNic).toList();
         String usbType = usb.getSelectedToggle() != null ? (String) usb.getSelectedToggle().getUserData()
                                                          : original.usbController();
-        return new MachineSettings(general, system, display, ctrls, audio, network, usbType, List.copyOf(folders));
+        List<MachineSettings.SerialPort> serial = serials.stream().map(SettingsDialog::collectSerial).toList();
+        MachineSettings.RemoteDisplay remote = new MachineSettings.RemoteDisplay(
+                vrdeOn.isSelected(), vrdePorts.getText().strip(), vrdeAuth.getValue(), vrdeTimeout.getValue(),
+                vrdeMulti.isSelected());
+        return new MachineSettings(general, system, display, ctrls, audio, network, usbType, List.copyOf(folders),
+                                   List.copyOf(usbFilters), serial, remote, collectRecording());
+    }
+
+    private static MachineSettings.SerialPort collectSerial(SerialControls c)
+    {
+        return new MachineSettings.SerialPort(c.slot(), c.enabled().isSelected(), number(c.irq().getText(), 10),
+                                              number(c.io().getText(), 16), c.mode().getValue(),
+                                              !c.connect().isSelected(), c.path().getText().strip());
+    }
+
+    private MachineSettings.Recording collectRecording()
+    {
+        MachineSettings.Recording r = original.recording();
+        /* Kept as read unless the mode is changed: Main may report neither video nor audio. */
+        String mode = recordingMode.getValue();
+        boolean asRead = mode == null || mode.equals(recordingModeAtOpen);
+        boolean video = asRead ? r.video() : !mode.equals("Audio");
+        boolean audio = asRead ? r.audio() : !mode.equals("Video");
+        /* One entry per monitor; a monitor added here is recorded, as Main's default. */
+        List<Boolean> screens = new ArrayList<>();
+        for (int i = 0; i < monitors.getValue(); i++)
+            screens.add(i >= recordingScreens.size() || recordingScreens.get(i).isSelected());
+        return new MachineSettings.Recording(recordingOn.isSelected(), video, audio, recordingFile.getText().strip(),
+                                             recordingWidth.getValue(), recordingHeight.getValue(),
+                                             recordingFps.getValue(), recordingKbps.getValue(),
+                                             List.copyOf(screens));
+    }
+
+    /** A typed whole number, or -1 if it is not one; base 16 also takes a 0x prefix. */
+    private static long number(String text, int radix)
+    {
+        String t = text.strip();
+        if (radix == 16 && (t.startsWith("0x") || t.startsWith("0X")))
+            t = t.substring(2);
+        try
+        {
+            return Long.parseLong(t, radix);
+        }
+        catch (NumberFormatException e)
+        {
+            return -1;
+        }
     }
 
     private Adapter collectNic(NicControls n)
@@ -625,6 +761,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return g;
     }
 
+    /** Screen, Remote Display and Recording tabs, as in the Qt GUI; each is locked in its own way. */
     private Node displayPage()
     {
         GridPane g = form();
@@ -632,7 +769,109 @@ final class SettingsDialog extends Dialog<MachineSettings>
         row(g, 1, "Video memory", withNote(vram, "MB"));
         row(g, 2, "Monitors", monitors);
         row(g, 3, "", accel3d);
+        displayTabs = new TabPane();
+        displayTabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        displayTabs.getTabs().addAll(
+                new Tab("Screen", padded(lockedUnless(g, full(), "powered off"))),
+                new Tab("Remote Display", padded(remoteDisplayForm())),
+                new Tab("Recording", padded(lockedUnless(recordingForm(), full() || saved(),
+                                                         "powered off or saved"))));
+        return displayTabs;
+    }
+
+    private Node remoteDisplayForm()
+    {
+        GridPane g = form();
+        vrdePorts.setPrefColumnCount(18);
+        vrdePorts.setMaxWidth(Region.USE_PREF_SIZE);
+        vrdePorts.setPromptText("3389, or a list such as 5000-5050");
+        row(g, 0, "", vrdeOn);
+        row(g, 1, "Server port", vrdePorts);
+        row(g, 2, "Authentication", vrdeAuth);
+        row(g, 3, "Authentication timeout", withNote(vrdeTimeout, "ms"));
+        row(g, 4, "", vrdeMulti);
+        for (Node child : g.getChildren())
+            if (child != vrdeOn)
+                child.disableProperty().bind(vrdeOn.selectedProperty().not());
+        String pack = options.remoteDisplayExtPack();
+        Label note = pack.isEmpty()
+                     ? new Label("No installed extension pack provides a remote display server, so the server will "
+                                 + "not start until one is installed.", Icons.of(Material2OutlinedMZ.WARNING))
+                     : new Label(pack.equals(VBoxClient.BUILT_IN_VRDP)
+                                 ? "The server is the one installed with VirtualBox."
+                                 : "The server comes from the " + pack + " extension pack.");
+        note.setWrapText(true);
+        note.getStyleClass().add(Styles.TEXT_MUTED);
+        /* Main changes these in any state, also on a running machine (it restarts the server). */
+        return new VBox(18, g, note);
+    }
+
+    private Node recordingForm()
+    {
+        GridPane g = form();
+        Button browse = new Button("Browse…");
+        browse.setOnAction(e ->
+        {
+            FileChooser chooser = new FileChooser();
+            chooser.setTitle("Record to");
+            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("WebM video", "*.webm"));
+            File current = new File(recordingFile.getText().strip());
+            if (current.getParentFile() != null && current.getParentFile().isDirectory())
+            {
+                chooser.setInitialDirectory(current.getParentFile());
+                chooser.setInitialFileName(current.getName());
+            }
+            File f = chooser.showSaveDialog(getDialogPane().getScene().getWindow());
+            if (f != null)
+                recordingFile.setText(f.getAbsolutePath());
+        });
+        HBox fileRow = new HBox(6, recordingFile, browse);
+        HBox.setHgrow(recordingFile, Priority.ALWAYS);
+        for (Spinner<Integer> sp : List.of(recordingWidth, recordingHeight, recordingFps, recordingKbps))
+            sp.setPrefWidth(110);
+        HBox size = new HBox(8, recordingWidth, new Label("×"), recordingHeight);
+        size.setAlignment(Pos.CENTER_LEFT);
+        HBox screens = new HBox(14);
+        screens.getChildren().addAll(recordingScreens);
+        row(g, 0, "", recordingOn);
+        row(g, 1, "Recording mode", recordingMode);
+        /* Main adds -screenN.webm to the name it is given, one file per screen. */
+        Label perScreen = muted("Each screen gets its own file: VirtualBox adds -screen0.webm, -screen1.webm… to "
+                                + "the name.");
+        perScreen.setWrapText(true);
+        row(g, 2, "File", new VBox(4, fileRow, perScreen));
+        row(g, 3, "Frame size", size);
+        row(g, 4, "Frame rate", withNote(recordingFps, "frames a second"));
+        row(g, 5, "Video bitrate", withNote(recordingKbps, "kbps"));
+        row(g, 6, "Screens", screens);
+        Runnable refresh = () ->
+        {
+            boolean on = recordingOn.isSelected();
+            boolean video = !"Audio".equals(recordingMode.getValue());
+            for (Node child : g.getChildren())
+                if (child != recordingOn)
+                    child.setDisable(!on);
+            size.setDisable(!on || !video);
+            for (Node n : List.of(recordingFps, recordingKbps))
+                n.getParent().setDisable(!on || !video);
+        };
+        recordingOn.selectedProperty().addListener(x -> refresh.run());
+        recordingMode.valueProperty().addListener(x -> refresh.run());
+        refresh.run();
+        if (options.recordingFeatures().isEmpty())
+        {
+            g.setDisable(true);
+            return new VBox(14, muted("This build of VirtualBox cannot record."), g);
+        }
         return g;
+    }
+
+    private static Node padded(Node n)
+    {
+        VBox box = new VBox(n);
+        box.setPadding(new Insets(14, 0, 0, 0));
+        VBox.setVgrow(n, Priority.ALWAYS);
+        return box;
     }
 
     private Node storagePage()
@@ -838,21 +1077,287 @@ final class SettingsDialog extends Dialog<MachineSettings>
         label.setVisible(needsName);
     }
 
+    /** The controller (only while powered off) and the device filters (in any state Main allows, as in Qt). */
     private Node usbPage(String current)
     {
-        VBox box = new VBox(10);
+        VBox controllers = new VBox(10);
         for (String type : options.usbControllers())
         {
             RadioButton r = new RadioButton(USB.getOrDefault(type, type));
             r.setUserData(type);
             r.setToggleGroup(usb);
             r.setSelected(type.equals(current));
-            box.getChildren().add(r);
+            controllers.getChildren().add(r);
         }
         Label note = muted("USB 2.0 and 3.0 controllers may need the VirtualBox Extension Pack on release builds.");
         note.setWrapText(true);
-        box.getChildren().add(note);
+        controllers.getChildren().add(note);
+        Node filters = usbFiltersSection();
+        /* Filters do nothing without a controller; the Qt GUI turns them off too. */
+        Runnable noController = () -> filters.setDisable(usb.getSelectedToggle() == null || MachineSettings.USB_NONE
+                .equals(usb.getSelectedToggle().getUserData()));
+        usb.selectedToggleProperty().addListener(x -> noController.run());
+        noController.run();
+        VBox box = new VBox(22, lockedUnless(controllers, full(), "powered off"), filters);
+        VBox.setVgrow(filters, Priority.ALWAYS);
         return box;
+    }
+
+    private Node usbFiltersSection()
+    {
+        Label title = new Label("Device filters");
+        title.getStyleClass().add(Styles.TITLE_4);
+        TableView<UsbFilter> table = new TableView<>(usbFilters);
+        table.setEditable(true);
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        table.setPlaceholder(muted("No filters. A filter attaches the host's matching USB devices to the machine."));
+        TableColumn<UsbFilter, Boolean> active = new TableColumn<>("Active");
+        active.setPrefWidth(70);
+        active.setCellValueFactory(cd ->
+        {
+            UsbFilter f = cd.getValue();
+            SimpleBooleanProperty on = new SimpleBooleanProperty(f.active());
+            on.addListener((o, was, now) ->
+            {
+                int i = usbFilters.indexOf(f);
+                if (i >= 0)
+                    usbFilters.set(i, new UsbFilter(f.name(), now, f.vendorId(), f.productId(), f.revision(),
+                                                    f.manufacturer(), f.product(), f.serialNumber(), f.port(),
+                                                    f.remote()));
+            });
+            return on;
+        });
+        active.setCellFactory(CheckBoxTableCell.forTableColumn(active));
+        table.getColumns().add(active);
+        table.getColumns().add(column("Name", 250, UsbFilter::name));
+        table.getColumns().add(column("Vendor ID", 100, UsbFilter::vendorId));
+        table.getColumns().add(column("Product ID", 100, UsbFilter::productId));
+        table.getColumns().add(column("Remote", 80, f -> REMOTE.getOrDefault(f.remote(), f.remote())));
+        table.setPrefHeight(200);
+
+        Button add = new Button("Add", Icons.of(Material2OutlinedAL.ADD));
+        add.setTooltip(new Tooltip("Add a filter that matches every device"));
+        MenuButton fromDevice = new MenuButton("Add from Device", Icons.of(Material2OutlinedMZ.USB));
+        if (options.hostUsbDevices().isEmpty())
+        {
+            MenuItem none = new MenuItem("No USB devices found on the host");
+            none.setDisable(true);
+            fromDevice.getItems().add(none);
+        }
+        for (UsbFilter device : options.hostUsbDevices())
+        {
+            MenuItem item = new MenuItem(device.name());
+            item.setOnAction(e ->
+            {
+                usbFilters.add(device);
+                table.getSelectionModel().select(usbFilters.size() - 1);
+            });
+            fromDevice.getItems().add(item);
+        }
+        Button edit = new Button("Edit…", Icons.of(Material2OutlinedAL.EDIT));
+        Button up = new Button(null, Icons.of(Material2OutlinedAL.ARROW_UPWARD));
+        up.setTooltip(new Tooltip("Move up: filters are tried in this order"));
+        Button down = new Button(null, Icons.of(Material2OutlinedAL.ARROW_DOWNWARD));
+        down.setTooltip(new Tooltip("Move down"));
+        Button remove = new Button("Remove", Icons.of(Material2OutlinedAL.DELETE));
+        for (ButtonBase b : new ButtonBase[] { add, fromDevice, edit, up, down, remove })
+            b.getStyleClass().addAll(Styles.FLAT, Styles.SMALL);
+        var selected = table.getSelectionModel().selectedIndexProperty();
+        edit.disableProperty().bind(selected.lessThan(0));
+        remove.disableProperty().bind(selected.lessThan(0));
+        up.disableProperty().bind(selected.lessThan(1));
+        down.disableProperty().bind(selected.lessThan(0).or(selected.greaterThanOrEqualTo(
+                javafx.beans.binding.Bindings.size(usbFilters).subtract(1))));
+        add.setOnAction(e ->
+        {
+            usbFilters.add(new UsbFilter(newFilterName(), true, "", "", "", "", "", "", "", ""));
+            table.getSelectionModel().select(usbFilters.size() - 1);
+        });
+        edit.setOnAction(e ->
+        {
+            int i = table.getSelectionModel().getSelectedIndex();
+            editUsbFilter(usbFilters.get(i)).ifPresent(f -> usbFilters.set(i, f));
+        });
+        up.setOnAction(e -> moveFilter(table, -1));
+        down.setOnAction(e -> moveFilter(table, 1));
+        remove.setOnAction(e -> usbFilters.remove(table.getSelectionModel().getSelectedIndex()));
+        table.setRowFactory(v ->
+        {
+            javafx.scene.control.TableRow<UsbFilter> row = new javafx.scene.control.TableRow<>();
+            row.setOnMouseClicked(e ->
+            {
+                if (e.getClickCount() == 2 && !row.isEmpty())
+                    edit.fire();
+            });
+            return row;
+        });
+        ToolBar bar = new ToolBar(add, fromDevice, edit, up, down, new Spacer(), remove);
+        bar.getStyleClass().add("settings-toolbar");
+        VBox box = new VBox(8, title, bar, table);
+        VBox.setVgrow(table, Priority.ALWAYS);
+        return box;
+    }
+
+    /** "New Filter N", one past the highest N in use, as the Qt GUI names them. */
+    private String newFilterName()
+    {
+        int max = 0;
+        for (UsbFilter f : usbFilters)
+            if (f.name().matches("New Filter \\d{1,9}"))
+                max = Math.max(max, Integer.parseInt(f.name().substring("New Filter ".length())));
+        return "New Filter " + (max + 1);
+    }
+
+    private void moveFilter(TableView<UsbFilter> table, int by)
+    {
+        int i = table.getSelectionModel().getSelectedIndex();
+        int j = i + by;
+        if (i < 0 || j < 0 || j >= usbFilters.size())
+            return;
+        UsbFilter f = usbFilters.remove(i);
+        usbFilters.add(j, f);
+        table.getSelectionModel().select(j);
+    }
+
+    private java.util.Optional<UsbFilter> editUsbFilter(UsbFilter f)
+    {
+        Dialog<UsbFilter> d = new Dialog<>();
+        d.initOwner(getDialogPane().getScene().getWindow());
+        d.setTitle("USB Filter Details");
+        TextField filterName = new TextField(f.name());
+        filterName.setPrefColumnCount(28);
+        TextField vendor = new TextField(f.vendorId());
+        TextField product = new TextField(f.productId());
+        TextField revision = new TextField(f.revision());
+        TextField manufacturer = new TextField(f.manufacturer());
+        TextField productName = new TextField(f.product());
+        TextField serial = new TextField(f.serialNumber());
+        TextField port = new TextField(f.port());
+        for (TextField t : List.of(vendor, product, revision, manufacturer, productName, serial, port))
+            t.setPromptText("Any");
+        /* Main's rule, not the Qt GUI's looser hint: inside ranges and lists, plain numbers are decimal. */
+        Tooltip hexHint = new Tooltip("One hexadecimal number, such as 046D, or ranges joined by |, such as "
+                                      + "0x10-0x1F|0x30; in ranges, numbers without 0x are decimal");
+        for (TextField t : List.of(vendor, product, revision, port))
+            t.setTooltip(hexHint);
+        ComboBox<String> remote = choice(List.of("", "yes", "no"), REMOTE, f.remote());
+        GridPane g = form();
+        row(g, 0, "Name", filterName);
+        row(g, 1, "Vendor ID", vendor);
+        row(g, 2, "Product ID", product);
+        row(g, 3, "Revision", revision);
+        row(g, 4, "Manufacturer", manufacturer);
+        row(g, 5, "Product", productName);
+        row(g, 6, "Serial number", serial);
+        row(g, 7, "Port", port);
+        row(g, 8, "Remote", remote);
+        d.getDialogPane().setContent(g);
+        ButtonType ok = new ButtonType("OK", ButtonBar.ButtonData.OK_DONE);
+        d.getDialogPane().getButtonTypes().setAll(ok, ButtonType.CANCEL);
+        d.getDialogPane().lookupButton(ok).disableProperty().bind(filterName.textProperty().isEmpty());
+        d.setResultConverter(b -> b == ok ? new UsbFilter(filterName.getText().strip(), f.active(),
+                                                          vendor.getText().strip(), product.getText().strip(),
+                                                          revision.getText().strip(),
+                                                          manufacturer.getText().strip(),
+                                                          productName.getText().strip(), serial.getText().strip(),
+                                                          port.getText().strip(), remote.getValue())
+                                          : null);
+        return d.showAndWait();
+    }
+
+    /** One tab per port: the port number (or IRQ and I/O port), and what it is connected to on the host. */
+    private Node serialPage(List<MachineSettings.SerialPort> ports)
+    {
+        TabPane tabs = new TabPane();
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        List<String> numbers = List.of("COM1", "COM2", "COM3", "COM4", USER_DEFINED);
+        for (MachineSettings.SerialPort p : ports)
+        {
+            CheckBox enabled = new CheckBox("Enable serial port");
+            enabled.setSelected(p.enabled());
+            ComboBox<String> number = new ComboBox<>(FXCollections.observableArrayList(numbers));
+            number.setValue(comName(p.irq(), p.ioAddress()));
+            TextField irq = new TextField(Long.toString(p.irq()));
+            irq.setPrefColumnCount(4);
+            TextField io = new TextField(hex(p.ioAddress()));
+            io.setPrefColumnCount(7);
+            ComboBox<String> mode = choice(options.portModes(), PORT_MODES, p.hostMode());
+            CheckBox connect = new CheckBox("Connect to an existing pipe or socket");
+            connect.setSelected(!p.server());
+            TextField path = new TextField(p.path());
+            Label pathLabel = new Label();
+            serials.add(new SerialControls(p.slot(), enabled, number, irq, io, mode, connect, path));
+
+            number.valueProperty().addListener((o, was, now) ->
+            {
+                int i = numbers.indexOf(now);
+                if (i >= 0 && i < COM_PORTS.size())
+                {
+                    irq.setText(Long.toString(COM_PORTS.get(i)[0]));
+                    io.setText(hex(COM_PORTS.get(i)[1]));
+                }
+            });
+            Runnable refresh = () ->
+            {
+                boolean on = enabled.isSelected();
+                String m = mode.getValue() == null ? "Disconnected" : mode.getValue();
+                boolean custom = USER_DEFINED.equals(number.getValue());
+                number.setDisable(!on);
+                irq.setDisable(!on || !custom);
+                io.setDisable(!on || !custom);
+                mode.setDisable(!on);
+                /* Only a pipe or a TCP socket can be created by VirtualBox or connected to. */
+                connect.setVisible(m.equals("HostPipe") || m.equals("TCP"));
+                connect.setDisable(!on);
+                path.setDisable(!on || m.equals("Disconnected"));
+                pathLabel.setDisable(path.isDisabled());
+                pathLabel.setText(switch (m)
+                {
+                    case "HostPipe" -> "Pipe";
+                    case "HostDevice" -> "Device";
+                    case "RawFile" -> "File";
+                    case "TCP" -> connect.isSelected() ? "Address" : "Port";
+                    default -> "Path or address";
+                });
+                path.setPromptText(switch (m)
+                {
+                    case "TCP" -> connect.isSelected() ? "host:port" : "A port to listen on, such as 2023";
+                    case "HostDevice" -> "Such as /dev/ttyS0";
+                    default -> "";
+                });
+            };
+            for (Observable o : List.<Observable>of(enabled.selectedProperty(), number.valueProperty(),
+                                                    mode.valueProperty(), connect.selectedProperty()))
+                o.addListener(x -> refresh.run());
+            refresh.run();
+
+            HBox numberRow = new HBox(10, number, new Label("IRQ"), irq, new Label("I/O port"), io);
+            numberRow.setAlignment(Pos.CENTER_LEFT);
+            GridPane g = form();
+            row(g, 0, "", enabled);
+            row(g, 1, "Port number", numberRow);
+            row(g, 2, "Port mode", mode);
+            row(g, 3, "", connect);
+            g.add(pathLabel, 0, 4);
+            g.add(path, 1, 4);
+            g.setPadding(new Insets(14, 0, 0, 0));
+            tabs.getTabs().add(new Tab("Port " + (p.slot() + 1), g));
+        }
+        return tabs;
+    }
+
+    /** The standard port with this IRQ and I/O port, or User-defined. */
+    private static String comName(long irq, long io)
+    {
+        for (int i = 0; i < COM_PORTS.size(); i++)
+            if (COM_PORTS.get(i)[0] == irq && COM_PORTS.get(i)[1] == io)
+                return "COM" + (i + 1);
+        return USER_DEFINED;
+    }
+
+    private static String hex(long value)
+    {
+        return "0x" + Long.toHexString(value).toUpperCase(Locale.ROOT);
     }
 
     private Node sharedFoldersPage()

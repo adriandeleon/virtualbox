@@ -1,11 +1,13 @@
 package org.vboxfx.model;
 
 import java.io.File;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.SettingsOptions;
@@ -92,6 +94,137 @@ public final class SettingsCheck
             if (!new File(f.hostPath()).isAbsolute())
                 out.add("Shared Folders: \"" + f.name() + "\" needs a full path on the host.");
         }
+        out.addAll(usbFilterProblems(s.usbFilters()));
+        out.addAll(serialPortProblems(s.serialPorts()));
+        out.addAll(remoteDisplayProblems(s.remoteDisplay()));
+        out.addAll(recordingProblems(s.recording()));
+        return out;
+    }
+
+    /**
+     * A filter field that is not one number, as Main's USBFilter parses it:
+     * expressions joined by "|", each optionally after "int:", each a
+     * number N, a range M-N or M,N (both mean M to N), -N, or M- (only
+     * last). Numbers here are decimal, 0x hexadecimal or 0 octal.
+     */
+    private static final Pattern USB_EXPRESSION;
+    static
+    {
+        String n = "\\s*(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)\\s*";
+        String term = "(int:)?\\s*(-" + n + "|" + n + "|" + n + "[-,]" + n + ")";
+        USB_EXPRESSION = Pattern.compile("(" + term + "\\|)*(" + term + "|(int:)?" + n + "-)");
+    }
+
+    /** Ports and port ranges, comma-separated, as the Qt GUI takes them for the remote display. */
+    private static final Pattern VRDE_PORTS = Pattern.compile("(\\d{1,5}(-\\d{1,5})?)(,\\d{1,5}(-\\d{1,5})?)*");
+
+    static List<String> usbFilterProblems(List<MachineSettings.UsbFilter> filters)
+    {
+        List<String> out = new ArrayList<>();
+        for (MachineSettings.UsbFilter f : filters)
+        {
+            String where = "USB, filter \"" + f.name() + "\": ";
+            if (f.name().isBlank())
+            {
+                out.add("USB: every filter needs a name.");
+                where = "USB, an unnamed filter: ";
+            }
+            for (String[] field : new String[][] { { "vendor ID", f.vendorId() }, { "product ID", f.productId() },
+                                                   { "revision", f.revision() }, { "port", f.port() } })
+                if (!usbFieldOk(field[1]))
+                    out.add(where + "the " + field[0] + " must be one hexadecimal number up to FFFF (such as "
+                            + "046D), or ranges such as 0x10-0x1F joined by |.");
+        }
+        return out;
+    }
+
+    /**
+     * Whether Main takes this ID, revision or port field. Main reads a field
+     * that is one number as hexadecimal ("046D", "0x046D") up to FFFF;
+     * anything else is an expression, where a number without 0x is decimal.
+     * The Qt GUI's pattern also passes "0-ff" and "1,2,3", which Main
+     * refuses (and a debug VBoxSVC asserts on "0-ff").
+     */
+    static boolean usbFieldOk(String value)
+    {
+        String t = value.strip();
+        if (t.isEmpty())
+            return true;
+        if (t.matches("(0[xX])?[0-9a-fA-F]+"))
+            return new BigInteger(t.replaceFirst("^0[xX]", ""), 16).compareTo(BigInteger.valueOf(0xFFFF)) <= 0;
+        return USB_EXPRESSION.matcher(t).matches();
+    }
+
+    static List<String> serialPortProblems(List<MachineSettings.SerialPort> ports)
+    {
+        List<String> out = new ArrayList<>();
+        Set<String> used = new HashSet<>();
+        Set<String> paths = new HashSet<>();
+        for (MachineSettings.SerialPort p : ports)
+        {
+            if (!p.enabled())
+                continue;
+            String where = "Serial Ports, Port " + (p.slot() + 1) + ": ";
+            if (p.irq() < 0 || p.irq() > 255)
+                out.add(where + "the IRQ must be between 0 and 255.");
+            if (p.ioAddress() < 0 || p.ioAddress() > 0xFFFF)
+                out.add(where + "the I/O port must be between 0x0 and 0xFFFF.");
+            if (!used.add(p.irq() + "/" + p.ioAddress()))
+                out.add(where + "another port has the same IRQ and I/O port.");
+            if (!p.hostMode().equals("Disconnected"))
+            {
+                if (p.path().isBlank())
+                    out.add(where + (p.hostMode().equals("TCP") ? "give the TCP port or address."
+                                                                 : "give the path on the host."));
+                else if (!paths.add(p.path().strip()))
+                    out.add(where + "another port uses the same path or address.");
+            }
+        }
+        return out;
+    }
+
+    static List<String> remoteDisplayProblems(MachineSettings.RemoteDisplay r)
+    {
+        List<String> out = new ArrayList<>();
+        if (!r.enabled())
+            return out;
+        if (!VRDE_PORTS.matcher(r.ports().strip()).matches())
+            out.add("Display, Remote Display: the server port must be port numbers or ranges (such as 3389 or "
+                    + "5000-5050), separated by commas.");
+        else
+            for (String n : r.ports().strip().split("[,-]"))
+                if (Integer.parseInt(n) > 65535)
+                {
+                    out.add("Display, Remote Display: port numbers go up to 65535.");
+                    break;
+                }
+        if (r.authTimeoutMs() < 0)
+            out.add("Display, Remote Display: the authentication timeout cannot be negative.");
+        return out;
+    }
+
+    /** Qt's limits: frames 16x16 to 2880x1800, 1 to 30 frames a second, 32 to 2048 kbps. */
+    static List<String> recordingProblems(MachineSettings.Recording r)
+    {
+        List<String> out = new ArrayList<>();
+        if (!r.enabled())
+            return out;
+        String where = "Display, Recording: ";
+        if (!r.video() && !r.audio())
+            out.add(where + "record video, audio or both.");
+        if (!r.screens().contains(true))
+            out.add(where + "choose at least one screen to record.");
+        if (!r.file().isBlank() && !new File(r.file()).isAbsolute())
+            out.add(where + "the file needs a full path.");
+        if (r.video())
+        {
+            if (r.width() < 16 || r.width() > 2880 || r.height() < 16 || r.height() > 1800)
+                out.add(where + "the frame size must be between 16 x 16 and 2880 x 1800.");
+            if (r.fps() < 1 || r.fps() > 30)
+                out.add(where + "the frame rate must be between 1 and 30 frames a second.");
+            if (r.videoKbps() < 32 || r.videoKbps() > 2048)
+                out.add(where + "the bitrate must be between 32 and 2048 kbps.");
+        }
         return out;
     }
 
@@ -151,6 +284,13 @@ public final class SettingsCheck
 
         if (!running && !before.sharedFolders().equals(after.sharedFolders()))
             out.add("Shared Folders: these " + only("powered off or running"));
+        /* USB filters and the remote display change in any of these states. Serial ports are off-only as in the
+           Qt GUI (a running machine takes only a new port mode, and pauses for it); recording is not started or
+           stopped from here, so not while the machine runs. */
+        if (!before.serialPorts().equals(after.serialPorts()))
+            out.add("Serial Ports: these settings " + only("powered off"));
+        if (running && !before.recording().equals(after.recording()))
+            out.add("Display: recording " + only("powered off or saved"));
         return out;
     }
 
