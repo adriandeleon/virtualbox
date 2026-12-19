@@ -129,7 +129,7 @@ launches the existing Qt `VirtualBoxVM` window via
     permanent*);
   - saved: the name, the description, each adapter's attachment, network
     and cable, Live CD/DVD, audio input and output.
-  - Pages and parts that cannot change (System, Display's Screen tab, the
+  - Pages and parts that cannot change (System but the execution cap, Display's Screen tab, the
     USB controller, Serial Ports; Recording while running; Shared Folders
     with a saved state) say so and are greyed out. `SettingsCheck.
     lockedChanges` is the check behind the disabled controls.
@@ -198,6 +198,40 @@ launches the existing Qt `VirtualBoxVM` window via
   - A problem the machine already had when the dialog opened (say, a
     device twice in the boot order) does not block saving when the page it
     is on is locked: it cannot be put right there.
+- **System: motherboard, processor and acceleration** (Phase 13), as the
+  Qt GUI's three System tabs:
+  - *Motherboard*: memory, boot order, chipset (PIIX3, ICH9), TPM,
+    pointing device, firmware, I/O APIC, UTC clock, secure boot.
+  - *Processor*: processors, execution cap (1–100%), PAE/NX, nested
+    VT-x/AMD-V.
+  - *Acceleration*: execution engine (Default, VT-x/AMD-V, the host's
+    native API, …, as `ISystemProperties` lists them for the CPU
+    architecture), paravirtualization, nested paging.
+  - Choices come from the platform and the host (`getSupportedChipsetTypes`,
+    `getSupportedPointingHIDTypes`, `getSupportedParavirtProviders`,
+    `IHost::getProcessorFeature`). PAE/NX and nested VT-x are greyed out
+    when the host cannot do them (unless the machine already has them on);
+    PAE/NX, nested VT-x and nested paging are x86 only.
+  - What Qt fixes silently on save is shown instead: more than one
+    processor or the ICH9 chipset ticks *I/O APIC* and greys it out, nested
+    VT-x does the same to *nested paging*, each with a tooltip saying why.
+    A USB pointing device without a USB controller is a problem, as in
+    Qt's validation. The execution cap carries Qt's notes (below 40%; below
+    100% with more than one processor).
+  - Secure boot needs EFI firmware, and is kept as it was on any other.
+    Turning it on works as in Qt: a machine without a UEFI variable store
+    gets one (`INvramStore::initUefiVariableStore`), with Oracle's platform
+    key and Microsoft's default signatures enrolled, then secure boot on.
+    That happens last in the save, after everything Main may refuse; the
+    store stays in memory until `saveSettings` writes the `.nvram` file.
+    Secure boot is read through a session, as Qt reads it: the machine's own
+    NVRAM store loads the file once and keeps it, so it does not see what a
+    settings session saved since.
+  - Everything changes only while the machine is powered off, except the
+    execution cap, which a running machine takes at once
+    (`Machine::setCPUExecutionCap`); the *Processor* tab says so and keeps
+    the rest greyed. If Main refuses the rest of the save, the old cap is
+    put back on the running machine.
 - **Search and group actions** (Phase 7): a search field above the tree
   (Ctrl+F; Esc clears it, Enter goes to the first match) shows only the
   machines whose name, OS type, state or group contains every word typed,
@@ -507,6 +541,32 @@ Not tested by hand: typing in the search field and using the menus (the
 same methods were called), and Rename or Ungroup being disabled while a
 machine in the group runs (Main's refusal was tested in Phase 5).
 
+Phase 13 (2026-12-18), driven through `VBoxClient` from a separate test
+program on a test machine `fxp13` made by VBoxManage (BIOS, no disk),
+powered off, on its own VBoxSVC (`VBOX_USER_HOME` and `VBOX_IPC_SOCKETID`
+of its own); the dialog was rendered light and dark with EFI, two
+processors, ICH9, a USB tablet, nested VT-x and a 70% cap:
+
+| Check | Result |
+|---|---|
+| One save: EFI with secure boot, two processors, ICH9, USB tablet and OHCI, KVM paravirtualization, native API engine, PAE/NX, nested VT-x and nested paging, and an execution cap of 0 | FX reports the cap; Main refuses ("Invalid CPU execution cap value: 0"); everything reads back as before and no `.nvram` file is written |
+| The same with a 70% cap | Read back equal; chipset, pointing device, paravirtualization, engine and cap in the settings file; the `.nvram` file written |
+| Secure boot off, then on again (store and keys already there) | Read back off, then on |
+| Back to the start (engine left on the native API) | Read back equal |
+| Settings rendered | Three tabs; *I/O APIC* and *nested paging* ticked and greyed; the cap's note for two processors; Display's tabs still selected by name; an untouched dialog writes nothing |
+| `mvn test` | 60 tests pass (2 new) |
+
+The first run found that secure boot read back on after it was turned off:
+`readSettings` read it from the machine, whose NVRAM store had cached the
+file from an earlier read. It is read through a session now, as Qt does.
+
+Not tested on a running machine (the execution cap reaching it, and being
+put back after a refused save): no machine could start on this host. The
+native API engine found no `/dev/kvm`, and with the vboxdrv modules then
+loaded the machine stopped during power-up, after PGM's pool set-up, and
+had to be killed. Also not tested by hand: the dialog's controls
+themselves, and an ARM machine (the x86-only settings greyed out).
+
 Phase 12 (2026-12-18), driven through `VBoxClient` from a separate test
 program on a test machine `fxp12-Vm` made by VBoxManage (NAT, no disk),
 powered off; the dialog was rendered light and dark with three rules made
@@ -690,13 +750,18 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Settings not yet: changing a controller's bus (Qt can), a new disk's
   format or fixed size, choosing a disk from the media list rather than
   a file, host drives (passthrough), bandwidth groups, disk encryption,
-  CPU and acceleration details, a serial port's UART type, a USB filter's
+  resetting secure boot's keys to the defaults (Qt can), the keyboard
+  device, paravirtualization debug options, a serial port's UART type, a USB filter's
   masked interfaces, recording limits (time, size) and per-screen
   options, remote display properties other than the ports, a Generic
   attachment's driver properties. While a
   machine runs: hot-plugging disks and CPUs, forcing a disc out of a
   drive the guest has locked (Main's error is shown; Qt asks whether to
   force it), and starting or stopping recording (Qt does).
+- Main: a machine's own `INvramStore` (outside a session) keeps the NVRAM
+  file it loaded first, so `getUefiVariableStore` there shows stale
+  secure-boot state after a session saves a change. FX and Qt read it
+  through a session instead.
 - Main: a USB filter field with no digits where a number is expected
   (`0-ff`, `zz`) made a debug VBoxSVC stop on an assertion; fixed in
   fork PR #61 (merged into `main`, not yet into this branch). The Qt

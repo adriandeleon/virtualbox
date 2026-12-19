@@ -26,7 +26,10 @@ public record SettingsOptions(Access access, String accessNote, String architect
                               List<String> hostOnlyNetworks, String machineFolder,
                               List<String> clipboardModes, List<String> dndModes, int serialPorts,
                               List<String> portModes, List<String> authTypes, String remoteDisplayExtPack,
-                              List<String> recordingFeatures, List<MachineSettings.UsbFilter> hostUsbDevices)
+                              List<String> recordingFeatures, List<MachineSettings.UsbFilter> hostUsbDevices,
+                              List<String> chipsets, List<String> pointingDevices, List<String> paravirtProviders,
+                              List<String> executionEngines, boolean hostPae, boolean hostNestedHwVirt,
+                              boolean hostNestedPaging)
 {
     /**
      * What Main lets a settings session change in the machine's current state.

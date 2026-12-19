@@ -27,6 +27,8 @@ import java.util.function.DoubleConsumer;
 import org.virtualbox_7_3.AccessMode;
 import org.virtualbox_7_3.AudioControllerType;
 import org.virtualbox_7_3.AuthType;
+import org.virtualbox_7_3.CPUArchitecture;
+import org.virtualbox_7_3.CPUPropertyTypeX86;
 import org.virtualbox_7_3.ChipsetType;
 import org.virtualbox_7_3.CleanupMode;
 import org.virtualbox_7_3.ClipboardMode;
@@ -39,6 +41,7 @@ import org.virtualbox_7_3.Holder;
 import org.virtualbox_7_3.CloneMode;
 import org.virtualbox_7_3.CloneOptions;
 import org.virtualbox_7_3.ExportOptions;
+import org.virtualbox_7_3.HWVirtExPropertyType;
 import org.virtualbox_7_3.IAppliance;
 import org.virtualbox_7_3.IConsole;
 import org.virtualbox_7_3.IDHCPServer;
@@ -67,9 +70,11 @@ import org.virtualbox_7_3.IMediumAttachment;
 import org.virtualbox_7_3.INATNetwork;
 import org.virtualbox_7_3.INATEngine;
 import org.virtualbox_7_3.INetworkAdapter;
+import org.virtualbox_7_3.INvramStore;
 import org.virtualbox_7_3.NetworkAdapterPromiscModePolicy;
 import org.virtualbox_7_3.NATProtocol;
 import org.virtualbox_7_3.IPlatformProperties;
+import org.virtualbox_7_3.IPlatformX86;
 import org.virtualbox_7_3.IProgress;
 import org.virtualbox_7_3.IRecordingScreenSettings;
 import org.virtualbox_7_3.IRecordingSettings;
@@ -86,6 +91,7 @@ import org.virtualbox_7_3.ISnapshot;
 import org.virtualbox_7_3.IStorageController;
 import org.virtualbox_7_3.ISystemProperties;
 import org.virtualbox_7_3.IUSBController;
+import org.virtualbox_7_3.IUefiVariableStore;
 import org.virtualbox_7_3.IUnattended;
 import org.virtualbox_7_3.IUpdateAgent;
 import org.virtualbox_7_3.IVirtualBox;
@@ -95,7 +101,10 @@ import org.virtualbox_7_3.MediumType;
 import org.virtualbox_7_3.MediumVariant;
 import org.virtualbox_7_3.NetworkAdapterType;
 import org.virtualbox_7_3.NetworkAttachmentType;
+import org.virtualbox_7_3.ParavirtProvider;
 import org.virtualbox_7_3.PlatformArchitecture;
+import org.virtualbox_7_3.PointingHIDType;
+import org.virtualbox_7_3.ProcessorFeature;
 import org.virtualbox_7_3.ProxyMode;
 import org.virtualbox_7_3.SessionState;
 import org.virtualbox_7_3.StorageBus;
@@ -105,6 +114,7 @@ import org.virtualbox_7_3.UpdateChannel;
 import org.virtualbox_7_3.USBControllerType;
 import org.virtualbox_7_3.VBoxEventType;
 import org.virtualbox_7_3.VBoxException;
+import org.virtualbox_7_3.VMExecutionEngine;
 import org.virtualbox_7_3.VirtualBoxManager;
 
 import org.mozilla.xpcom.XPCOMException;
@@ -417,6 +427,8 @@ public final class VBoxClient implements AutoCloseable
                     if (running)
                         addTemporaryFolders(console, before.sharedFolders(), after.sharedFolders(), undo);
                     writePortForwards(sm, before.network(), after.network(), running ? undo : null);
+                    writeExecutionCap(sm, before.system(), after.system(), running ? undo : null);
+                    writeSecureBoot(sm, before.system(), after.system());
                     /* On a running machine Main saves the settings as soon as the clipboard or drag-and-drop
                        mode changes, which commits every change made so far; so these come last, and
                        anything refused before them can still be rolled back. */
@@ -1414,9 +1426,18 @@ public final class VBoxClient implements AutoCloseable
         List<String> boot = new ArrayList<>();
         for (long pos = 1; pos <= pp.getMaxBootPosition(); pos++)
             boot.add(m.getBootOrder(pos).name());
+        /* PAE, nested VT-x/AMD-V and nested paging are x86 settings. */
+        IPlatformX86 x86 = m.getPlatform().getArchitecture() == PlatformArchitecture.x86 ? m.getPlatform().getX86()
+                                                                                          : null;
         MachineSettings.SystemSettings system = new MachineSettings.SystemSettings(
                 m.getMemorySize(), m.getCPUCount(), m.getFirmwareSettings().getFirmwareType().name(), boot,
-                m.getTrustedPlatformModule().getType().name(), m.getPlatform().getRTCUseUTC());
+                m.getTrustedPlatformModule().getType().name(), m.getPlatform().getRTCUseUTC(),
+                m.getPlatform().getChipsetType().name(), m.getPointingHIDType().name(),
+                m.getFirmwareSettings().getIOAPICEnabled(), secureBoot(m), m.getCPUExecutionCap(),
+                x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.PAE),
+                x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.HWVirt), m.getParavirtProvider().name(),
+                x86 != null && x86.getHWVirtExProperty(HWVirtExPropertyType.NestedPaging),
+                m.getVMExecutionEngine().name());
 
         IGraphicsAdapter g = m.getGraphicsAdapter();
         MachineSettings.Display display = new MachineSettings.Display(
@@ -1680,7 +1701,16 @@ public final class VBoxClient implements AutoCloseable
                 (int) (long) pp.getSerialPortCount(), names(sp.getSupportedPortModes()),
                 List.of("Null", "External", "Guest"), remoteDisplayExtPack(m, sp),
                 names(sp.getSupportedRecordingFeatures()).stream().filter(n -> !n.equals("None")).toList(),
-                hostUsbDevices(host));
+                hostUsbDevices(host),
+                names(pp.getSupportedChipsetTypes()).stream().filter(n -> !n.equals("Null")).toList(),
+                names(sp.getSupportedPointingHIDTypes()).stream().filter(n -> !n.equals("None")).toList(),
+                names(pp.getSupportedParavirtProviders()),
+                names(sp.getExecutionEnginesForVmCpuArchitecture(arch == PlatformArchitecture.ARM
+                                                                 ? CPUArchitecture.ARMv8_64 : CPUArchitecture.AMD64))
+                        .stream().filter(n -> !n.equals("NotSet")).toList(),
+                host.getProcessorFeature(ProcessorFeature.PAE),
+                host.getProcessorFeature(ProcessorFeature.NestedHWVirt),
+                host.getProcessorFeature(ProcessorFeature.NestedPaging));
     }
 
     /**
@@ -1727,6 +1757,24 @@ public final class VBoxClient implements AutoCloseable
             sm.getTrustedPlatformModule().setType(TpmType.valueOf(s1.tpm()));
         if (s0.rtcUseUtc() != s1.rtcUseUtc())
             sm.getPlatform().setRTCUseUTC(s1.rtcUseUtc());
+        if (!s0.chipset().equals(s1.chipset()))
+            sm.getPlatform().setChipsetType(ChipsetType.valueOf(s1.chipset()));
+        if (s0.ioApic() != s1.ioApic())
+            sm.getFirmwareSettings().setIOAPICEnabled(s1.ioApic());
+        if (!s0.pointingDevice().equals(s1.pointingDevice()))
+            sm.setPointingHIDType(PointingHIDType.valueOf(s1.pointingDevice()));
+        if (s0.pae() != s1.pae())
+            sm.getPlatform().getX86().setCPUProperty(CPUPropertyTypeX86.PAE, s1.pae());
+        if (s0.nestedHwVirt() != s1.nestedHwVirt())
+            sm.getPlatform().getX86().setCPUProperty(CPUPropertyTypeX86.HWVirt, s1.nestedHwVirt());
+        if (s0.nestedPaging() != s1.nestedPaging())
+            sm.getPlatform().getX86().setHWVirtExProperty(HWVirtExPropertyType.NestedPaging, s1.nestedPaging());
+        if (!s0.paravirt().equals(s1.paravirt()))
+            sm.setParavirtProvider(ParavirtProvider.valueOf(s1.paravirt()));
+        if (!s0.executionEngine().equals(s1.executionEngine()))
+            sm.setVMExecutionEngine(VMExecutionEngine.valueOf(s1.executionEngine()));
+        /* The execution cap and secure boot are set by applySettings: see writeExecutionCap and
+           writeSecureBoot. */
 
         MachineSettings.Display d0 = before.display(), d1 = after.display();
         IGraphicsAdapter gfx = sm.getGraphicsAdapter();
@@ -1914,6 +1962,101 @@ public final class VBoxClient implements AutoCloseable
         }
         if (r0.enabled() != r1.enabled())
             rs.setEnabled(r1.enabled());
+    }
+
+    /**
+     * The execution cap, the one System setting Main changes on a running
+     * machine: it reaches the machine at once, which discardSettings cannot
+     * take back, so with undo (a running machine) the old cap is put back if
+     * the save fails.
+     */
+    private static void writeExecutionCap(IMachine sm, MachineSettings.SystemSettings s0,
+                                          MachineSettings.SystemSettings s1, List<Runnable> undo)
+    {
+        if (s0.executionCap() == s1.executionCap())
+            return;
+        sm.setCPUExecutionCap(s1.executionCap());
+        if (undo != null)
+            undo.add(() -> sm.setCPUExecutionCap(s0.executionCap()));
+    }
+
+    /**
+     * Secure boot, as the Qt GUI sets it: turning it on needs a UEFI variable
+     * store with the platform key enrolled, so a machine without one gets
+     * one, with Oracle's platform key and Microsoft's default signatures.
+     * The store lives in memory until saveSettings writes it, so this comes
+     * after everything else Main may refuse. The firmware is EFI by now:
+     * the dialog keeps secure boot as it was on any other firmware.
+     */
+    private static void writeSecureBoot(IMachine sm, MachineSettings.SystemSettings s0,
+                                        MachineSettings.SystemSettings s1)
+    {
+        if (s0.secureBoot() == s1.secureBoot())
+            return;
+        INvramStore nvram = sm.getNonVolatileStore();
+        if (!s1.secureBoot())
+        {
+            nvram.getUefiVariableStore().setSecureBootEnabled(false);
+            return;
+        }
+        IUefiVariableStore store;
+        try
+        {
+            store = nvram.getUefiVariableStore();
+        }
+        catch (VBoxException e)
+        {
+            /* "No NVRAM store file found": the machine never had one. */
+            nvram.initUefiVariableStore(0L);
+            store = nvram.getUefiVariableStore();
+        }
+        try
+        {
+            store.setSecureBootEnabled(true);
+        }
+        catch (VBoxException e)
+        {
+            /* Refused while the platform key is not enrolled. */
+            store.enrollOraclePlatformKey();
+            store.enrollDefaultMsSignatures();
+            store.setSecureBootEnabled(true);
+        }
+    }
+
+    /**
+     * Whether the machine has a UEFI variable store with secure boot on;
+     * false without a store. Read through a session, as the Qt GUI's
+     * settings dialog does: the machine's own NVRAM store loads the file
+     * once and keeps it, so it misses what a settings session saved since.
+     */
+    private boolean secureBoot(IMachine m)
+    {
+        ISession session = mgr.getSessionObject();
+        IMachine from = m;
+        boolean locked = false;
+        try
+        {
+            m.lockMachine(session, LockType.Shared);
+            locked = true;
+            from = session.getMachine();
+        }
+        catch (RuntimeException e)
+        {
+            /* Busy: the machine's own copy is the best there is. */
+        }
+        try
+        {
+            return from.getNonVolatileStore().getUefiVariableStore().getSecureBootEnabled();
+        }
+        catch (VBoxException e)
+        {
+            return false;
+        }
+        finally
+        {
+            if (locked)
+                safeRun(session::unlockMachine);
+        }
     }
 
     /** The NAT engine's rules; Main gives each as "name,protocol,host IP,host port,guest IP,guest port". */
