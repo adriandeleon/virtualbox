@@ -35,6 +35,7 @@
 #include "ConsoleImpl.h"
 #include "ProgressImpl.h"
 #include "Global.h"
+#include "NvramStoreImpl.h"
 #include "StringifyEnums.h"
 
 #include "AutoCaller.h"
@@ -817,6 +818,12 @@ Console::i_teleporterSrcThreadWrapper(RTTHREAD hThreadSelf, void *pvUser)
 
     VMSTATE const        enmVMState      = pState->mpVMM->pfnVMR3GetStateU(pState->mpUVM);
     MachineState_T const enmMachineState = pState->mptrConsole->mMachineState;
+
+    /* The NVRAM file belongs to the target from now on. This is also the safe assumption
+       if something went wrong after giving up the media. */
+    if (SUCCEEDED(hrc) || pState->mfUnlockedMedia)
+        pState->mptrConsole->mptrNvramStore->i_onStateSaved(false /*fContinues*/);
+
     if (SUCCEEDED(hrc))
     {
         /*

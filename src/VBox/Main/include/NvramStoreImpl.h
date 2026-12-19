@@ -90,7 +90,9 @@ public:
     int i_loadStore(const char *pszPath);
     int i_saveStore(void);
 
-#ifndef VBOX_COM_INPROC
+#ifdef VBOX_COM_INPROC
+    void i_onStateSaved(bool fContinues);
+#else
     HRESULT i_retainUefiVarStore(PRTVFS phVfs, bool fReadonly);
     HRESULT i_releaseUefiVarStore(RTVFS hVfs);
 #endif
