@@ -41,8 +41,34 @@ public record MachineSettings(General general, SystemSettings system, Display di
     }
 
     /** bootOrder has one entry per boot position, BOOT_NONE for an empty one. */
+    /**
+     * The System page: Motherboard, Processor and Acceleration, as in the Qt
+     * GUI. Strings are Main's enum names (ChipsetType, PointingHIDType,
+     * ParavirtProvider, VMExecutionEngine). pae, nestedHwVirt and
+     * nestedPaging are x86 settings (IPlatformX86), false on other
+     * platforms; executionCap is a percentage, 1 to 100.
+     */
     public record SystemSettings(long memoryMb, long cpus, String firmware, List<String> bootOrder, String tpm,
-                                 boolean rtcUseUtc) {}
+                                 boolean rtcUseUtc, String chipset, String pointingDevice, boolean ioApic,
+                                 boolean secureBoot, long executionCap, boolean pae, boolean nestedHwVirt,
+                                 String paravirt, boolean nestedPaging, String executionEngine)
+    {
+        /** Main's defaults for a new x86 machine for the rest. */
+        public SystemSettings(long memoryMb, long cpus, String firmware, List<String> bootOrder, String tpm,
+                              boolean rtcUseUtc)
+        {
+            this(memoryMb, cpus, firmware, bootOrder, tpm, rtcUseUtc, "PIIX3", "PS2Mouse", true, false, 100, false,
+                 false, "Default", true, "Default");
+        }
+
+        /** The same settings with another execution cap. */
+        public SystemSettings withExecutionCap(long cap)
+        {
+            return new SystemSettings(memoryMb, cpus, firmware, bootOrder, tpm, rtcUseUtc, chipset, pointingDevice,
+                                      ioApic, secureBoot, cap, pae, nestedHwVirt, paravirt, nestedPaging,
+                                      executionEngine);
+        }
+    }
 
     public record Display(long vramMb, long monitors, String controller, boolean accelerate3d) {}
 

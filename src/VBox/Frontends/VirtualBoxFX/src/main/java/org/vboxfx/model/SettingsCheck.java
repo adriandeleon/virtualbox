@@ -47,6 +47,19 @@ public final class SettingsCheck
         List<String> boot = sys.bootOrder().stream().filter(d -> !d.equals(MachineSettings.BOOT_NONE)).toList();
         if (new HashSet<>(boot).size() != boot.size())
             out.add("System: each device can appear only once in the boot order.");
+        /* The Qt GUI turns these on by itself; the dialog does too, so these catch only what it missed. */
+        if (!sys.ioApic() && sys.cpus() > 1)
+            out.add("System: more than one processor needs the I/O APIC.");
+        if (!sys.ioApic() && sys.chipset().equals("ICH9"))
+            out.add("System: the ICH9 chipset needs the I/O APIC.");
+        if (sys.nestedHwVirt() && !sys.nestedPaging() && o.hostNestedPaging())
+            out.add("System: nested VT-x/AMD-V needs nested paging (Acceleration).");
+        /* As the Qt GUI's isHIDEnabled: anything but a PS/2 mouse is (also) a USB device. */
+        if (!sys.pointingDevice().equals("PS2Mouse") && !sys.pointingDevice().equals("None")
+            && s.usbController().equals(MachineSettings.USB_NONE))
+            out.add("System: a USB pointing device needs a USB controller (USB page).");
+        if (sys.executionCap() < 1 || sys.executionCap() > 100)
+            out.add("System: the execution cap must be between 1 and 100%.");
 
         MachineSettings.Display d = s.display();
         SettingsOptions.VramRange range = o.vramRanges().get(d.controller());
@@ -318,8 +331,12 @@ public final class SettingsCheck
         if (!running && (!g0.clipboard().equals(g1.clipboard()) || !g0.dragAndDrop().equals(g1.dragAndDrop())))
             out.add("General: shared clipboard and drag and drop " + only("powered off or running"));
 
-        if (!before.system().equals(after.system()))
+        /* Only the execution cap also changes while the machine runs (Machine::setCPUExecutionCap). */
+        MachineSettings.SystemSettings sys0 = before.system(), sys1 = after.system();
+        if (!sys0.withExecutionCap(0).equals(sys1.withExecutionCap(0)))
             out.add("System: these settings " + only("powered off"));
+        if (sys0.executionCap() != sys1.executionCap() && !running)
+            out.add("System: the execution cap " + only("powered off or running"));
         if (!before.display().equals(after.display()))
             out.add("Display: these settings " + only("powered off"));
 

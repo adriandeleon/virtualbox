@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -98,6 +99,19 @@ final class SettingsDialog extends Dialog<MachineSettings>
                                                            "HardDisk", "Hard Disk", "Network", "Network");
     private static final Map<String, String> TPM = labels("None", "None", "v1_2", "TPM 1.2", "v2_0", "TPM 2.0",
                                                           "Host", "Host TPM", "Swtpm", "Software TPM");
+    private static final Map<String, String> CHIPSET = labels("PIIX3", "PIIX3", "ICH9", "ICH9",
+                                                              "ARMv8Virtual", "ARMv8 Virtual");
+    private static final Map<String, String> POINTING = labels(
+            "PS2Mouse", "PS/2 Mouse", "USBMouse", "USB Mouse", "USBTablet", "USB Tablet",
+            "ComboMouse", "PS/2 and USB Mouse", "USBMultiTouch", "USB Multi-Touch Tablet",
+            "USBMultiTouchScreenPlusPad", "USB Multi-Touch Screen and Pad");
+    private static final Map<String, String> PARAVIRT = labels("None", "None", "Default", "Default",
+                                                               "Legacy", "Legacy", "Minimal", "Minimal",
+                                                               "HyperV", "Hyper-V", "KVM", "KVM");
+    private static final Map<String, String> ENGINES = labels(
+            "Default", "Default", "HwVirt", "Hardware virtualization (VT-x/AMD-V)",
+            "NativeApi", "Native API (the host's hypervisor, such as KVM)", "Interpreter", "Interpreter",
+            "Recompiler", "Recompiler");
     private static final Map<String, String> AUDIO = labels("AC97", "ICH AC97", "SB16", "SoundBlaster 16",
                                                             "HDA", "Intel HD Audio", "VirtioSound", "Virtio Sound");
     private static final Map<String, String> ATTACH = labels("Null", "Not attached", "NAT", "NAT",
@@ -163,6 +177,16 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final List<ComboBox<String>> boot = new ArrayList<>();
     private final ComboBox<String> tpm;
     private final CheckBox utc = new CheckBox("Hardware clock in UTC time");
+    private final ComboBox<String> chipset;
+    private final ComboBox<String> pointing;
+    private final CheckBox ioApic = new CheckBox("Enable I/O APIC");
+    private final CheckBox secureBoot = new CheckBox("Enable Secure Boot");
+    private final Spinner<Integer> executionCap;
+    private final CheckBox pae = new CheckBox("Enable PAE/NX");
+    private final CheckBox nestedHwVirt = new CheckBox("Enable nested VT-x/AMD-V");
+    private final ComboBox<String> paravirt;
+    private final CheckBox nestedPaging = new CheckBox("Enable nested paging");
+    private final ComboBox<String> engine;
     /* Display */
     private final ComboBox<String> graphics;
     private final Spinner<Integer> vram;
@@ -204,8 +228,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final Spinner<Integer> recordingKbps;
     private final List<CheckBox> recordingScreens = new ArrayList<>();
 
-    /** The Display page's tabs, for showSection("Display/TAB"). */
-    private TabPane displayTabs;
+    /** The tabs of the pages that have them, for showSection("PAGE/TAB"). */
+    private final Map<String, TabPane> sectionTabs = new HashMap<>();
 
     /** A controller as the dialog has it: its settings so far and its devices. Compared by identity. */
     private static final class StorageController
@@ -280,6 +304,16 @@ final class SettingsDialog extends Dialog<MachineSettings>
         }
         tpm = choice(options.tpmTypes(), TPM, sys.tpm());
         utc.setSelected(sys.rtcUseUtc());
+        chipset = choice(options.chipsets(), CHIPSET, sys.chipset());
+        pointing = choice(options.pointingDevices(), POINTING, sys.pointingDevice());
+        ioApic.setSelected(sys.ioApic());
+        secureBoot.setSelected(sys.secureBoot());
+        executionCap = intSpinner(1, 100, sys.executionCap(), 10);
+        pae.setSelected(sys.pae());
+        nestedHwVirt.setSelected(sys.nestedHwVirt());
+        paravirt = choice(options.paravirtProviders(), PARAVIRT, sys.paravirt());
+        nestedPaging.setSelected(sys.nestedPaging());
+        engine = choice(options.executionEngines(), ENGINES, sys.executionEngine());
 
         MachineSettings.Display d = settings.display();
         graphics = choice(options.graphicsControllers(), Map.of(), d.controller());
@@ -348,7 +382,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         /* Pages */
         Map<String, Node> pages = new LinkedHashMap<>();
         pages.put("General", generalPage());
-        pages.put("System", lockedUnless(systemPage(), full(), "powered off"));
+        pages.put("System", systemPage());
         pages.put("Display", displayPage());
         pages.put("Storage", storagePage());
         pages.put("Audio", audioPage());
@@ -430,6 +464,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
         watch(name.textProperty(), osType.valueProperty(), description.textProperty(), clipboard.valueProperty(),
               dragAndDrop.valueProperty(), memory.valueProperty(),
               cpus.valueProperty(), firmware.valueProperty(), tpm.valueProperty(), utc.selectedProperty(),
+              chipset.valueProperty(), pointing.valueProperty(), ioApic.selectedProperty(),
+              secureBoot.selectedProperty(), executionCap.valueProperty(), pae.selectedProperty(),
+              nestedHwVirt.selectedProperty(), paravirt.valueProperty(), nestedPaging.selectedProperty(),
+              engine.valueProperty(),
               graphics.valueProperty(), vram.valueProperty(), monitors.valueProperty(), accel3d.selectedProperty(),
               audioOn.selectedProperty(), audioController.valueProperty(), audioIn.selectedProperty(),
               audioOut.selectedProperty(), usb.selectedToggleProperty(), folders, usbFilters,
@@ -608,9 +646,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
         String[] parts = section.split("/", 2);
         if (getDialogPane().getContent() instanceof BorderPane b && b.getLeft() instanceof ListView<?> list)
             ((ListView<String>) list).getSelectionModel().select(parts[0]);
-        if (parts[0].equals("Display") && displayTabs != null)
-            displayTabs.getTabs().stream().filter(t -> parts.length == 1 || t.getText().equals(parts[1])).findFirst()
-                       .ifPresent(t -> displayTabs.getSelectionModel().select(t));
+        TabPane tabs = sectionTabs.get(parts[0]);
+        if (tabs != null)
+            tabs.getTabs().stream().filter(t -> parts.length == 1 || t.getText().equals(parts[1])).findFirst()
+                .ifPresent(t -> tabs.getSelectionModel().select(t));
     }
 
     /** The settings as the controls show them now. */
@@ -620,9 +659,13 @@ final class SettingsDialog extends Dialog<MachineSettings>
         MachineSettings.General general = new MachineSettings.General(
                 name.getText().strip(), os != null ? os.id() : original.general().osTypeId(), description.getText(),
                 clipboard.getValue(), dragAndDrop.getValue());
+        /* Secure boot exists only with EFI; on other firmware it is kept as it was, as in the Qt GUI. */
+        boolean secure = isEfi(firmware.getValue()) ? secureBoot.isSelected() : original.system().secureBoot();
         MachineSettings.SystemSettings system = new MachineSettings.SystemSettings(
                 memory.getValue(), cpus.getValue(), firmware.getValue(), boot.stream().map(ComboBox::getValue).toList(),
-                tpm.getValue(), utc.isSelected());
+                tpm.getValue(), utc.isSelected(), chipset.getValue(), pointing.getValue(), ioApic.isSelected(), secure,
+                executionCap.getValue(), pae.isSelected(), nestedHwVirt.isSelected(), paravirt.getValue(),
+                nestedPaging.isSelected(), engine.getValue());
         MachineSettings.Display display = new MachineSettings.Display(vram.getValue(), monitors.getValue(),
                                                                       graphics.getValue(),
                                                                       accel3d.isSelected() && !accel3d.isDisabled());
@@ -752,19 +795,102 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return g;
     }
 
+    /**
+     * Motherboard, Processor and Acceleration, as the Qt GUI's System page.
+     * All of it changes only while the machine is powered off, except the
+     * execution cap, which also changes while it runs.
+     */
     private Node systemPage()
     {
-        GridPane g = form();
-        row(g, 0, "Base memory", withNote(memory, "MB  (the host has " + gigabytes(options.hostMemoryMb()) + ")"));
-        row(g, 1, "Processors", withNote(cpus, "(the host has " + options.hostCpus() + ")"));
-        row(g, 2, "Firmware", firmware);
+        GridPane board = form();
+        row(board, 0, "Base memory", withNote(memory, "MB  (the host has " + gigabytes(options.hostMemoryMb()) + ")"));
         HBox order = new HBox(8);
         for (int i = 0; i < boot.size(); i++)
             order.getChildren().add(new VBox(2, muted((i + 1) + "."), boot.get(i)));
-        row(g, 3, "Boot order", order);
-        row(g, 4, "TPM", tpm);
-        row(g, 5, "", utc);
-        return g;
+        row(board, 1, "Boot order", order);
+        row(board, 2, "Chipset", chipset);
+        row(board, 3, "TPM", tpm);
+        row(board, 4, "Pointing device", pointing);
+        row(board, 5, "Firmware", firmware);
+        row(board, 6, "Extended features", ioApic);
+        row(board, 7, "", utc);
+        row(board, 8, "", secureBoot);
+
+        GridPane cpu = form();
+        row(cpu, 0, "Processors", withNote(cpus, "(the host has " + options.hostCpus() + ")"));
+        Label capNote = muted("");
+        capNote.setWrapText(true);
+        capNote.setMaxWidth(420);
+        row(cpu, 1, "Execution cap", new VBox(4, withNote(executionCap, "%"), capNote));
+        row(cpu, 2, "Extended features", pae);
+        row(cpu, 3, "", nestedHwVirt);
+
+        GridPane accel = form();
+        row(accel, 0, "Execution engine", engine);
+        row(accel, 1, "Paravirtualization", paravirt);
+        row(accel, 2, "Hardware virtualization", nestedPaging);
+
+        boolean x86 = options.architecture().equals("x86");
+        Runnable rules = () ->
+        {
+            /* As the Qt GUI does on save, but shown: these need the I/O APIC or nested paging. */
+            boolean needApic = cpus.getValue() > 1 || "ICH9".equals(chipset.getValue());
+            if (needApic && full())
+                ioApic.setSelected(true);
+            ioApic.setDisable(needApic || !full());
+            ioApic.setTooltip(needApic ? new Tooltip("Needed by more than one processor and by the ICH9 chipset")
+                                       : null);
+            boolean needPaging = nestedHwVirt.isSelected() && options.hostNestedPaging();
+            if (needPaging && full())
+                nestedPaging.setSelected(true);
+            nestedPaging.setDisable(needPaging || !x86 || !full());
+            nestedPaging.setTooltip(needPaging ? new Tooltip("Needed by nested VT-x/AMD-V (Processor)") : null);
+            secureBoot.setDisable(!isEfi(firmware.getValue()) || !full());
+            int cap = executionCap.getValue();
+            capNote.setText(cap < 40 ? "A cap this low may make the machine feel slow to respond."
+                            : cap < 100 && cpus.getValue() > 1 ? "Fewer processors may serve better than a lower cap."
+                            : "");
+        };
+        for (Observable o : List.<Observable>of(cpus.valueProperty(), chipset.valueProperty(),
+                                                nestedHwVirt.selectedProperty(), firmware.valueProperty(),
+                                                executionCap.valueProperty()))
+            o.addListener(x -> rules.run());
+        rules.run();
+        /* What the host cannot do stays off, unless the machine already has it. */
+        pae.setDisable(!x86 || !options.hostPae() && !pae.isSelected());
+        nestedHwVirt.setDisable(!x86 || !options.hostNestedHwVirt() && !nestedHwVirt.isSelected());
+        if (!options.hostNestedHwVirt())
+            nestedHwVirt.setTooltip(new Tooltip("This host's processor cannot run nested hardware virtualization "
+                                                + "for a guest (or another hypervisor holds it)"));
+
+        Node processor;
+        if (full() || !options.editable())
+            processor = cpu;
+        else if (running())
+        {
+            for (Node n : List.of(cpus, pae, nestedHwVirt))
+                n.setDisable(true);
+            Label note = new Label("Only the execution cap can be changed while the machine runs.",
+                                   Icons.of(Material2OutlinedAL.LOCK));
+            note.setWrapText(true);
+            note.getStyleClass().add(Styles.TEXT_MUTED);
+            processor = new VBox(14, note, cpu);
+        }
+        else
+            processor = lockedUnless(cpu, false, "powered off (the execution cap also while it runs)");
+
+        TabPane tabs = new TabPane();
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.getTabs().addAll(new Tab("Motherboard", padded(lockedUnless(board, full(), "powered off"))),
+                              new Tab("Processor", padded(processor)),
+                              new Tab("Acceleration", padded(lockedUnless(accel, full(), "powered off"))));
+        sectionTabs.put("System", tabs);
+        return tabs;
+    }
+
+    private static boolean isEfi(String firmware)
+    {
+        return firmware != null && firmware.startsWith("EFI");
     }
 
     /** Screen, Remote Display and Recording tabs, as in the Qt GUI; each is locked in its own way. */
@@ -775,7 +901,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         row(g, 1, "Video memory", withNote(vram, "MB"));
         row(g, 2, "Monitors", monitors);
         row(g, 3, "", accel3d);
-        displayTabs = new TabPane();
+        TabPane displayTabs = new TabPane();
+        sectionTabs.put("Display", displayTabs);
         displayTabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         displayTabs.getTabs().addAll(
                 new Tab("Screen", padded(lockedUnless(g, full(), "powered off"))),

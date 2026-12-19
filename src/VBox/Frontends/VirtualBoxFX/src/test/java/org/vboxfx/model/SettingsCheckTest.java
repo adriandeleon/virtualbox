@@ -26,7 +26,8 @@ class SettingsCheckTest
             List.of("None", "OHCI"), Map.of(), List.of("eth0"), List.of(), List.of(), List.of(), List.of(), "/vm",
             List.of("Disabled", "Bidirectional"), List.of("Disabled", "Bidirectional"), 4,
             List.of("Disconnected", "HostPipe", "HostDevice", "RawFile", "TCP"), List.of("Null", "External", "Guest"),
-            "", List.of("Video", "Audio"), List.of());
+            "", List.of("Video", "Audio"), List.of(), List.of("PIIX3", "ICH9"), List.of("PS2Mouse", "USBTablet"),
+            List.of("None", "Default", "KVM"), List.of("Default", "HwVirt", "NativeApi"), true, true, true);
 
     private static MachineSettings valid()
     {
@@ -290,6 +291,51 @@ class SettingsCheckTest
         MachineSettings changed = with(v, v.general(), v.audio(), nics, v.sharedFolders());
         for (SettingsOptions.Access a : List.of(SettingsOptions.Access.RUNNING, SettingsOptions.Access.SAVED))
             assertEquals(List.of(), SettingsCheck.lockedChanges(v, changed, a));
+    }
+
+    private static MachineSettings withSystem(MachineSettings v, MachineSettings.SystemSettings sys, String usb)
+    {
+        return new MachineSettings(v.general(), sys, v.display(), v.storage(), v.audio(), v.network(), usb,
+                                   v.sharedFolders(), v.usbFilters(), v.serialPorts(), v.remoteDisplay(),
+                                   v.recording());
+    }
+
+    private static MachineSettings.SystemSettings sys(long cpus, String chipset, String pointing, boolean ioApic,
+                                                      long cap, boolean nested, boolean nestedPaging)
+    {
+        return new MachineSettings.SystemSettings(1024, cpus, "BIOS", List.of("DVD", "HardDisk", "Null", "Null"),
+                                                  "None", true, chipset, pointing, ioApic, false, cap, true, nested,
+                                                  "Default", nestedPaging, "Default");
+    }
+
+    @Test
+    void checksProcessorAndMotherboard()
+    {
+        MachineSettings v = valid();
+        assertEquals(List.of(), SettingsCheck.problems(
+                withSystem(v, sys(4, "ICH9", "USBTablet", true, 50, true, true), "OHCI"), OPTIONS, Set.of()));
+        assertEquals(List.of(
+                "System: more than one processor needs the I/O APIC.",
+                "System: the ICH9 chipset needs the I/O APIC.",
+                "System: nested VT-x/AMD-V needs nested paging (Acceleration).",
+                "System: a USB pointing device needs a USB controller (USB page).",
+                "System: the execution cap must be between 1 and 100%."),
+                     SettingsCheck.problems(withSystem(v, sys(2, "ICH9", "USBTablet", false, 0, true, false), "None"),
+                                            OPTIONS, Set.of()));
+    }
+
+    @Test
+    void onlyTheExecutionCapChangesWhileRunning()
+    {
+        MachineSettings v = withSystem(valid(), sys(1, "PIIX3", "PS2Mouse", true, 100, false, true), "None");
+        MachineSettings capped = withSystem(v, v.system().withExecutionCap(60), "None");
+        assertEquals(List.of(), SettingsCheck.lockedChanges(v, capped, SettingsOptions.Access.RUNNING));
+        assertEquals(List.of("System: the execution cap can be changed only while the machine is powered off or "
+                             + "running."),
+                     SettingsCheck.lockedChanges(v, capped, SettingsOptions.Access.SAVED));
+        MachineSettings pae = withSystem(v, sys(1, "PIIX3", "PS2Mouse", true, 60, false, false), "None");
+        assertEquals(List.of("System: these settings can be changed only while the machine is powered off."),
+                     SettingsCheck.lockedChanges(v, pae, SettingsOptions.Access.RUNNING));
     }
 
     @Test
