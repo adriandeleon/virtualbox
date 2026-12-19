@@ -124,8 +124,29 @@ public record MachineSettings(General general, SystemSettings system, Display di
      * internal network, NAT network or host-only network name, depending on
      * the attachment; empty for NAT and "not attached".
      */
+    /**
+     * A network adapter. promiscuous is a NetworkAdapterPromiscModePolicy
+     * name (Deny, AllowNetwork, AllowAll). portForwards are its NAT engine's
+     * rules, kept whatever the attachment, as Main keeps them.
+     */
     public record Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
-                          String mac, boolean cableConnected) {}
+                          String mac, boolean cableConnected, String promiscuous, List<PortForward> portForwards)
+    {
+        /** An adapter that denies promiscuous mode and forwards no ports. */
+        public Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
+                       String mac, boolean cableConnected)
+        {
+            this(slot, enabled, attachment, networkName, adapterType, mac, cableConnected, "Deny", List.of());
+        }
+    }
+
+    /**
+     * A NAT port-forwarding rule (INATEngine::addRedirect). protocol is TCP
+     * or UDP; an empty host IP listens on every host address, an empty guest
+     * IP forwards to the guest's DHCP address.
+     */
+    public record PortForward(String name, String protocol, String hostIp, int hostPort, String guestIp,
+                              int guestPort) {}
 
     /**
      * A shared folder. A temporary one belongs to the running machine's

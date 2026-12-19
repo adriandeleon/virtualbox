@@ -246,6 +246,52 @@ class SettingsCheckTest
         assertEquals(List.of(), SettingsCheck.problems(off, OPTIONS, Set.of()));
     }
 
+    private static Adapter natWith(MachineSettings.PortForward... rules)
+    {
+        return new Adapter(0, true, "NAT", "", "I82540EM", "080027AABBCC", true, "Deny", List.of(rules));
+    }
+
+    @Test
+    void checksPortForwardingRules()
+    {
+        assertEquals(List.of(), SettingsCheck.portForwardProblems(natWith(
+                new MachineSettings.PortForward("ssh", "TCP", "", 2222, "", 22),
+                new MachineSettings.PortForward("dns", "UDP", "", 2222, "10.0.2.15", 53),
+                new MachineSettings.PortForward("web", "TCP", "127.0.0.1", 2222, "", 80),
+                new MachineSettings.PortForward("v6", "TCP", "::1", 8080, "fe80::1", 80))));
+        assertEquals(List.of(
+                "Network, Adapter 1: every port-forwarding rule needs a name.",
+                "Network, Adapter 1, an unnamed rule: ports go from 1 to 65535.",
+                "Network, Adapter 1, rule \"a,b\": a name cannot contain a comma.",
+                "Network, Adapter 1, rule \"a,b\": the host IP must be empty or an IPv4 or IPv6 address.",
+                "Network, Adapter 1, rule \"a,b\": the guest IP must be empty or an IPv4 or IPv6 address.",
+                "Network, Adapter 1: two rules are called \"ssh\".",
+                "Network, Adapter 1, rule \"ssh\": another rule already forwards TCP host port 2222."),
+                     SettingsCheck.portForwardProblems(natWith(
+                             new MachineSettings.PortForward(" ", "TCP", "", 0, "", 22),
+                             new MachineSettings.PortForward("a,b", "TCP", "localhost", 1, "10.0.2.256", 1),
+                             new MachineSettings.PortForward("ssh", "TCP", "", 2222, "", 22),
+                             new MachineSettings.PortForward("ssh", "TCP", "", 2222, "", 23))));
+        for (String ok : List.of("", "0.0.0.0", "192.168.1.10", "::", "::1", "2001:db8::2:1", "::ffff:10.0.0.1"))
+            assertTrue(SettingsCheck.ipOk(ok), ok);
+        for (String bad : List.of("1.2.3", "1.2.3.4.5", "01.2.3.4", "host", "[::1]", "fe80::1%eth0", "1:2:3"))
+            assertTrue(!SettingsCheck.ipOk(bad), bad);
+    }
+
+    @Test
+    void rulesAndPromiscuousModeChangeInAnyState()
+    {
+        MachineSettings v = valid();
+        List<Adapter> nics = List.of(new Adapter(0, true, "NAT", "", "I82540EM", "080027AABBCC", true, "Deny",
+                                                 List.of(new MachineSettings.PortForward("ssh", "TCP", "", 2222, "",
+                                                                                         22))),
+                                     new Adapter(1, false, "Null", "", "I82540EM", "", true, "AllowAll",
+                                                 List.of()));
+        MachineSettings changed = with(v, v.general(), v.audio(), nics, v.sharedFolders());
+        for (SettingsOptions.Access a : List.of(SettingsOptions.Access.RUNNING, SettingsOptions.Access.SAVED))
+            assertEquals(List.of(), SettingsCheck.lockedChanges(v, changed, a));
+    }
+
     @Test
     void usbFieldsFollowMainsGrammar()
     {

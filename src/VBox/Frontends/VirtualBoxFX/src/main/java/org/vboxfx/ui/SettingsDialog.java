@@ -72,6 +72,7 @@ import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.MachineSettings.Adapter;
 import org.vboxfx.api.MachineSettings.Attachment;
 import org.vboxfx.api.MachineSettings.Controller;
+import org.vboxfx.api.MachineSettings.PortForward;
 import org.vboxfx.api.MachineSettings.UsbFilter;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.SettingsOptions;
@@ -117,6 +118,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private static final Map<String, String> USB = labels("None", "No USB controller", "OHCI", "USB 1.1 (OHCI)",
                                                           "EHCI", "USB 2.0 (OHCI + EHCI)", "XHCI", "USB 3.0 (xHCI)");
     /** Attachment types the user can pick; Generic and Cloud are shown only if already set. */
+    private static final List<String> PROMISC_POLICIES = List.of("Deny", "AllowNetwork", "AllowAll");
+    private static final Map<String, String> PROMISC = labels("Deny", "Deny", "AllowNetwork", "Allow VMs",
+                                                              "AllowAll", "Allow All");
     private static final Map<String, String> PORT_MODES = labels("Disconnected", "Disconnected", "HostPipe", "Host pipe",
                                                                  "HostDevice", "Host device", "RawFile", "Raw file",
                                                                  "TCP", "TCP");
@@ -245,7 +249,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
     }
 
     private record NicControls(long slot, CheckBox enabled, ComboBox<String> attachment, ComboBox<String> network,
-                               ComboBox<String> type, TextField mac, CheckBox cable) {}
+                               ComboBox<String> type, TextField mac, CheckBox cable, ComboBox<String> promiscuous,
+                               ObservableList<PortForward> rules) {}
 
     private record SerialControls(long slot, CheckBox enabled, ComboBox<String> number, TextField irq, TextField io,
                                   ComboBox<String> mode, CheckBox connect, TextField path) {}
@@ -441,7 +446,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         for (NicControls n : nics)
             watch(n.enabled().selectedProperty(), n.attachment().valueProperty(), n.network().valueProperty(),
                   n.network().getEditor().textProperty(), n.type().valueProperty(), n.mac().textProperty(),
-                  n.cable().selectedProperty());
+                  n.cable().selectedProperty(), n.promiscuous().valueProperty(), n.rules());
         revalidate();
 
         setResultConverter(b -> b == save ? collect() : null);
@@ -682,7 +687,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         /* Main reports MACs as 12 upper-case hex digits; accept typed separators and keep that form. */
         String mac = n.mac().getText().strip().replace(":", "").replace("-", "").toUpperCase();
         return new Adapter(n.slot(), n.enabled().isSelected(), n.attachment().getValue(),
-                           net == null ? "" : net.strip(), n.type().getValue(), mac, n.cable().isSelected());
+                           net == null ? "" : net.strip(), n.type().getValue(), mac, n.cable().isSelected(),
+                           n.promiscuous().getValue(), List.copyOf(n.rules()));
     }
 
     private void revalidate()
@@ -1007,7 +1013,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
             regenerate.setOnAction(e -> mac.setText(randomMac()));
             CheckBox cable = new CheckBox("Cable connected");
             cable.setSelected(a.cableConnected());
-            NicControls n = new NicControls(a.slot(), enabled, attachment, network, type, mac, cable);
+            ComboBox<String> promiscuous = choice(PROMISC_POLICIES, PROMISC, a.promiscuous());
+            promiscuous.setTooltip(new Tooltip("Whether the guest can see traffic meant for other machines"));
+            ObservableList<PortForward> rules = FXCollections.observableArrayList(a.portForwards());
+            NicControls n = new NicControls(a.slot(), enabled, attachment, network, type, mac, cable, promiscuous,
+                                            rules);
             nics.add(n);
 
             Label networkLabel = new Label("Name");
@@ -1034,10 +1044,188 @@ final class SettingsDialog extends Dialog<MachineSettings>
                         child.setDisable(true);
                 }
             networkLabel.disableProperty().bind(enabled.selectedProperty().not());
+
+            /* Main changes these two in any state; each fits only some attachments, as in the Qt GUI. */
+            Button forwarding = new Button("Port Forwarding…", Icons.of(Material2OutlinedAL.ARROW_FORWARD));
+            Label ruleCount = muted("");
+            ruleCount.textProperty().bind(javafx.beans.binding.Bindings.createStringBinding(
+                    () -> rules.isEmpty() ? "No rules" : rules.size() == 1 ? "1 rule" : rules.size() + " rules",
+                    rules));
+            forwarding.setOnAction(e -> editPortForwards(a.slot(), rules));
+            HBox forwardingRow = new HBox(10, forwarding, ruleCount);
+            forwardingRow.setAlignment(Pos.CENTER_LEFT);
+            row(g, 6, "Promiscuous mode", promiscuous);
+            row(g, 7, "", forwardingRow);
+            Runnable advanced = () ->
+            {
+                String kind = attachment.getValue() == null ? "Null" : attachment.getValue();
+                boolean on = enabled.isSelected();
+                promiscuous.setDisable(!on || kind.equals("Null") || kind.equals("Generic") || kind.equals("NAT"));
+                forwardingRow.setDisable(!on || !kind.equals("NAT"));
+            };
+            enabled.selectedProperty().addListener(x -> advanced.run());
+            attachment.valueProperty().addListener(x -> advanced.run());
+            advanced.run();
             g.setPadding(new Insets(14, 0, 0, 0));
             tabs.getTabs().add(new Tab("Adapter " + (a.slot() + 1), g));
         }
         return tabs;
+    }
+
+    /**
+     * The port-forwarding rules of an adapter's NAT, as the Qt GUI's Port
+     * Forwarding Rules dialog: a table with Add, Copy, Edit and Remove.
+     * OK puts the list back in rules; the main dialog checks it and saves it.
+     */
+    private void editPortForwards(long slot, ObservableList<PortForward> rules)
+    {
+        portForwardsDialog(slot, rules).showAndWait();
+    }
+
+    /** The first adapter's rules dialog, not shown, for DevCapture. */
+    Dialog<ButtonType> firstPortForwardsDialog()
+    {
+        return portForwardsDialog(nics.get(0).slot(), nics.get(0).rules());
+    }
+
+    private Dialog<ButtonType> portForwardsDialog(long slot, ObservableList<PortForward> rules)
+    {
+        Dialog<ButtonType> d = new Dialog<>();
+        d.initOwner(getDialogPane().getScene().getWindow());
+        d.setTitle("Port Forwarding Rules, Adapter " + (slot + 1));
+        ObservableList<PortForward> work = FXCollections.observableArrayList(rules);
+        TableView<PortForward> table = new TableView<>(work);
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        table.setPlaceholder(muted("No rules. A rule makes a port on the host reach a port in the guest."));
+        table.getColumns().add(column("Name", 130, PortForward::name));
+        table.getColumns().add(column("Protocol", 90, PortForward::protocol));
+        table.getColumns().add(column("Host IP", 120, PortForward::hostIp));
+        table.getColumns().add(column("Host Port", 100, r -> Integer.toString(r.hostPort())));
+        table.getColumns().add(column("Guest IP", 120, PortForward::guestIp));
+        table.getColumns().add(column("Guest Port", 105, r -> Integer.toString(r.guestPort())));
+        table.setPrefHeight(260);
+
+        Button add = new Button("Add", Icons.of(Material2OutlinedAL.ADD));
+        Button copy = new Button("Copy", Icons.of(Material2OutlinedAL.CONTENT_COPY));
+        Button edit = new Button("Edit…", Icons.of(Material2OutlinedAL.EDIT));
+        Button remove = new Button("Remove", Icons.of(Material2OutlinedAL.DELETE));
+        for (Button b : List.of(add, copy, edit, remove))
+            b.getStyleClass().addAll(Styles.FLAT, Styles.SMALL);
+        var selected = table.getSelectionModel().selectedIndexProperty();
+        copy.disableProperty().bind(selected.lessThan(0));
+        edit.disableProperty().bind(selected.lessThan(0));
+        remove.disableProperty().bind(selected.lessThan(0));
+        add.setOnAction(e -> editRule(d, new PortForward(newRuleName(work), "TCP", "", 0, "", 0)).ifPresent(r ->
+        {
+            work.add(r);
+            table.getSelectionModel().select(work.size() - 1);
+        }));
+        copy.setOnAction(e ->
+        {
+            PortForward r = table.getSelectionModel().getSelectedItem();
+            /* As in Qt, a copy keeps everything but the name, so it needs a new host port before it is valid. */
+            work.add(new PortForward(newRuleName(work), r.protocol(), r.hostIp(), r.hostPort(), r.guestIp(),
+                                     r.guestPort()));
+            table.getSelectionModel().select(work.size() - 1);
+        });
+        edit.setOnAction(e ->
+        {
+            int i = table.getSelectionModel().getSelectedIndex();
+            editRule(d, work.get(i)).ifPresent(r -> work.set(i, r));
+        });
+        remove.setOnAction(e -> work.remove(table.getSelectionModel().getSelectedIndex()));
+        table.setRowFactory(v ->
+        {
+            javafx.scene.control.TableRow<PortForward> row = new javafx.scene.control.TableRow<>();
+            row.setOnMouseClicked(e ->
+            {
+                if (e.getClickCount() == 2 && !row.isEmpty())
+                    edit.fire();
+            });
+            return row;
+        });
+
+        /* The same check as the main dialog's, shown here as the rules are edited. */
+        Label problems = new Label();
+        problems.setWrapText(true);
+        problems.getStyleClass().add(Styles.DANGER);
+        Runnable check = () -> problems.setText(String.join("\n", SettingsCheck.portForwardProblems(
+                new Adapter(slot, true, "NAT", "", "", "", true, "Deny", List.copyOf(work)))));
+        work.addListener((javafx.collections.ListChangeListener<PortForward>) c -> check.run());
+        check.run();
+
+        ToolBar bar = new ToolBar(add, copy, edit, new Spacer(), remove);
+        bar.getStyleClass().add("settings-toolbar");
+        Label hint = muted("An empty host IP listens on every host address; an empty guest IP forwards to the "
+                           + "address the guest gets from NAT.");
+        hint.setWrapText(true);
+        VBox box = new VBox(8, bar, table, hint, problems);
+        VBox.setVgrow(table, Priority.ALWAYS);
+        /* Wide enough for every header; the table's own width does not size a dialog. */
+        box.setMinWidth(700);
+        d.getDialogPane().setContent(box);
+        d.getDialogPane().getButtonTypes().setAll(ButtonType.OK, ButtonType.CANCEL);
+        d.setResizable(true);
+        d.setResultConverter(b ->
+        {
+            if (b == ButtonType.OK)
+                rules.setAll(work);
+            return b;
+        });
+        return d;
+    }
+
+    /** "Rule N", one past the highest N in use, as the Qt GUI names new rules. */
+    private static String newRuleName(List<PortForward> rules)
+    {
+        int max = 0;
+        for (PortForward r : rules)
+            if (r.name().matches("Rule \\d{1,9}"))
+                max = Math.max(max, Integer.parseInt(r.name().substring("Rule ".length())));
+        return "Rule " + (max + 1);
+    }
+
+    private static java.util.Optional<PortForward> editRule(Dialog<?> owner, PortForward r)
+    {
+        Dialog<PortForward> d = new Dialog<>();
+        d.initOwner(owner.getDialogPane().getScene().getWindow());
+        d.setTitle("Port Forwarding Rule");
+        TextField name = new TextField(r.name());
+        name.setPrefColumnCount(22);
+        ComboBox<String> protocol = new ComboBox<>(FXCollections.observableArrayList("TCP", "UDP"));
+        protocol.setValue(r.protocol());
+        TextField hostIp = new TextField(r.hostIp());
+        hostIp.setPromptText("Any");
+        TextField guestIp = new TextField(r.guestIp());
+        guestIp.setPromptText("The guest's NAT address");
+        TextField hostPort = new TextField(r.hostPort() == 0 ? "" : Integer.toString(r.hostPort()));
+        TextField guestPort = new TextField(r.guestPort() == 0 ? "" : Integer.toString(r.guestPort()));
+        hostPort.setPromptText("Such as 2222");
+        guestPort.setPromptText("Such as 22");
+        for (TextField t : List.of(hostPort, guestPort))
+            t.setPrefColumnCount(8);
+        GridPane g = form();
+        row(g, 0, "Name", name);
+        row(g, 1, "Protocol", protocol);
+        row(g, 2, "Host IP", hostIp);
+        row(g, 3, "Host port", hostPort);
+        row(g, 4, "Guest IP", guestIp);
+        row(g, 5, "Guest port", guestPort);
+        d.getDialogPane().setContent(g);
+        ButtonType ok = new ButtonType("OK", ButtonBar.ButtonData.OK_DONE);
+        d.getDialogPane().getButtonTypes().setAll(ok, ButtonType.CANCEL);
+        /* Ports that are not numbers become 0, which the check reports. */
+        d.setResultConverter(b -> b == ok ? new PortForward(name.getText().strip(), protocol.getValue(),
+                                                            hostIp.getText().strip(), port(hostPort.getText()),
+                                                            guestIp.getText().strip(), port(guestPort.getText()))
+                                          : null);
+        return d.showAndWait();
+    }
+
+    private static int port(String text)
+    {
+        long n = number(text, 10);
+        return n < 0 || n > Integer.MAX_VALUE ? 0 : (int) n;
     }
 
     /** Offers the names that fit the attachment type; keeps current when it still fits. */

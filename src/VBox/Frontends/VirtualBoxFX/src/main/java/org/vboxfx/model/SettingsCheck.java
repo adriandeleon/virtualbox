@@ -2,6 +2,7 @@ package org.vboxfx.model;
 
 import java.io.File;
 import java.math.BigInteger;
+import java.net.Inet6Address;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -84,6 +85,9 @@ public final class SettingsCheck
                 out.add(where + "the MAC address cannot be a multicast address (its first byte must be even).");
         }
 
+        for (MachineSettings.Adapter n : s.network())
+            out.addAll(portForwardProblems(n));
+
         Set<String> folderNames = new HashSet<>();
         for (MachineSettings.SharedFolder f : s.sharedFolders())
         {
@@ -153,6 +157,65 @@ public final class SettingsCheck
         if (t.matches("(0[xX])?[0-9a-fA-F]+"))
             return new BigInteger(t.replaceFirst("^0[xX]", ""), 16).compareTo(BigInteger.valueOf(0xFFFF)) <= 0;
         return USB_EXPRESSION.matcher(t).matches();
+    }
+
+    /**
+     * An adapter's NAT rules, checked as the Qt GUI checks them
+     * (UIPortForwardingTable::validate) plus Main's own refusals: a name
+     * without commas, different names, ports from 1, IPs empty or literal
+     * IPv4 or IPv6 addresses, and no two rules on one protocol, host port
+     * and host IP. Checked whatever the attachment, as they are kept.
+     */
+    public static List<String> portForwardProblems(MachineSettings.Adapter n)
+    {
+        List<String> out = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        Set<String> hostPorts = new HashSet<>();
+        for (MachineSettings.PortForward r : n.portForwards())
+        {
+            String where = "Network, Adapter " + (n.slot() + 1) + ", rule \"" + r.name() + "\": ";
+            if (r.name().isBlank())
+            {
+                where = "Network, Adapter " + (n.slot() + 1) + ", an unnamed rule: ";
+                out.add("Network, Adapter " + (n.slot() + 1) + ": every port-forwarding rule needs a name.");
+            }
+            else if (r.name().contains(","))
+                out.add(where + "a name cannot contain a comma.");
+            else if (!names.add(r.name()))
+                out.add("Network, Adapter " + (n.slot() + 1) + ": two rules are called \"" + r.name() + "\".");
+            if (r.hostPort() < 1 || r.hostPort() > 65535 || r.guestPort() < 1 || r.guestPort() > 65535)
+                out.add(where + "ports go from 1 to 65535.");
+            if (!ipOk(r.hostIp()))
+                out.add(where + "the host IP must be empty or an IPv4 or IPv6 address.");
+            if (!ipOk(r.guestIp()))
+                out.add(where + "the guest IP must be empty or an IPv4 or IPv6 address.");
+            if (!hostPorts.add(r.protocol() + " " + r.hostIp().strip() + " " + r.hostPort()))
+                out.add(where + "another rule already forwards " + r.protocol() + " host port " + r.hostPort()
+                        + (r.hostIp().isBlank() ? "" : " on " + r.hostIp().strip()) + ".");
+        }
+        return out;
+    }
+
+    /** Empty, or a literal address: IPv4 in four parts, as RTNetIsIPv4AddrStr wants, or IPv6. */
+    static boolean ipOk(String ip)
+    {
+        String t = ip.strip();
+        if (t.isEmpty())
+            return true;
+        if (t.matches("((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)"))
+            return true;
+        if (!t.contains(":") || !t.matches("[0-9A-Fa-f:.]+"))
+            return false;
+        try
+        {
+            /* A literal only: ofLiteral never looks a name up. */
+            Inet6Address.ofLiteral(t);
+            return true;
+        }
+        catch (IllegalArgumentException e)
+        {
+            return false;
+        }
     }
 
     static List<String> serialPortProblems(List<MachineSettings.SerialPort> ports)
