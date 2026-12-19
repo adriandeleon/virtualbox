@@ -269,6 +269,11 @@ int main()
     TST_CHECK_RC(USBFilterSetNumExpression(&Flt1, USBFILTERIDX_VENDOR_ID, "0-177777", true));
     TST_CHECK_EXPR(USBFilterMatch(&Flt1, &Dev));
 
+    /* Expressions short of digits must be rejected as invalid. */
+    TST_CHECK_EXPR(USBFilterSetNumExpression(&Flt1, USBFILTERIDX_VENDOR_ID, "0-ff", true) == VERR_INVALID_PARAMETER);
+    TST_CHECK_EXPR(USBFilterSetNumExpression(&Flt1, USBFILTERIDX_VENDOR_ID, "zz", true) == VERR_INVALID_PARAMETER);
+    TST_CHECK_EXPR(USBFilterSetNumExpression(&Flt1, USBFILTERIDX_VENDOR_ID, "1-a", true) == VERR_INVALID_PARAMETER);
+
     TST_CHECK_RC(USBFilterSetNumExpression(&Flt1, USBFILTERIDX_VENDOR_ID, "0x0-0XABCD", true));
     TST_CHECK_EXPR(USBFilterMatch(&Flt1, &Dev));
     TST_CHECK_RC(USBFilterSetNumExpression(&Flt1, USBFILTERIDX_VENDOR_ID, "0x0EF-0XABCD", true));
