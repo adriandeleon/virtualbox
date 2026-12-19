@@ -36,6 +36,7 @@
 #include <iprt/formats/bmp.h>
 #include <iprt/log.h>
 #include <iprt/message.h>
+#include <iprt/path.h>
 
 #include <VBox/err.h>
 #include <VBox/log.h>
@@ -832,6 +833,112 @@ static void tstRecWebMWriterSimpleBlockPool(RTTEST hTest)
     RTTESTI_CHECK_RETV(BlockPool.retainedPayloadBytes() == 0);
 }
 
+/**
+ * WebM writer which allows writing blocks without needing a (video) codec.
+ */
+class TstWebMWriter : public WebMWriter
+{
+public:
+
+    /** Registers a bare video track, as AddVideoTrack() requires libvpx. */
+    void AddBareVideoTrack(uint8_t uTrack)
+    {
+        m_CurSeg.m_mapTracks[uTrack] = new WebMTrack(WebMTrackType_Video, NULL /* pCodec */, uTrack, 0 /* offID */);
+    }
+};
+
+/**
+ * Writes a WebM file and checks the segment duration found in there.
+ *
+ * @param   hTest               Test handle.
+ * @param   patcPTSMs           Absolute PTS (in ms) of the blocks to write. Optional if \a cBlocks is 0.
+ * @param   cBlocks             Number of blocks to write.
+ * @param   msDurationExpected  Segment duration (in ms) to expect.
+ */
+static void tstRecWebMWriterDurationOne(RTTEST hTest, uint64_t const *patcPTSMs, size_t cBlocks, uint32_t msDurationExpected)
+{
+    char szFile[RTPATH_MAX];
+    RTTESTI_CHECK_RC_RETV(RTPathTemp(szFile, sizeof(szFile)), VINF_SUCCESS);
+    RTTESTI_CHECK_RC_RETV(RTPathAppend(szFile, sizeof(szFile), "tstRecording-XXXXXX.webm"), VINF_SUCCESS);
+    RTTESTI_CHECK_RC_RETV(RTFileCreateTemp(szFile, 0600), VINF_SUCCESS);
+
+    {
+        static uint8_t const s_abPayload[64] = { 0 };
+        uint8_t const        uTrack          = 1;
+
+        TstWebMWriter Writer;
+        int vrc = Writer.Open(szFile, RTFILE_O_CREATE_REPLACE | RTFILE_O_WRITE | RTFILE_O_DENY_WRITE,
+                              RecordingAudioCodec_None, RecordingVideoCodec_VP8);
+        RTTESTI_CHECK_RC(vrc, VINF_SUCCESS);
+        if (RT_SUCCESS(vrc))
+        {
+            Writer.AddBareVideoTrack(uTrack);
+            for (size_t i = 0; i < cBlocks; i++)
+                RTTESTI_CHECK_RC(Writer.WriteBlock(uTrack, s_abPayload, sizeof(s_abPayload), patcPTSMs[i],
+                                                   i == 0 ? VBOX_WEBM_BLOCK_FLAG_KEY_FRAME : VBOX_WEBM_BLOCK_FLAG_NONE),
+                                 VINF_SUCCESS);
+            RTTESTI_CHECK_RC(Writer.Close(), VINF_SUCCESS);
+        }
+    }
+
+    void  *pvFile = NULL;
+    size_t cbFile = 0;
+    int vrc = RTFileReadAll(szFile, &pvFile, &cbFile);
+    RTTESTI_CHECK_RC(vrc, VINF_SUCCESS);
+    if (RT_SUCCESS(vrc))
+    {
+        /* Segment duration element: ID 0x4489, size 4, followed by a big endian 32-bit float. */
+        static uint8_t const s_abDurationHdr[] = { 0x44, 0x89, 0x84 };
+        uint8_t const       *pb                = (uint8_t const *)pvFile;
+        bool                 fFound            = false;
+        for (size_t off = 0; off + sizeof(s_abDurationHdr) + sizeof(uint32_t) <= cbFile && !fFound; off++)
+            if (!memcmp(&pb[off], s_abDurationHdr, sizeof(s_abDurationHdr)))
+            {
+                pb += off + sizeof(s_abDurationHdr);
+
+                union
+                {
+                    uint32_t u;
+                    float    r;
+                } Duration;
+                Duration.u = RT_MAKE_U32_FROM_U8(pb[3], pb[2], pb[1], pb[0]);
+                if (Duration.r != (float)msDurationExpected)
+                    RTTestFailed(hTest, "Segment duration with %zu block(s) is %RU32ms, expected %RU32ms",
+                                 cBlocks, (uint32_t)Duration.r, msDurationExpected);
+                fFound = true;
+            }
+        RTTESTI_CHECK_MSG(fFound, ("No segment duration found in file with %zu block(s)\n", cBlocks));
+
+        RTFileReadAllFree(pvFile, cbFile);
+    }
+
+    RTTESTI_CHECK_RC(RTFileDelete(szFile), VINF_SUCCESS);
+}
+
+static void tstRecWebMWriterDuration(RTTEST hTest)
+{
+    RTTestSub(hTest, "WebMWriter: segment duration");
+
+    /* Nothing written at all. */
+    tstRecWebMWriterDurationOne(hTest, NULL, 0, 0);
+
+    /* A single block only, starting at zero and later on. */
+    static uint64_t const s_atcZero[]     = { 0 };
+    tstRecWebMWriterDurationOne(hTest, s_atcZero, RT_ELEMENTS(s_atcZero), 1);
+    static uint64_t const s_atcOne[]      = { 1 };
+    tstRecWebMWriterDurationOne(hTest, s_atcOne, RT_ELEMENTS(s_atcOne), 1);
+    static uint64_t const s_atcLate[]     = { 4242 };
+    tstRecWebMWriterDurationOne(hTest, s_atcLate, RT_ELEMENTS(s_atcLate), 1);
+
+    /* Two blocks sharing the same time stamp, e.g. audio + video. */
+    static uint64_t const s_atcSame[]     = { 7, 7 };
+    tstRecWebMWriterDurationOne(hTest, s_atcSame, RT_ELEMENTS(s_atcSame), 1);
+
+    /* Regular recordings. */
+    static uint64_t const s_atcMultiple[] = { 1, 41, 1001 };
+    tstRecWebMWriterDurationOne(hTest, s_atcMultiple, RT_ELEMENTS(s_atcMultiple), 1000);
+}
+
 int main()
 {
     RTTEST     hTest;
@@ -870,6 +977,7 @@ int main()
     tstRecRenderCropCenter(hTest);
     tstRecRenderer(hTest);
     tstRecWebMWriterSimpleBlockPool(hTest);
+    tstRecWebMWriterDuration(hTest);
 
     return RTTestSummaryAndDestroy(hTest);
 }

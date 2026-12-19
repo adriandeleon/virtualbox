@@ -1018,6 +1018,16 @@ void Display::i_handleDisplayUpdate(unsigned uScreenId, int x, int y, int w, int
             }
         }
     }
+#ifdef VBOX_WITH_RECORDING
+    else
+    {
+        /* Recording does not depend on a framebuffer being attached, e.g. when running headless. */
+        i_checkCoordBounds(&x, &y, &w, &h, pFBInfo->w, pFBInfo->h);
+
+        if (w != 0 && h != 0)
+            i_recordingScreenUpdate(uScreenId, x, y, w, h);
+    }
+#endif
 
 #ifndef VBOX_WITH_HGSMI
     if (!mVideoAccelLegacy.fVideoAccelEnabled)
