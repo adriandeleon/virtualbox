@@ -49,6 +49,7 @@
 #include <iprt/ctype.h>
 
 #include "VBoxManage.h"
+#include "VBoxManageJson.h"
 #include "VBoxManageUtils.h"
 
 using namespace com;
@@ -3175,6 +3176,7 @@ static const RTGETOPTDEF g_aShowVMInfoOptions[] =
 {
     { "--details",          'D', RTGETOPT_REQ_NOTHING },
     { "-details",           'D', RTGETOPT_REQ_NOTHING },    // deprecated
+    { "--json",             'j', RTGETOPT_REQ_NOTHING },
     { "--machinereadable",  'M', RTGETOPT_REQ_NOTHING },
     { "-machinereadable",   'M', RTGETOPT_REQ_NOTHING },    // deprecated
     { "--log",              'l', RTGETOPT_REQ_UINT32 },
@@ -3192,6 +3194,7 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
     uint32_t uLogIdx = 0;
     bool fDetails = false;
     bool fMachinereadable = false;
+    bool fJson = false;
     Bstr bstrPasswordId;
     const char *pszPassword = NULL;
 
@@ -3207,6 +3210,10 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
         {
             case 'D':   // --details
                 fDetails = true;
+                break;
+
+            case 'j':   // --json
+                fJson = true;
                 break;
 
             case 'M':   // --machinereadable
@@ -3241,6 +3248,8 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
     /* check for required options */
     if (!VMNameOrUuid)
         return errorSyntax(Info::tr("VM name or UUID required"));
+    if (fJson && (fMachinereadable || fDetails || fLog))
+        return errorSyntax(Info::tr("Option --json cannot be combined with --details, --machinereadable or --log"));
 
     /* try to find the given machine */
     ComPtr<IMachine> machine;
@@ -3323,6 +3332,9 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
         else
             details = VMINFO_STANDARD;
 
+        JsonWriter Json;
+        HRESULT hrcJson = E_FAIL;
+
         /*
          * Only join the session of the VM process if there is one, i.e. when the
          * VM is online, as that is needed for accessing the console.
@@ -3335,22 +3347,40 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
         CHECK_ERROR(machine, COMGETTER(State)(&enmState));
         if (SUCCEEDED(hrc))
         {
+            ComPtr<ISession> pSession; /* Remains NULL if no session was joined. */
             if (enmState >= MachineState_FirstOnline && enmState <= MachineState_LastOnline)
             {
                 CHECK_ERROR(machine, LockMachine(a->session, LockType_Shared));
                 if (SUCCEEDED(hrc))
                 {
+                    pSession = a->session;
                     /* get the session machine */
-                    CHECK_ERROR(a->session, COMGETTER(Machine)(machine.asOutParam()));
-                    if (SUCCEEDED(hrc))
-                        hrc = showVMInfo(a->virtualBox, machine, a->session, details);
-
-                    /* Ignore the status, the session is closed already if the VM just terminated. */
-                    a->session->UnlockMachine();
+                    CHECK_ERROR(pSession, COMGETTER(Machine)(machine.asOutParam()));
                 }
             }
-            else
-                hrc = showVMInfo(a->virtualBox, machine, NULL /*pSession*/, details);
+
+            if (SUCCEEDED(hrc) && fJson)
+                hrcJson = jsonVMInfo(Json, a->virtualBox, machine, pSession, true /*fLong*/);
+            else if (SUCCEEDED(hrc))
+                hrc = showVMInfo(a->virtualBox, machine, pSession, details);
+
+            if (pSession.isNotNull())
+            {
+                if (fJson)
+                    CHECK_ERROR2I_STMT(pSession, UnlockMachine(), hrcJson = hrcCheck);
+                else /* Everything was output already and the session is closed if the VM just terminated, so ignore the status. */
+                    pSession->UnlockMachine();
+            }
+        }
+
+        if (fJson)
+        {
+            /* Don't output anything on failure, as it would be incomplete. */
+            if (FAILED(hrc) || FAILED(hrcJson))
+                return RTEXITCODE_FAILURE;
+            int vrc = Json.writeToStdOut();
+            if (RT_FAILURE(vrc))
+                return RTMsgErrorExit(RTEXITCODE_FAILURE, Info::tr("Failed to write to standard output: %Rrc"), vrc);
         }
     }
 

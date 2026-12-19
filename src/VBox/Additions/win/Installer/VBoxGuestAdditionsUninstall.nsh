@@ -76,7 +76,12 @@ done_os_specific:
   ; Delete Guest Additions directory (only if completely empty).
   RMDir /REBOOTOK "$INSTDIR"
 
-  ; Delete desktop & start menu entries
+  ; Delete start menu entries
+  SetShellVarContext all
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\Website.url"
+  RMDir  "$SMPROGRAMS\${PRODUCT_NAME}"
+  SetShellVarContext current ; Older versions created them for the installing user only.
   Delete "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall.lnk"
   Delete "$SMPROGRAMS\${PRODUCT_NAME}\Website.url"
   RMDir  "$SMPROGRAMS\${PRODUCT_NAME}"

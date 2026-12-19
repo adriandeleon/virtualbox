@@ -136,6 +136,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>VBoxManage: Added the --json option to the list and showvminfo
+          commands for output that is easy to process by scripts</para>
+      </listitem>
+
+      <listitem>
         <para>VBoxManage: Fixed crashes, errors and incomplete output when running
           several showvminfo commands for the same powered-off VM in parallel</para>
       </listitem>

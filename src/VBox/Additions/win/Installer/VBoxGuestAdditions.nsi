@@ -759,11 +759,18 @@ SectionEnd
 ; Start menu entries. Enabled by default and can be disabled by the user.
 Section /o $(VBOX_COMPONENT_STARTMENU) SEC04
 
+  ; Older versions created the entries for the installing user only, so remove them first.
   Delete /REBOOTOK "$SMPROGRAMS\${PRODUCT_NAME}\Website.lnk" ; Changed to Website.url in r153663, so remove the old one
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\Website.url"
+  RMDir  "$SMPROGRAMS\${PRODUCT_NAME}"
 
+  ; The Guest Additions are installed for all users, so create the entries for all users as well.
+  SetShellVarContext all
   CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
   WriteIniStr     "$SMPROGRAMS\${PRODUCT_NAME}\Website.url"   "InternetShortcut" "URL" "${PRODUCT_WEB_SITE}"
   CreateShortCut  "$SMPROGRAMS\${PRODUCT_NAME}\Uninstall.lnk" "$INSTDIR\uninst.exe"
+  SetShellVarContext current
 
 SectionEnd
 
