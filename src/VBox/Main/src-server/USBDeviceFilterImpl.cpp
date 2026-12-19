@@ -155,7 +155,9 @@ const char* USBDeviceFilter::i_describeUSBFilterIdx(USBFILTERIDX aIdx)
 
     if (RT_FAILURE(vrc))
     {
-        if (vrc == VERR_INVALID_PARAMETER)
+        /* VERR_NO_DIGITS: a numeric expression with a missing number, e.g. '0-ff' or 'zz'. */
+        if (   vrc == VERR_INVALID_PARAMETER
+            || vrc == VERR_NO_DIGITS)
         {
             aErrStr.printf(tr("The %s filter expression '%s' is not valid"), i_describeUSBFilterIdx(aIdx), aValue.c_str());
             return E_INVALIDARG;

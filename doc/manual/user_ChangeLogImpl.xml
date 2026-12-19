@@ -110,6 +110,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed an unexpected error, or an assertion in debug builds, when
+          a numeric USB device filter field is set to an expression without digits
+          where a number is expected, such as '0-ff'</para>
+      </listitem>
+
+      <listitem>
         <para>VBoxManage: Added natnetwork log and dhcpserver log commands
           to display NAT network and DHCP server log files</para>
       </listitem>
