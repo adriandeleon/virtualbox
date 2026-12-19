@@ -2224,7 +2224,16 @@ HRESULT Host::i_loadSettings(const settings::Host &data)
         pFilter.createObject();
         hrc = pFilter->init(this, f);
         if (FAILED(hrc))
-            break;
+        {
+            /* Skip a filter we cannot load (e.g. a hand-edited, malformed field)
+             * instead of dropping it and all the filters after it. A failure here
+             * must not keep VBoxSVC from starting either, so only log it. */
+            com::ErrorInfo info; /* fetches and clears the error info set by init() */
+            LogRel(("Host: Ignoring global USB device filter '%s' which failed to load: %Rhrc - %ls\n",
+                    f.strName.c_str(), hrc, info.getText().raw()));
+            i_removeChild(pFilter); /* init() registered it, uninit() does not unregister it */
+            continue;
+        }
 
         m->llUSBDeviceFilters.push_back(pFilter);
         pFilter->mInList = true;

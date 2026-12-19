@@ -110,6 +110,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: A global USB device filter that fails to load no longer makes
+          the global USB device filters after it disappear</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed an unexpected error, or an assertion in debug builds, when
           a numeric USB device filter field is set to an expression without digits
           where a number is expected, such as '0-ff'</para>
