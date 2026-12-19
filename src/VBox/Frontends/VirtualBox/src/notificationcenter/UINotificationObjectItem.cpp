@@ -36,6 +36,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStyle>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWindow>
 
@@ -43,6 +44,7 @@
 #include "QIDialogButtonBox.h"
 #include "QIRichTextLabel.h"
 #include "QIToolButton.h"
+#include "UICommon.h"
 #include "UIHelpBrowserDialog.h"
 #include "UIIconPool.h"
 #include "UINotificationMessage.h"
@@ -194,6 +196,9 @@ void UINotificationObjectItem::prepareWidgets()
             m_pLabelDetails->setText(m_pObject->details());
             m_pLabelDetails->setVisible(m_fToggled && !m_pLabelDetails->text().isEmpty());
             m_pLabelDetails->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
+            /* The label doesn't open links itself: */
+            connect(m_pLabelDetails, &QIRichTextLabel::sigLinkClicked,
+                    this, &UINotificationObjectItem::sltHandleLinkClicked);
 
             /* Acquire initial item with hint (which is details width hint plus two margins): */
             int iL, iT, iR, iB;
@@ -350,6 +355,14 @@ QPixmap UINotificationObjectItem::standardPixmap(NotificationType enmType, QWidg
 void UINotificationObjectItem::sltHandleHelpRequest()
 {
     UIHelpBrowserDialog::findManualFileAndShow("helpkeyword");
+}
+
+void UINotificationObjectItem::sltHandleLinkClicked(const QUrl &link)
+{
+    /* Open web links only, the details can contain text that came from elsewhere: */
+    const QString strScheme = link.scheme().toLower();
+    if (strScheme == "https" || strScheme == "http")
+        uiCommon().openURL(link.toString());
 }
 
 
