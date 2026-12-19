@@ -55,6 +55,7 @@
         <arg choice="plain"><replaceable>vmname</replaceable></arg>
       </group>
       <arg>--details</arg>
+      <arg>--json</arg>
       <arg>--machinereadable</arg>
       <arg>--password-id</arg>
       <arg>--password</arg>
@@ -84,8 +85,8 @@
       <remark role="help-copy-synopsis"/>
       <para>
         The <command>VBoxManage showvminfo</command> command outputs
-        information about the specified VM in a detailed format or in a
-        machine-readable format.
+        information about the specified VM in a detailed format, in a
+        machine-readable format or as a JSON document.
       </para>
       <para>
         The <command>VBoxManage showvminfo</command> command shows the
@@ -97,6 +98,29 @@
           <term><option>--details</option></term>
           <listitem><para>
               Includes detailed information about the VM.
+            </para></listitem>
+        </varlistentry>
+        <varlistentry>
+          <term><option>--json</option></term>
+          <listitem><para>
+              Outputs the VM information as a JSON document, which is the
+              recommended format for use by scripts. See the description
+              of this option in <xref linkend="vboxmanage-list" /> for
+              details on the format. The short form of this option is
+              <option>-j</option>.
+            </para><para>
+              The <literal>console</literal> member holds the runtime
+              information and is always <literal>null</literal> in the
+              output of the <command>VBoxManage list vms --long
+              --json</command> command. Disabled network adapters, serial
+              ports and parallel ports only have the
+              <literal>slot</literal> and <literal>enabled</literal>
+              members.
+            </para><para>
+              This option cannot be combined with
+              <option>--details</option>,
+              <option>--machinereadable</option> or
+              <option>--log</option>.
             </para></listitem>
         </varlistentry>
         <varlistentry>
@@ -194,6 +218,17 @@ CPU exec cap:    100%
 groups="/"
 ostype="Windows 10 (64-bit)"
 UUID="1bf3464d-57c6-4d49-92a9-a5cc3816b7e7"
+...</screen>
+    <para>
+      The following example shows the first part of the information as a
+      JSON document:
+    </para>
+<screen>$ VBoxManage showvminfo "Windows 10" --json
+{
+  "id": "1bf3464d-57c6-4d49-92a9-a5cc3816b7e7",
+  "name": "Windows 10",
+  "accessible": true,
+  "state": "PoweredOff",
 ...</screen>
     <para>
       The following example shows the contents of the
