@@ -10,8 +10,18 @@ import java.util.List;
  */
 public record MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
                               Audio audio, List<Adapter> network, String usbController,
-                              List<SharedFolder> sharedFolders)
+                              List<SharedFolder> sharedFolders, List<UsbFilter> usbFilters,
+                              List<SerialPort> serialPorts, RemoteDisplay remoteDisplay, Recording recording)
 {
+    /** Without USB filters, serial ports, remote display or recording (all off). */
+    public MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
+                           Audio audio, List<Adapter> network, String usbController,
+                           List<SharedFolder> sharedFolders)
+    {
+        this(general, system, display, storage, audio, network, usbController, sharedFolders, List.of(), List.of(),
+             RemoteDisplay.OFF, Recording.OFF);
+    }
+
     /** The USB controller value meaning "no USB controller". */
     public static final String USB_NONE = "None";
     /** The boot order value meaning "no device in this position". */
@@ -130,5 +140,44 @@ public record MachineSettings(General general, SystemSettings system, Display di
         {
             this(name, hostPath, writable, autoMount, mountPoint, false);
         }
+    }
+
+    /**
+     * A USB device filter, in the order Main tries them. The ID fields and
+     * port take Main's filter expressions (hex values and ranges, e.g.
+     * "046d" or "0-ff,1a2b"); empty matches anything. remote is "" (any),
+     * "yes" or "no".
+     */
+    public record UsbFilter(String name, boolean active, String vendorId, String productId, String revision,
+                            String manufacturer, String product, String serialNumber, String port, String remote) {}
+
+    /**
+     * Serial port slot (0 is COM1's place). hostMode is a PortMode name
+     * ("Disconnected", "HostPipe", "HostDevice", "RawFile", "TCP"); path is
+     * the pipe, device, file or TCP address; server means VirtualBox
+     * creates the pipe or listens on the port, rather than connecting.
+     */
+    public record SerialPort(long slot, boolean enabled, long irq, long ioAddress, String hostMode, boolean server,
+                             String path) {}
+
+    /** The remote display (VRDE) server. ports is Main's "TCP/Ports" (e.g. "3389" or "5000-5010,5050"). */
+    public record RemoteDisplay(boolean enabled, String ports, String authType, long authTimeoutMs,
+                                boolean multipleConnections)
+    {
+        /** Off, with Main's defaults. */
+        public static final RemoteDisplay OFF = new RemoteDisplay(false, "3389", "Null", 5000, false);
+    }
+
+    /**
+     * Recording of the machine's screens to a WebM file. Like the Qt GUI,
+     * every screen shares the file, size, rate and features; screens says
+     * which monitors are recorded.
+     */
+    public record Recording(boolean enabled, boolean video, boolean audio, String file, long width, long height,
+                            long fps, long videoKbps, List<Boolean> screens)
+    {
+        /** Off, with Main's defaults for one monitor. */
+        public static final Recording OFF = new Recording(false, true, false, "", 1024, 768, 25, 512,
+                                                          List.of(true));
     }
 }

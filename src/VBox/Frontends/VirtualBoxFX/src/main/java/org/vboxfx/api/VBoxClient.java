@@ -26,6 +26,7 @@ import java.util.function.DoubleConsumer;
 
 import org.virtualbox_7_3.AccessMode;
 import org.virtualbox_7_3.AudioControllerType;
+import org.virtualbox_7_3.AuthType;
 import org.virtualbox_7_3.ChipsetType;
 import org.virtualbox_7_3.CleanupMode;
 import org.virtualbox_7_3.ClipboardMode;
@@ -53,6 +54,7 @@ import org.virtualbox_7_3.IExtraDataChangedEvent;
 import org.virtualbox_7_3.IGraphicsAdapter;
 import org.virtualbox_7_3.IGuestOSType;
 import org.virtualbox_7_3.IHost;
+import org.virtualbox_7_3.IHostUSBDevice;
 import org.virtualbox_7_3.IHostNetworkInterface;
 import org.virtualbox_7_3.HostNetworkInterfaceType;
 import org.virtualbox_7_3.IHostOnlyNetwork;
@@ -66,9 +68,17 @@ import org.virtualbox_7_3.INATNetwork;
 import org.virtualbox_7_3.INetworkAdapter;
 import org.virtualbox_7_3.IPlatformProperties;
 import org.virtualbox_7_3.IProgress;
+import org.virtualbox_7_3.IRecordingScreenSettings;
+import org.virtualbox_7_3.IRecordingSettings;
+import org.virtualbox_7_3.ISerialPort;
 import org.virtualbox_7_3.ISession;
 import org.virtualbox_7_3.ISessionStateChangedEvent;
 import org.virtualbox_7_3.ISharedFolder;
+import org.virtualbox_7_3.IUSBDeviceFilter;
+import org.virtualbox_7_3.IUSBDeviceFilters;
+import org.virtualbox_7_3.IVRDEServer;
+import org.virtualbox_7_3.PortMode;
+import org.virtualbox_7_3.RecordingFeature;
 import org.virtualbox_7_3.ISnapshot;
 import org.virtualbox_7_3.IStorageController;
 import org.virtualbox_7_3.ISystemProperties;
@@ -110,6 +120,9 @@ import org.mozilla.xpcom.XPCOMException;
  */
 public final class VBoxClient implements AutoCloseable
 {
+    /** Main's name for the remote display server installed with VirtualBox itself, not by a pack. */
+    public static final String BUILT_IN_VRDP = "Built-in-VBoxVRDP";
+
     private static final long EVENT_POLL_MS = 50;
     private static final long PROGRESS_POLL_MS = 100;
     /** NS_ERROR_NOT_IMPLEMENTED: a feature this host's build does not have. */
@@ -1446,8 +1459,96 @@ public final class VBoxClient implements AutoCloseable
         if (access(m) == SettingsOptions.Access.RUNNING)
             shared.addAll(temporaryFolders(m));
 
+        List<MachineSettings.SerialPort> serial = new ArrayList<>();
+        for (long slot = 0; slot < pp.getSerialPortCount(); slot++)
+        {
+            ISerialPort p = m.getSerialPort(slot);
+            serial.add(new MachineSettings.SerialPort(slot, p.getEnabled(), p.getIRQ(), p.getIOAddress(),
+                                                      p.getHostMode().name(), p.getServer(), text(p.getPath())));
+        }
+
+        IVRDEServer vrde = m.getVRDEServer();
+        MachineSettings.RemoteDisplay remote = new MachineSettings.RemoteDisplay(
+                vrde.getEnabled(), text(vrde.getVRDEProperty("TCP/Ports")), vrde.getAuthType().name(),
+                vrde.getAuthTimeout(), vrde.getAllowMultiConnection());
+
         return new MachineSettings(general, system, display, List.copyOf(storage), sound, List.copyOf(network),
-                                   usbType(m), List.copyOf(shared));
+                                   usbType(m), List.copyOf(shared), usbFilters(m), List.copyOf(serial), remote,
+                                   recording(m));
+    }
+
+    private static String text(String s)
+    {
+        return s == null ? "" : s;
+    }
+
+    private static List<MachineSettings.UsbFilter> usbFilters(IMachine m)
+    {
+        List<MachineSettings.UsbFilter> out = new ArrayList<>();
+        for (IUSBDeviceFilter f : m.getUSBDeviceFilters().getDeviceFilters())
+        {
+            /* Main takes any boolean spelling; the Qt GUI reads these three. */
+            String remote = switch (text(f.getRemote()).toLowerCase())
+            {
+                case "true", "yes", "1" -> "yes";
+                case "false", "no", "0" -> "no";
+                default -> "";
+            };
+            out.add(new MachineSettings.UsbFilter(text(f.getName()), f.getActive(), text(f.getVendorId()),
+                                                  text(f.getProductId()), text(f.getRevision()),
+                                                  text(f.getManufacturer()), text(f.getProduct()),
+                                                  text(f.getSerialNumber()), text(f.getPort()), remote));
+        }
+        return List.copyOf(out);
+    }
+
+    /** Recording as the Qt GUI shows it: the first screen's options, and which screens are recorded. */
+    private static MachineSettings.Recording recording(IMachine m)
+    {
+        IRecordingSettings r = m.getRecordingSettings();
+        List<IRecordingScreenSettings> screens = r.getScreens();
+        if (screens.isEmpty())
+            return MachineSettings.Recording.OFF;
+        IRecordingScreenSettings first = screens.getFirst();
+        List<RecordingFeature> features = first.getFeatures();
+        return new MachineSettings.Recording(r.getEnabled(), features.contains(RecordingFeature.Video),
+                                             features.contains(RecordingFeature.Audio), text(first.getFilename()),
+                                             first.getVideoWidth(), first.getVideoHeight(), first.getVideoFPS(),
+                                             first.getVideoRate(),
+                                             screens.stream().map(IRecordingScreenSettings::getEnabled).toList());
+    }
+
+    /** The host's USB devices, each as a filter that matches only it (as the Qt GUI's "add from device"). */
+    private List<MachineSettings.UsbFilter> hostUsbDevices(IHost host)
+    {
+        List<IHostUSBDevice> devices;
+        try
+        {
+            devices = host.getUSBDevices();
+        }
+        catch (RuntimeException e)
+        {
+            /* No USB support on this host (no proxy service): nothing to offer. */
+            return List.of();
+        }
+        List<MachineSettings.UsbFilter> out = new ArrayList<>();
+        for (IHostUSBDevice d : devices)
+        {
+            String vendor = hex4(d.getVendorId()), product = hex4(d.getProductId());
+            String label = (text(d.getManufacturer()) + " " + text(d.getProduct())).strip();
+            String name = (label.isEmpty() ? "Unknown device " + vendor + ":" + product : label)
+                          + " [" + hex4(d.getRevision()) + "]";
+            out.add(new MachineSettings.UsbFilter(name, true, vendor, product, hex4(d.getRevision()),
+                                                  text(d.getManufacturer()), text(d.getProduct()),
+                                                  text(d.getSerialNumber()), "0x" + hex4(d.getPort()),
+                                                  d.getRemote() ? "yes" : "no"));
+        }
+        return List.copyOf(out);
+    }
+
+    private static String hex4(Integer value)
+    {
+        return String.format("%04X", value == null ? 0 : value & 0xffff);
     }
 
     /**
@@ -1570,7 +1671,26 @@ public final class VBoxClient implements AutoCloseable
                 List.copyOf(vbox.getInternalNetworks()),
                 vbox.getNATNetworks().stream().map(INATNetwork::getNetworkName).toList(),
                 hostOnlyNetworkNames(), new File(m.getSettingsFilePath()).getParent(),
-                names(sp.getSupportedClipboardModes()), names(sp.getSupportedDnDModes()));
+                names(sp.getSupportedClipboardModes()), names(sp.getSupportedDnDModes()),
+                (int) (long) pp.getSerialPortCount(), names(sp.getSupportedPortModes()),
+                List.of("Null", "External", "Guest"), remoteDisplayExtPack(m, sp),
+                names(sp.getSupportedRecordingFeatures()).stream().filter(n -> !n.equals("None")).toList(),
+                hostUsbDevices(host));
+    }
+
+    /**
+     * What would serve the machine's remote display: an extension pack's
+     * name, BUILT_IN_VRDP for the server some builds install themselves,
+     * or "" if there is none.
+     */
+    private String remoteDisplayExtPack(IMachine m, ISystemProperties sp)
+    {
+        String pack = text(m.getVRDEServer().getVRDEExtPack());
+        if (pack.isEmpty())
+            pack = text(sp.getDefaultVRDEExtPack());
+        if (pack.equals(BUILT_IN_VRDP))
+            return pack;
+        return !pack.isEmpty() && vbox.getExtensionPackManager().isExtPackUsable(pack) ? pack : "";
     }
 
     /**
@@ -1667,6 +1787,80 @@ public final class VBoxClient implements AutoCloseable
             }
         }
 
+        if (!before.usbFilters().equals(after.usbFilters()))
+        {
+            /* Like the Qt GUI: the list is replaced as a whole, which keeps its order. */
+            IUSBDeviceFilters filters = sm.getUSBDeviceFilters();
+            for (long i = filters.getDeviceFilters().size(); i > 0; i--)
+                filters.removeDeviceFilter(i - 1);
+            long position = 0;
+            for (MachineSettings.UsbFilter u : after.usbFilters())
+            {
+                IUSBDeviceFilter f = filters.createDeviceFilter(u.name());
+                f.setActive(u.active());
+                f.setVendorId(u.vendorId());
+                f.setProductId(u.productId());
+                f.setRevision(u.revision());
+                f.setManufacturer(u.manufacturer());
+                f.setProduct(u.product());
+                f.setSerialNumber(u.serialNumber());
+                f.setPort(u.port());
+                f.setRemote(switch (u.remote())
+                {
+                    case "yes" -> "1";
+                    case "no" -> "0";
+                    default -> "";
+                });
+                filters.insertDeviceFilter(position++, f);
+            }
+        }
+
+        for (MachineSettings.SerialPort p1 : after.serialPorts())
+        {
+            MachineSettings.SerialPort p0 = before.serialPorts().stream().filter(p -> p.slot() == p1.slot())
+                                                  .findFirst().orElse(null);
+            if (p1.equals(p0))
+                continue;
+            ISerialPort p = sm.getSerialPort(p1.slot());
+            /* Main refuses a mode that needs a path while the path is empty, and an empty path while the mode
+               needs one: so a new path goes in before the mode, and an emptied one after it. */
+            boolean pathChanged = p0 == null || !p0.path().equals(p1.path());
+            boolean pathFirst = !p1.path().isEmpty();
+            if (pathChanged && pathFirst)
+                p.setPath(p1.path());
+            if (p0 == null || p0.server() != p1.server())
+                p.setServer(p1.server());
+            if (p0 == null || p0.irq() != p1.irq())
+                p.setIRQ(p1.irq());
+            if (p0 == null || p0.ioAddress() != p1.ioAddress())
+                p.setIOAddress(p1.ioAddress());
+            if (p0 == null || !p0.hostMode().equals(p1.hostMode()))
+                p.setHostMode(PortMode.valueOf(p1.hostMode()));
+            if (pathChanged && !pathFirst)
+                p.setPath(p1.path());
+            if (p0 == null || p0.enabled() != p1.enabled())
+                p.setEnabled(p1.enabled());
+        }
+
+        MachineSettings.RemoteDisplay v0 = before.remoteDisplay(), v1 = after.remoteDisplay();
+        if (!v0.equals(v1))
+        {
+            IVRDEServer vrde = sm.getVRDEServer();
+            if (!v0.ports().equals(v1.ports()))
+                vrde.setVRDEProperty("TCP/Ports", v1.ports());
+            if (!v0.authType().equals(v1.authType()))
+                vrde.setAuthType(AuthType.valueOf(v1.authType()));
+            if (v0.authTimeoutMs() != v1.authTimeoutMs())
+                vrde.setAuthTimeout(v1.authTimeoutMs());
+            if (v0.multipleConnections() != v1.multipleConnections())
+                vrde.setAllowMultiConnection(v1.multipleConnections());
+            /* Last: on a running machine this starts the server with the settings above. */
+            if (v0.enabled() != v1.enabled())
+                vrde.setEnabled(v1.enabled());
+        }
+
+        writeRecording(sm, before.recording(), after.recording());
+
         /* Temporary folders belong to the console: writeTemporaryFolders. */
         for (MachineSettings.SharedFolder f0 : before.sharedFolders())
             if (!f0.temporary() && !after.sharedFolders().contains(f0))
@@ -1674,6 +1868,45 @@ public final class VBoxClient implements AutoCloseable
         for (MachineSettings.SharedFolder f1 : after.sharedFolders())
             if (!f1.temporary() && !before.sharedFolders().contains(f1))
                 sm.createSharedFolder(f1.name(), f1.hostPath(), f1.writable(), f1.autoMount(), f1.mountPoint());
+    }
+
+    /**
+     * Writes the recording settings to every screen, as the Qt GUI does.
+     * Only what changed is set: an unset file name stands for Main's default,
+     * one per screen. Recording itself is switched last, since Main refuses
+     * option changes to a running machine that is recording.
+     */
+    private static void writeRecording(IMachine sm, MachineSettings.Recording r0, MachineSettings.Recording r1)
+    {
+        if (r0.equals(r1))
+            return;
+        IRecordingSettings rs = sm.getRecordingSettings();
+        List<RecordingFeature> features = new ArrayList<>();
+        if (r1.video())
+            features.add(RecordingFeature.Video);
+        if (r1.audio())
+            features.add(RecordingFeature.Audio);
+        for (IRecordingScreenSettings screen : rs.getScreens())
+        {
+            int id = (int) (long) screen.getId();
+            if (!r0.file().equals(r1.file()))
+                screen.setFilename(r1.file());
+            if (r0.width() != r1.width())
+                screen.setVideoWidth(r1.width());
+            if (r0.height() != r1.height())
+                screen.setVideoHeight(r1.height());
+            if (r0.fps() != r1.fps())
+                screen.setVideoFPS(r1.fps());
+            if (r0.videoKbps() != r1.videoKbps())
+                screen.setVideoRate(r1.videoKbps());
+            if (r0.video() != r1.video() || r0.audio() != r1.audio())
+                screen.setFeatures(features);
+            boolean on = id < r1.screens().size() && r1.screens().get(id);
+            if (screen.getEnabled() != on)
+                screen.setEnabled(on);
+        }
+        if (r0.enabled() != r1.enabled())
+            rs.setEnabled(r1.enabled());
     }
 
     /**

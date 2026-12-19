@@ -8,6 +8,10 @@ import java.util.Map;
  * supports, the host's limits and networks, and how much of it can be edited
  * now (access, with accessNote saying why when not everything can).
  * Enum choices are Main constant names, as in MachineSettings.
+ * remoteDisplayExtPack is the extension pack that provides the remote display
+ * server, empty when none is installed; recordingFeatures is empty when this
+ * build cannot record; hostUsbDevices are the host's USB devices as filters
+ * that match each one exactly.
  */
 public record SettingsOptions(Access access, String accessNote, String architecture,
                               long minMemoryMb, long maxMemoryMb, long hostMemoryMb,
@@ -20,7 +24,9 @@ public record SettingsOptions(Access access, String accessNote, String architect
                               List<String> bridgedInterfaces, List<String> hostOnlyInterfaces,
                               List<String> internalNetworks, List<String> natNetworks,
                               List<String> hostOnlyNetworks, String machineFolder,
-                              List<String> clipboardModes, List<String> dndModes)
+                              List<String> clipboardModes, List<String> dndModes, int serialPorts,
+                              List<String> portModes, List<String> authTypes, String remoteDisplayExtPack,
+                              List<String> recordingFeatures, List<MachineSettings.UsbFilter> hostUsbDevices)
 {
     /**
      * What Main lets a settings session change in the machine's current state.

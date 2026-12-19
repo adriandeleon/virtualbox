@@ -297,8 +297,11 @@ public final class DevCapture
         }));
     }
 
-    private static final List<String> SETTINGS_SECTIONS = List.of("General", "System", "Display", "Storage",
-                                                                  "Audio", "Network", "USB", "Shared Folders");
+    /** Sections to capture; "Display/Recording" is a tab of a section. */
+    private static final List<String> SETTINGS_SECTIONS = List.of("General", "System", "Display",
+                                                                  "Display/Remote Display", "Display/Recording",
+                                                                  "Storage", "Audio", "Network", "Serial Ports",
+                                                                  "USB", "Shared Folders");
 
     private static void captureSections(SettingsDialog dialog, String prefix, List<String> sections, int i)
     {
@@ -310,7 +313,7 @@ public final class DevCapture
         dialog.showSection(sections.get(i));
         pause(800, () ->
         {
-            String file = sections.get(i).toLowerCase().replace(' ', '-');
+            String file = sections.get(i).toLowerCase().replace(' ', '-').replace('/', '-');
             write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-settings-" + file + ".png");
             captureSections(dialog, prefix, sections, i + 1);
         });

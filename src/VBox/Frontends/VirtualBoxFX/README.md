@@ -129,7 +129,8 @@ launches the existing Qt `VirtualBoxVM` window via
     permanent*);
   - saved: the name, the description, each adapter's attachment, network
     and cable, Live CD/DVD, audio input and output.
-  - Pages that cannot change at all (System, Display, USB; Shared Folders
+  - Pages and parts that cannot change (System, Display's Screen tab, the
+    USB controller, Serial Ports; Recording while running; Shared Folders
     with a saved state) say so and are greyed out. `SettingsCheck.
     lockedChanges` is the check behind the disabled controls.
   - A running machine is saved through a shared lock on its session, as
@@ -143,6 +144,36 @@ launches the existing Qt `VirtualBoxVM` window via
     those two are set last. Should drag and drop be refused after the
     clipboard was taken, the rest is kept, as Main saved it, and the error
     says so.
+- **USB filters, serial ports, remote display, recording** (Phase 11), as
+  the Qt GUI's pages:
+  - USB: *Device filters* under the controller, with an *Active* box,
+    *Add* (*New Filter N*), *Add from Device* (a host device's IDs,
+    names, serial number and port), *Edit…* (every field, and *Remote*:
+    any, yes, no), move up and down (filters are tried in order), and
+    *Remove*. They change in any state: Main applies them to a running
+    machine at once. ID, revision and port fields are checked against
+    Main's own parser (`USBFilter.cpp`), not the Qt GUI's pattern: one
+    hexadecimal number up to FFFF, or expressions joined by `|`, in which
+    numbers are decimal, `0x` hexadecimal or `0` octal. Qt's pattern lets
+    `0-ff` and `1,2,3` through; Main refuses both, and a debug VBoxSVC
+    stops on an assertion for `0-ff`.
+  - Serial Ports (powered off only, as in Qt): a tab per port; COM1–COM4
+    or a user-defined IRQ and I/O port; the mode (disconnected, host pipe,
+    host device, raw file, TCP); *Connect to an existing pipe or socket*
+    for a pipe or TCP; and the path or address. Checked as in Qt: IRQs and
+    I/O ports differ, paths differ, and every connected port has one. Main
+    refuses a mode that needs a path while the path is empty, so a new path
+    is set before the mode and an emptied one after it.
+  - Display is now three tabs. *Remote Display*: on or off, ports (lists
+    and ranges), authentication, timeout, multiple connections; in any
+    state (Main restarts a running machine's server). It says what
+    serves it: an extension pack, the server installed with VirtualBox
+    (Main's `Built-in-VBoxVRDP`), or none. *Recording*: on or off,
+    video and/or audio, file, frame size, frame rate, video bitrate,
+    screens; when powered off or saved. Main refuses screen settings while
+    a machine records, and FX does not start or stop recording on a
+    running machine yet. Main adds `-screenN.webm` to the file name, one
+    file per screen; the tab says so.
   - A problem the machine already had when the dialog opened (say, a
     device twice in the boot order) does not block saving when the page it
     is on is locked: it cannot be put right there.
@@ -455,6 +486,44 @@ Not tested by hand: typing in the search field and using the menus (the
 same methods were called), and Rename or Ungroup being disabled while a
 machine in the group runs (Main's refusal was tested in Phase 5).
 
+Phase 11 (2026-12-18), driven through `VBoxClient` from a separate test
+program on a test machine `fxp11-Vm` made by VBoxManage (no disk, NAT,
+OHCI USB, audio with the null driver), powered off, then started headless,
+then with its state saved. Every filter matched vendor `FFFE`, which no
+real device uses, so no host device was captured. The dialog was rendered
+running and saved, light and dark:
+
+| Check | Result |
+|---|---|
+| Powered off: one save with two filters (one an expression, `0x0-0xff\|0x1A2B`), three serial ports (raw file, host pipe, TCP), remote display on `5999,6001-6003` with external authentication, recording video to `rec.webm` at 640×480 | Read back equal, in Main's own forms: a one-number field as 4-digit lower-case hex (`0xFFFE` → `fffe`), the file as `rec-screen0.webm`; all in the settings file |
+| One port's path emptied (back to disconnected), another's set (pipe → raw file), in one save | Read back equal |
+| Filters reordered, recording with audio | Read back in the new order |
+| A save with vendor ID `10000` (and serial, remote display, recording changes) | Main refuses ("The Vendor ID value '10000' is too big (max 0xFFFF)"); everything reads back as before, filters included |
+| Running: two filters, remote display port, authentication and timeout | Read back equal; still running |
+| Remote display turned on while running | Taken; the machine's log shows "VRDP: TCP server listening on port 5998", and "TCP server closed" when turned off again |
+| A serial port turned on while running (with the filters cleared) | Locked by the dialog; Main refuses ("not mutable (state is Running)"); the filters read back as before |
+| Recording turned on while running | Locked by the dialog |
+| Saved: a filter, remote display settings, recording on | Read back equal; still saved |
+| Settings rendered for a running / saved machine | Serial Ports and the Screen tab locked; Recording locked while running and open when saved; filters and Remote Display open in both |
+| `mvn test` | 56 tests pass (3 new) |
+
+The first run found two bugs, fixed before the results above:
+- **USB filter fields.** The check used the Qt GUI's pattern, which lets
+  `0-ff` through. Main reads numbers in a range as decimal and finds no
+  digits. On this debug build VBoxSVC then stopped on `AssertRC` in
+  `USBDeviceFilter::i_usbFilterFieldFromString` (`VERR_NO_DIGITS`). Nothing
+  was saved, and VBoxSVC started again on the next call. The check now
+  follows Main's parser.
+- **Remote display.** The note said no server was installed: this build
+  has the built-in one, which Main names `Built-in-VBoxVRDP`, not an
+  extension pack.
+
+Not tested by hand: the dialog's controls themselves (the same
+`VBoxClient` call was made with the settings they produce); *Add from
+Device* (the 20 host devices are listed, but saving one on a running
+machine would capture a real device); a recording actually made; pipes,
+devices or sockets used by a guest; a machine with more than one screen.
+
 Phase 10 (2026-12-18), driven through `VBoxClient` from a separate test
 program on a test machine `fxp10-Vm` made by VBoxManage (SATA with a 64 MB
 disk, an empty IDE optical drive, NAT, audio with the null driver, no USB,
@@ -576,12 +645,18 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
 - Settings not yet: changing a controller's bus (Qt can), a new disk's
   format or fixed size, choosing a disk from the media list rather than
-  a file, host drives (passthrough), bandwidth groups, serial ports, USB
-  device filters, remote display, recording, disk encryption, CPU and
-  acceleration details. While a machine runs: hot-plugging disks and
-  CPUs, forcing a disc out of a drive the guest has locked (Main's error
-  is shown; Qt asks whether to force it), and the settings this dialog
-  has no page for (remote display, recording, USB filters).
+  a file, host drives (passthrough), bandwidth groups, disk encryption,
+  CPU and acceleration details, a serial port's UART type, a USB filter's
+  masked interfaces, recording limits (time, size) and per-screen
+  options, remote display properties other than the ports. While a
+  machine runs: hot-plugging disks and CPUs, forcing a disc out of a
+  drive the guest has locked (Main's error is shown; Qt asks whether to
+  force it), and starting or stopping recording (Qt does).
+- Main: a USB filter field with no digits where a number is expected
+  (`0-ff`, `zz`) makes a debug VBoxSVC stop on an assertion, and a
+  release one answer "Encountered unexpected status VERR_NO_DIGITS".
+  `i_usbFilterFieldFromString` could report it like an invalid
+  expression. The Qt GUI's field pattern lets such values through.
 - Tools not yet: copying optical or floppy images, a VMDK split into 2 GB
   files, resizing while copying, NAT port forwarding and IPv6, host-only
   networks on macOS (`IHostOnlyNetwork`), installing extension packs (it
