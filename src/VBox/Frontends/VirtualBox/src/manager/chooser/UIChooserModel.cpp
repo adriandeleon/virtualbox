@@ -1009,9 +1009,13 @@ void UIChooserModel::setCurrentMachineItem(const QUuid &uId)
                                                  UIChooserItemSearchFlag_Machine |
                                                  UIChooserItemSearchFlag_ExactId);
 
-    /* Select item if exists: */
+    /* Select item if exists, opening its parent group(s) first,
+     * since items in closed groups are not navigable and can't be selected: */
     if (pItem)
+    {
+        pItem->makeSureItsVisible();
         setSelectedItem(pItem);
+    }
 }
 
 void UIChooserModel::setCurrentDragObject(QDrag *pDragObject)
