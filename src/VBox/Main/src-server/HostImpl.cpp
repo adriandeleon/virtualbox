@@ -1668,9 +1668,15 @@ HRESULT Host::insertUSBDeviceFilter(ULONG aPosition,
         return setError(E_INVALIDARG,
                         tr("The given USB device filter is already in the list"));
 
-    /* iterate to the position... */
-    USBDeviceFilterList::iterator itPos = m->llUSBDeviceFilters.begin();
-    std::advance(itPos, aPosition);
+    /* iterate to the position (append if it is past the end of the list)... */
+    USBDeviceFilterList::iterator itPos;
+    if (aPosition < m->llUSBDeviceFilters.size())
+    {
+        itPos = m->llUSBDeviceFilters.begin();
+        std::advance(itPos, aPosition);
+    }
+    else
+        itPos = m->llUSBDeviceFilters.end();
     /* ...and insert */
     m->llUSBDeviceFilters.insert(itPos, pFilter);
     pFilter->mInList = true;
