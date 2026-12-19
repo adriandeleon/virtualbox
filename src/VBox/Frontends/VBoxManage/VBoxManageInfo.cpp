@@ -1230,7 +1230,7 @@ HRESULT showVMInfo(ComPtr<IVirtualBox> pVirtualBox,
     SHOW_ULONG_PROP(       machine, MemorySize,                 "memory",               Info::tr("Memory size:"),     "MB");
     SHOW_BOOLEAN_PROP(     machine, PageFusionEnabled,          "pagefusion",           Info::tr("Page Fusion:"));
     ComPtr<IGraphicsAdapter> pGraphicsAdapter;
-    machine->COMGETTER(GraphicsAdapter)(pGraphicsAdapter.asOutParam());
+    CHECK_ERROR2I_RET(machine, COMGETTER(GraphicsAdapter)(pGraphicsAdapter.asOutParam()), hrcCheck);
     SHOW_ULONG_PROP(pGraphicsAdapter, VRAMSize,                 "vram",                 Info::tr("VRAM size:"),       "MB");
     SHOW_ULONG_PROP(       machine, CPUExecutionCap,            "cpuexecutioncap",      Info::tr("CPU exec cap:"),    "%");
     SHOW_STRING_PROP_MAJ(  machine, CPUProfile,                 "cpu-profile",          Info::tr("CPUProfile:"),      "host", 6);
@@ -1698,7 +1698,7 @@ HRESULT showVMInfo(ComPtr<IVirtualBox> pVirtualBox,
                     {
                         Bstr strNetwork;
                         ComPtr<INATEngine> engine;
-                        nic->COMGETTER(NATEngine)(engine.asOutParam());
+                        CHECK_ERROR2I_RET(nic, COMGETTER(NATEngine)(engine.asOutParam()), hrcCheck);
                         engine->COMGETTER(Network)(strNetwork.asOutParam());
                         com::SafeArray<BSTR> forwardings;
                         engine->COMGETTER(Redirects)(ComSafeArrayAsOutParam(forwardings));
@@ -2401,10 +2401,9 @@ HRESULT showVMInfo(ComPtr<IVirtualBox> pVirtualBox,
     {
         const char *psz = details == VMINFO_MACHINEREADABLE ? "unknown" : Info::tr("Unknown");
         ComPtr<IClipboardSettings> clipboard;
-        hrc = machine->COMGETTER(Clipboard)(clipboard.asOutParam());
+        CHECK_ERROR2I_RET(machine, COMGETTER(Clipboard)(clipboard.asOutParam()), hrcCheck);
         ClipboardMode_T enmMode = ClipboardMode_Disabled;
-        if (SUCCEEDED(hrc))
-            hrc = clipboard->COMGETTER(Mode)(&enmMode);
+        hrc = clipboard->COMGETTER(Mode)(&enmMode);
         if (SUCCEEDED(hrc))
         {
             switch (enmMode)
@@ -3324,16 +3323,34 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
         else
             details = VMINFO_STANDARD;
 
-        /* open an existing session for the VM */
-        CHECK_ERROR(machine, LockMachine(a->session, LockType_Shared));
+        /*
+         * Only join the session of the VM process if there is one, i.e. when the
+         * VM is online, as that is needed for accessing the console.
+         *
+         * Don't lock the machine otherwise: LockType_Shared gives the first caller
+         * the write lock, and when it unlocks again the session machine vanishes
+         * under all the others sharing it, e.g. other showvminfo instances.
+         */
+        MachineState_T enmState = MachineState_Null;
+        CHECK_ERROR(machine, COMGETTER(State)(&enmState));
         if (SUCCEEDED(hrc))
         {
-            /* get the session machine */
-            CHECK_ERROR(a->session, COMGETTER(Machine)(machine.asOutParam()));
-            if (SUCCEEDED(hrc))
-                hrc = showVMInfo(a->virtualBox, machine, a->session, details);
+            if (enmState >= MachineState_FirstOnline && enmState <= MachineState_LastOnline)
+            {
+                CHECK_ERROR(machine, LockMachine(a->session, LockType_Shared));
+                if (SUCCEEDED(hrc))
+                {
+                    /* get the session machine */
+                    CHECK_ERROR(a->session, COMGETTER(Machine)(machine.asOutParam()));
+                    if (SUCCEEDED(hrc))
+                        hrc = showVMInfo(a->virtualBox, machine, a->session, details);
 
-            CHECK_ERROR(a->session, UnlockMachine());
+                    /* Ignore the status, the session is closed already if the VM just terminated. */
+                    a->session->UnlockMachine();
+                }
+            }
+            else
+                hrc = showVMInfo(a->virtualBox, machine, NULL /*pSession*/, details);
         }
     }
 
