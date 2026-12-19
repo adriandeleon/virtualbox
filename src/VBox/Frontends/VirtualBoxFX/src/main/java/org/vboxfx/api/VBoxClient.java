@@ -65,7 +65,10 @@ import org.virtualbox_7_3.IMachineStateChangedEvent;
 import org.virtualbox_7_3.IMedium;
 import org.virtualbox_7_3.IMediumAttachment;
 import org.virtualbox_7_3.INATNetwork;
+import org.virtualbox_7_3.INATEngine;
 import org.virtualbox_7_3.INetworkAdapter;
+import org.virtualbox_7_3.NetworkAdapterPromiscModePolicy;
+import org.virtualbox_7_3.NATProtocol;
 import org.virtualbox_7_3.IPlatformProperties;
 import org.virtualbox_7_3.IProgress;
 import org.virtualbox_7_3.IRecordingScreenSettings;
@@ -413,6 +416,7 @@ public final class VBoxClient implements AutoCloseable
                     writeSettings(sm, before, after, created);
                     if (running)
                         addTemporaryFolders(console, before.sharedFolders(), after.sharedFolders(), undo);
+                    writePortForwards(sm, before.network(), after.network(), running ? undo : null);
                     /* On a running machine Main saves the settings as soon as the clipboard or drag-and-drop
                        mode changes, which commits every change made so far; so these come last, and
                        anything refused before them can still be rolled back. */
@@ -1449,7 +1453,8 @@ public final class VBoxClient implements AutoCloseable
             NetworkAttachmentType att = n.getAttachmentType();
             network.add(new MachineSettings.Adapter(slot, n.getEnabled(), att.name(), networkName(n, att),
                                                     n.getAdapterType().name(), n.getMACAddress(),
-                                                    n.getCableConnected()));
+                                                    n.getCableConnected(), n.getPromiscModePolicy().name(),
+                                                    portForwards(n.getNATEngine())));
         }
 
         List<MachineSettings.SharedFolder> shared = new ArrayList<>();
@@ -1765,6 +1770,8 @@ public final class VBoxClient implements AutoCloseable
                 n.setMACAddress(n1.mac());
             if (n0 == null || n0.cableConnected() != n1.cableConnected())
                 n.setCableConnected(n1.cableConnected());
+            if (n0 == null || !n0.promiscuous().equals(n1.promiscuous()))
+                n.setPromiscModePolicy(NetworkAdapterPromiscModePolicy.valueOf(n1.promiscuous()));
             if (n0 == null || n0.enabled() != n1.enabled())
                 n.setEnabled(n1.enabled());
         }
@@ -1907,6 +1914,66 @@ public final class VBoxClient implements AutoCloseable
         }
         if (r0.enabled() != r1.enabled())
             rs.setEnabled(r1.enabled());
+    }
+
+    /** The NAT engine's rules; Main gives each as "name,protocol,host IP,host port,guest IP,guest port". */
+    private static List<MachineSettings.PortForward> portForwards(INATEngine nat)
+    {
+        List<MachineSettings.PortForward> out = new ArrayList<>();
+        for (String r : nat.getRedirects())
+        {
+            /* A name cannot hold a comma (Main refuses one), so six fields, the IPs possibly empty. */
+            String[] f = r.split(",", -1);
+            if (f.length != 6)
+                continue;
+            String protocol = Integer.parseInt(f[1]) == NATProtocol.UDP.value() ? "UDP" : "TCP";
+            out.add(new MachineSettings.PortForward(f[0], protocol, f[2], Integer.parseInt(f[3]), f[4],
+                                                    Integer.parseInt(f[5])));
+        }
+        return out;
+    }
+
+    /**
+     * Brings each adapter's NAT rules from before to after: a changed rule is
+     * removed and added again. Removals go first, so a rule can take over a
+     * name or host port another gives up. Main passes each change to a
+     * running machine at once, which discardSettings cannot take back; so
+     * with undo (a running machine) each change adds its opposite, for the
+     * caller to run if the save fails.
+     */
+    private static void writePortForwards(IMachine sm, List<MachineSettings.Adapter> before,
+                                          List<MachineSettings.Adapter> after, List<Runnable> undo)
+    {
+        for (MachineSettings.Adapter n1 : after)
+        {
+            List<MachineSettings.PortForward> r0 = before.stream().filter(n -> n.slot() == n1.slot())
+                                                         .findFirst().map(MachineSettings.Adapter::portForwards)
+                                                         .orElse(List.of());
+            List<MachineSettings.PortForward> r1 = n1.portForwards();
+            if (r0.equals(r1))
+                continue;
+            INATEngine nat = sm.getNetworkAdapter(n1.slot()).getNATEngine();
+            for (MachineSettings.PortForward r : r0)
+                if (!r1.contains(r))
+                {
+                    nat.removeRedirect(r.name());
+                    if (undo != null)
+                        undo.add(() -> addRedirect(nat, r));
+                }
+            for (MachineSettings.PortForward r : r1)
+                if (!r0.contains(r))
+                {
+                    addRedirect(nat, r);
+                    if (undo != null)
+                        undo.add(() -> nat.removeRedirect(r.name()));
+                }
+        }
+    }
+
+    private static void addRedirect(INATEngine nat, MachineSettings.PortForward r)
+    {
+        nat.addRedirect(r.name(), NATProtocol.valueOf(r.protocol()), r.hostIp(), r.hostPort(), r.guestIp(),
+                        r.guestPort());
     }
 
     /**

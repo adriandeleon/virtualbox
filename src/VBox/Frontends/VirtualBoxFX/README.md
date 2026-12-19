@@ -174,6 +174,27 @@ launches the existing Qt `VirtualBoxVM` window via
     a machine records, and FX does not start or stop recording on a
     running machine yet. Main adds `-screenN.webm` to the file name, one
     file per screen; the tab says so.
+- **Network: promiscuous mode and port forwarding** (Phase 12), as the
+  Qt GUI's *Advanced* part of an adapter:
+  - *Promiscuous mode* (Deny, Allow VMs, Allow All) for every attachment
+    but NAT, Generic and Not attached, as in Qt; in any state.
+  - *Port Forwarding…* (NAT only) opens the adapter's rules: name,
+    protocol, host IP and port, guest IP and port, with *Add* (*Rule N*),
+    *Copy*, *Edit…* and *Remove*. Problems show in that dialog as the
+    rules are edited, and again in Settings, where they block Save. The
+    checks are Qt's (`UIPortForwardingTable::validate`: ports 1–65535,
+    IPs empty or literal IPv4 or IPv6, different names, no two rules on
+    one protocol, host port and host IP) plus Main's refusal of a comma in
+    a name. In any state: Main passes each rule to a running machine's NAT
+    at once.
+  - Changed and removed rules are removed first, then new and changed ones
+    added, so a rule can take a name or host port another gives up in the
+    same save. On a running machine, if Main refuses the save, the rule
+    changes already made are undone through the NAT engine before
+    `discardSettings`, so the running NAT is put back as well.
+  - Rules belong to the adapter's NAT engine whatever it is attached to,
+    and are kept when it is attached to something else, as Main and Qt
+    keep them. Main returns them sorted by name.
   - A problem the machine already had when the dialog opened (say, a
     device twice in the boot order) does not block saving when the page it
     is on is locked: it cannot be put right there.
@@ -486,6 +507,29 @@ Not tested by hand: typing in the search field and using the menus (the
 same methods were called), and Rename or Ungroup being disabled while a
 machine in the group runs (Main's refusal was tested in Phase 5).
 
+Phase 12 (2026-12-18), driven through `VBoxClient` from a separate test
+program on a test machine `fxp12-Vm` made by VBoxManage (NAT, no disk),
+powered off; the dialog was rendered light and dark with three rules made
+by VBoxManage and adapter 2 on an internal network with *Allow VMs*:
+
+| Check | Result |
+|---|---|
+| One save: three rules (TCP on `127.0.0.1`, UDP to a guest IP, TCP on `::1`), adapter 2 *Allow VMs* | Read back equal (rules sorted by name); all in the settings file |
+| One save: a rule renamed, a rule moved to the host port another gave up, one removed | Read back equal |
+| A rule named `a,b` and a promiscuous change in one save | FX reports the name; Main refuses ("',' - invalid character in NAT rule name"); everything reads back as before |
+| Back to the start | Read back equal |
+| Settings rendered | *Promiscuous mode* greyed for NAT, "3 rules" by *Port Forwarding…*, the rules dialog lists the three; an untouched dialog writes nothing |
+| `mvn test` | 58 tests pass (2 new) |
+
+Not yet tested on a running or saved machine (the rules reaching a running
+NAT, checked with `ss`, and the undo after a refused save): the vboxdrv
+modules loaded on this host came from another build at the time, so
+neither this checkout's debug nor release build could start a machine
+(`VERR_GVM_MISMATCH_VMCPU_SIZE`). The test machine ran on its own VBoxSVC
+(`VBOX_USER_HOME` and `VBOX_IPC_SOCKETID` of its own) once another
+session's VBoxSVC was running. Also not tested by hand: the dialog's
+controls themselves.
+
 Phase 11 (2026-12-18), driven through `VBoxClient` from a separate test
 program on a test machine `fxp11-Vm` made by VBoxManage (no disk, NAT,
 OHCI USB, audio with the null driver), powered off, then started headless,
@@ -648,15 +692,15 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   a file, host drives (passthrough), bandwidth groups, disk encryption,
   CPU and acceleration details, a serial port's UART type, a USB filter's
   masked interfaces, recording limits (time, size) and per-screen
-  options, remote display properties other than the ports. While a
+  options, remote display properties other than the ports, a Generic
+  attachment's driver properties. While a
   machine runs: hot-plugging disks and CPUs, forcing a disc out of a
   drive the guest has locked (Main's error is shown; Qt asks whether to
   force it), and starting or stopping recording (Qt does).
 - Main: a USB filter field with no digits where a number is expected
-  (`0-ff`, `zz`) makes a debug VBoxSVC stop on an assertion, and a
-  release one answer "Encountered unexpected status VERR_NO_DIGITS".
-  `i_usbFilterFieldFromString` could report it like an invalid
-  expression. The Qt GUI's field pattern lets such values through.
+  (`0-ff`, `zz`) made a debug VBoxSVC stop on an assertion; fixed in
+  fork PR #61 (merged into `main`, not yet into this branch). The Qt
+  GUI's field pattern still lets such values through.
 - Tools not yet: copying optical or floppy images, a VMDK split into 2 GB
   files, resizing while copying, NAT port forwarding and IPv6, host-only
   networks on macOS (`IHostOnlyNetwork`), installing extension packs (it
