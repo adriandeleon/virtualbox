@@ -226,5 +226,11 @@ public record MachineSettings(General general, SystemSettings system, Display di
         /** Off, with Main's defaults for one monitor. */
         public static final Recording OFF = new Recording(false, true, false, "", 1024, 768, 25, 512,
                                                           List.of(true));
+
+        /** The same options, on or off. */
+        public Recording withEnabled(boolean on)
+        {
+            return new Recording(on, video, audio, file, width, height, fps, videoKbps, screens);
+        }
     }
 }

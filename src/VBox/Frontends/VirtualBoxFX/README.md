@@ -124,27 +124,26 @@ launches the existing Qt `VirtualBoxVM` window via
   checks):
   - running or paused: the description, shared clipboard and drag and
     drop, each adapter's attachment, network and cable, the disc or floppy
-    in a drive, Live CD/DVD, audio input and output, and shared folders,
+    in a drive, Live CD/DVD, hot-pluggable disks and drives, recording (see
+    Phase 15), audio input and output, and shared folders,
     which can also be *temporary* (shared only until the machine powers
     off, `IConsole::createSharedFolder`, as the Qt GUI's unticked *Make
     permanent*);
   - saved: the name, the description, each adapter's attachment, network
     and cable, Live CD/DVD, audio input and output.
   - Pages and parts that cannot change (System but the execution cap, Display's Screen tab, the
-    USB controller, Serial Ports; Recording while running; Shared Folders
-    with a saved state) say so and are greyed out. `SettingsCheck.
+    USB controller, Serial Ports; Shared Folders with a saved state) say so and are greyed out. `SettingsCheck.
     lockedChanges` is the check behind the disabled controls.
   - A running machine is saved through a shared lock on its session, as
     the Qt GUI does, so each change reaches the running machine. If Main
-    refuses any change, temporary folders are put back and the rest is
-    discarded. If the machine was started or stopped while the dialog was
+    refuses any change, temporary folders and discs are put back and the
+    rest is discarded. If the machine was started or stopped while the dialog was
     open, nothing is written and the Activity panel says why.
-  - Main saves a running machine's settings the moment its clipboard or
-    drag-and-drop mode changes (`Machine::i_onSettingsChanged`, "@todo why
-    is this required?"), which commits every change made before it. So
-    those two are set last. Should drag and drop be refused after the
-    clipboard was taken, the rest is kept, as Main saved it, and the error
-    says so.
+  - Main saves a running machine's settings the moment its execution cap,
+    clipboard or drag-and-drop mode changes ("@todo why is this
+    required?"), which commits every change made before it. So those three
+    are set last. Should one be refused after another was taken, the rest
+    is kept, as Main saved it, and the error says so.
 - **USB filters, serial ports, remote display, recording** (Phase 11), as
   the Qt GUI's pages:
   - USB: *Device filters* under the controller, with an *Active* box,
@@ -171,10 +170,30 @@ launches the existing Qt `VirtualBoxVM` window via
     serves it: an extension pack, the server installed with VirtualBox
     (Main's `Built-in-VBoxVRDP`), or none. *Recording*: on or off,
     video and/or audio, file, frame size, frame rate, video bitrate,
-    screens; when powered off or saved. Main refuses screen settings while
-    a machine records, and FX does not start or stop recording on a
-    running machine yet. Main adds `-screenN.webm` to the file name, one
+    screens. Main adds `-screenN.webm` to the file name, one
     file per screen; the tab says so.
+- **Recording, hot-plugging and locked discs while a machine runs**
+  (Phase 15):
+  - *Machine > Start Recording* / *Stop Recording* (also in the context
+    menu) records now, with the options in Settings. Whether the machine
+    records at its next start does not change. VirtualBox overwrites the
+    file of an earlier recording, so FX asks first. The menu asks Main
+    each time it opens: the manager gets no event for recording.
+  - *Enable recording* in Settings starts or stops it on saving and keeps
+    it for the next start, as in the Qt GUI. While it is on, Main takes no
+    other recording option from a running machine, so they are greyed.
+  - Storage: add and remove disks (new or existing) and optical drives on
+    SATA and USB controllers with a free port, as Main's
+    `getStorageControllerHotplugCapable` allows; only hot-pluggable
+    devices can go. Controllers, slots and the SSD flag stay fixed.
+  - Hot-plugging and the start or stop of a recording come after everything
+    else is saved, each saved by itself (`VBoxClient.liveSteps`): detaching
+    a disk attached in the same session leaves Main believing that the
+    machine uses it, so it could not be undone. If one fails the others
+    are still done, and the error names it and says the rest was saved.
+  - A disc the guest has locked (`VERR_PDM_MEDIA_LOCKED`): nothing is
+    saved, and FX asks whether to force it, as the Qt GUI does. *Force*
+    saves everything again with that drive forced.
 - **Network: promiscuous mode and port forwarding** (Phase 12), as the
   Qt GUI's *Advanced* part of an adapter:
   - *Promiscuous mode* (Deny, Allow VMs, Allow All) for every attachment
@@ -384,6 +403,7 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    NewVmSpec / MachineSettings / SettingsOptions / MediumInfo /
                    MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
                    CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
+                   RecordingState / MediumLockedException /
                    GlobalPreferences / LogFile / LogText / IsoInfo /
                    UnattendedSpec
                    are plain values for the UI.
@@ -412,6 +432,44 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 15 (2026-12-19), driven through `VBoxClient` from separate test
+programs on a machine `fxp15run` made by VBoxManage (64 MB, NAT, SATA with
+four ports, an ISO in an IDE drive), running headless with the native API
+engine on its own VBoxSVC. It boots a 512-byte floppy that keeps locking the
+optical drive, as a guest OS does; the settings pages, the question and the
+Machine menu were rendered light and dark:
+
+| Check | Result |
+|---|---|
+| Recording started from the menu's call, a setting saved meanwhile, stopped | Records throughout; never saved as on; a VP8 WebM file. Starting twice: Main's "Recording already started" |
+| Settings: recording on with another file, 640 × 480, 10 fps; then off | Starts and stops on saving; read back; saved as on, then off |
+| Settings: recording to a folder that does not exist | "Recording could not be started: …", the other changes saved, recording saved as off |
+| Enabled, stopped for now, then other options | The dialog reports it and Main refuses; off and on again takes them; the next start records by itself |
+| Hot-plug: a new disk on port 1 and a drive on port 3 in one save; the disk off, then on port 2 | Read back, hot-pluggable; the machine's log shows both. With and without a snapshot |
+| Remove the disk attached when off | The dialog reports it; Main refuses; nothing changes |
+| Add a disk whose file is missing; a new disk on a port that does not exist | The error names it, the rest is saved; the new disk's file is deleted, and its name works again |
+| Remove all, then delete the new disks | Deleted: no machine uses them |
+| Change the disc while the guest has locked it | Refused, nothing saved; forced, the machine has the new disc; forced eject too |
+| Refused last (cap 200), after a forced disc and a new port rule | All settings as before; the machine has its old disc, and `ss` shows the old rule's port listening and the new one's closed |
+| Drag and drop refused after the cap was taken | The rest kept, in the settings and the machine, a new disk in the same save included; the error says so |
+| Phase 12: rule and *Allow All* on the running machine; another rule with a saved state, then started | Listening within moments (`ss`); read back; after the start the new rule listens, the old one does not |
+| Phase 13: cap 50 while running | Read back; still running |
+| Phase 14: snapshot while running, renamed while running | Marked online; its screenshot is shown; read back |
+| In the app: new disk, new drive and another disc, *Save*, *Force* | Question shown; saved; read back; an untouched dialog writes nothing |
+| `mvn test` | 67 tests pass (2 new) |
+
+The first run of the last-refused check failed: the settings kept the
+refused changes while the machine had been put back. Main had saved them
+when the cap was set, and setting the old cap again saved them once more.
+The cap is now set after everything that can be undone.
+
+Not tested: USB controllers (hot-plugging was tested on SATA), a guest OS
+noticing the disk, recording sound, several screens, and by hand, the
+*Replace the earlier recording?* question. `ffprobe` finds a single video
+packet in these recordings of a few seconds, and the same in one made with
+VBoxManage. Once, stopping such a recording stopped the whole machine: see
+the `WebMWriter` assertion under Open questions.
 
 Debian 13, dev build 7.2.97 r175268, JDK 25, JavaFX 27.0.1, AtlantaFX 3.0.0.
 
@@ -590,9 +648,8 @@ Clone dialog from a snapshot were rendered light and dark:
 | Settings rendered | Details below the tree with the one differing setting marked; *Show all settings* unticked; the Clone dialog names the snapshot and offers both scopes |
 | `mvn test` | 65 tests pass (5 new) |
 
-Not tested: a snapshot taken while running (its screenshot) and editing a
-running machine's snapshots, as no machine could start on this host (see
-Phase 13); and by hand, the details' *Apply* and *Reset* and the Restore
+A snapshot taken while running and editing a running machine's snapshots
+were tested in Phase 15. Not tested by hand: the details' *Apply* and *Reset* and the Restore
 dialog's checkbox (the same client calls were made by the test).
 
 Phase 13 (2026-12-18), driven through `VBoxClient` from a separate test
@@ -614,11 +671,9 @@ The first run found that secure boot read back on after it was turned off:
 `readSettings` read it from the machine, whose NVRAM store had cached the
 file from an earlier read. It is read through a session now, as Qt does.
 
-Not tested on a running machine (the execution cap reaching it, and being
-put back after a refused save): no machine could start on this host. The
-native API engine found no `/dev/kvm`, and with the vboxdrv modules then
-loaded the machine stopped during power-up, after PGM's pool set-up, and
-had to be killed. Also not tested by hand: the dialog's controls
+A running machine was tested in Phase 15, as no machine could start on this
+host then; that found that a refused save after a cap change kept the
+refused settings (fixed there). Not tested by hand: the dialog's controls
 themselves, and an ARM machine (the x86-only settings greyed out).
 
 Phase 12 (2026-12-18), driven through `VBoxClient` from a separate test
@@ -635,13 +690,8 @@ by VBoxManage and adapter 2 on an internal network with *Allow VMs*:
 | Settings rendered | *Promiscuous mode* greyed for NAT, "3 rules" by *Port Forwarding…*, the rules dialog lists the three; an untouched dialog writes nothing |
 | `mvn test` | 58 tests pass (2 new) |
 
-Not yet tested on a running or saved machine (the rules reaching a running
-NAT, checked with `ss`, and the undo after a refused save): the vboxdrv
-modules loaded on this host came from another build at the time, so
-neither this checkout's debug nor release build could start a machine
-(`VERR_GVM_MISMATCH_VMCPU_SIZE`). The test machine ran on its own VBoxSVC
-(`VBOX_USER_HOME` and `VBOX_IPC_SOCKETID` of its own) once another
-session's VBoxSVC was running. Also not tested by hand: the dialog's
+Rules on a running and a saved machine were tested in Phase 15, as no
+machine could start on this host then. Not tested by hand: the dialog's
 controls themselves.
 
 Phase 11 (2026-12-18), driven through `VBoxClient` from a separate test
@@ -808,10 +858,17 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   device, paravirtualization debug options, a serial port's UART type, a USB filter's
   masked interfaces, recording limits (time, size) and per-screen
   options, remote display properties other than the ports, a Generic
-  attachment's driver properties. While a
-  machine runs: hot-plugging disks and CPUs, forcing a disc out of a
-  drive the guest has locked (Main's error is shown; Qt asks whether to
-  force it), and starting or stopping recording (Qt does).
+  attachment's driver properties, hot-plugging CPUs, and releasing a
+  medium from a running machine in the media manager (it takes a write
+  lock, which Main refuses).
+- Main: `WebMWriter::writeSeekHeader` asserts that a recording is longer
+  than 0 ms. One with a single video packet is not, unless its time stamp
+  is 0, so in a debug build stopping it can end the machine's process.
+  Release builds leave the assertion out.
+- Main: a hard disk attached and detached again before the settings are
+  saved keeps its reference to the machine until VBoxSVC restarts
+  (`Machine::i_commitMedia` drops only disks attached before), so it can
+  be neither attached again nor removed.
 - Main: a machine's own `INvramStore` (outside a session) keeps the NVRAM
   file it loaded first, so `getUefiVariableStore` there shows stale
   secure-boot state after a session saves a change. FX and Qt read it

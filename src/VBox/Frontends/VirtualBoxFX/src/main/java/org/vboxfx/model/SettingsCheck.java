@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -308,9 +309,10 @@ public final class SettingsCheck
      * Changes from before to after that Main does not allow with the given
      * access, each starting with its page. The dialog disables these
      * controls; this is the check behind it. With READ_ONLY any change is one.
+     * buses says which controllers a running machine can hot-plug on.
      */
     public static List<String> lockedChanges(MachineSettings before, MachineSettings after,
-                                             SettingsOptions.Access access)
+                                             SettingsOptions.Access access, Map<String, SettingsOptions.Bus> buses)
     {
         List<String> out = new ArrayList<>();
         if (access == SettingsOptions.Access.FULL || before.equals(after))
@@ -340,9 +342,15 @@ public final class SettingsCheck
         if (!before.display().equals(after.display()))
             out.add("Display: these settings " + only("powered off"));
 
-        if (!fixedStorage(before.storage()).equals(fixedStorage(after.storage())))
+        if (running)
+        {
+            if (!changesWhileRunning(before.storage(), after.storage(), buses))
+                out.add("Storage: controllers, and disks and drives that are not hot-pluggable, "
+                        + only("powered off"));
+        }
+        else if (!fixedStorage(before.storage()).equals(fixedStorage(after.storage())))
             out.add("Storage: controllers, disks and drives " + only("powered off"));
-        else if (!running && !removableMedia(before.storage()).equals(removableMedia(after.storage())))
+        else if (!removableMedia(before.storage()).equals(removableMedia(after.storage())))
             out.add("Storage: discs and floppies " + only("powered off or running"));
 
         MachineSettings.Audio a0 = before.audio(), a1 = after.audio();
@@ -365,12 +373,13 @@ public final class SettingsCheck
         if (!running && !before.sharedFolders().equals(after.sharedFolders()))
             out.add("Shared Folders: these " + only("powered off or running"));
         /* USB filters and the remote display change in any of these states. Serial ports are off-only as in the
-           Qt GUI (a running machine takes only a new port mode, and pauses for it); recording is not started or
-           stopped from here, so not while the machine runs. */
+           Qt GUI (a running machine takes only a new port mode, and pauses for it). */
         if (!before.serialPorts().equals(after.serialPorts()))
             out.add("Serial Ports: these settings " + only("powered off"));
-        if (running && !before.recording().equals(after.recording()))
-            out.add("Display: recording " + only("powered off or saved"));
+        /* While running, enabled also means recording now; Main fixes the options until it is off. */
+        if (running && before.recording().enabled()
+            && !before.recording().equals(after.recording().withEnabled(true)))
+            out.add("Display: the recording options cannot change while recording is on and the machine runs.");
         return out;
     }
 
@@ -379,7 +388,56 @@ public final class SettingsCheck
         return "can be changed only while the machine is " + states + ".";
     }
 
-    /** The storage without what may change while the machine runs: removable media and Live CD/DVD. */
+    /** Whether a device on c can be attached or detached while the machine runs (Main: SATA and USB). */
+    public static boolean canHotPlugOn(MachineSettings.Controller c, Map<String, SettingsOptions.Bus> buses)
+    {
+        SettingsOptions.Bus bus = buses.get(c.bus());
+        return bus != null && bus.hotplugTypes().contains(c.type());
+    }
+
+    /**
+     * Whether Main can turn before into after while the machine runs: discs,
+     * floppies and Live CD/DVD change; hot-pluggable devices go and new ones
+     * come on controllers that can hot-plug, within their port count.
+     */
+    private static boolean changesWhileRunning(List<MachineSettings.Controller> before,
+                                               List<MachineSettings.Controller> after,
+                                               Map<String, SettingsOptions.Bus> buses)
+    {
+        if (before.size() != after.size())
+            return false;
+        for (int i = 0; i < before.size(); i++)
+        {
+            MachineSettings.Controller c0 = before.get(i), c1 = after.get(i);
+            if (!c0.withAttachments(List.of()).equals(c1.withAttachments(List.of())))
+                return false;
+            boolean hotPlug = canHotPlugOn(c1, buses);
+            for (MachineSettings.Attachment a0 : c0.attachments())
+                if (!a0.hotPluggable() && c1.attachments().stream().noneMatch(a1 -> sameDevice(a0, a1)))
+                    return false;
+            for (MachineSettings.Attachment a1 : c1.attachments())
+            {
+                MachineSettings.Attachment a0 = c0.attachments().stream().filter(a -> sameDevice(a, a1))
+                                                  .findFirst().orElse(null);
+                if (a0 == null ? !hotPlug || a1.type().equals("Floppy") || a1.nonRotational()
+                                 || a1.port() >= c1.portCount()
+                               : a0.nonRotational() != a1.nonRotational() || a0.hotPluggable() != a1.hotPluggable())
+                    return false;
+            }
+            if (!hotPlug && c0.attachments().size() != c1.attachments().size())
+                return false;
+        }
+        return true;
+    }
+
+    /** Whether a1 is a0, perhaps with another disc in the drive. */
+    private static boolean sameDevice(MachineSettings.Attachment a0, MachineSettings.Attachment a1)
+    {
+        return a1.sameSlot(a0) && a1.type().equals(a0.type()) && !a1.isNewDisk()
+               && (!a0.type().equals("HardDisk") || a1.mediumLocation().equals(a0.mediumLocation()));
+    }
+
+    /** The storage without what may change with a saved state or is checked apart: media and Live CD/DVD. */
     private static List<MachineSettings.Controller> fixedStorage(List<MachineSettings.Controller> storage)
     {
         List<MachineSettings.Controller> out = new ArrayList<>();

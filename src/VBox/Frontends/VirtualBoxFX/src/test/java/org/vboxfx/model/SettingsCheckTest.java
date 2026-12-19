@@ -1,6 +1,7 @@
 package org.vboxfx.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -139,7 +140,7 @@ class SettingsCheckTest
                                     List.of(new MachineSettings.SharedFolder("share", "/home/me/share", true, true,
                                                                              ""),
                                             new MachineSettings.SharedFolder("tmp", "/tmp", false, true, "", true)));
-        assertEquals(List.of(), SettingsCheck.lockedChanges(before, live, SettingsOptions.Access.RUNNING));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, live, SettingsOptions.Access.RUNNING, Map.of()));
 
         MachineSettings v = valid();
         MachineSettings offline = new MachineSettings(
@@ -154,13 +155,14 @@ class SettingsCheckTest
         assertEquals(List.of(
                 "General: the name can be changed only while the machine is powered off or saved.",
                 "System: these settings can be changed only while the machine is powered off.",
-                "Storage: controllers, disks and drives can be changed only while the machine is powered off.",
+                "Storage: controllers, and disks and drives that are not hot-pluggable, can be changed only while "
+                + "the machine is powered off.",
                 "Audio: turning audio on or off and the controller can be changed only while the machine is "
                 + "powered off.",
                 "Network: adapter 1's on/off, type and MAC address can be changed only while the machine is "
                 + "powered off.",
                 "USB: the controller can be changed only while the machine is powered off."),
-                     SettingsCheck.lockedChanges(v, offline, SettingsOptions.Access.RUNNING));
+                     SettingsCheck.lockedChanges(v, offline, SettingsOptions.Access.RUNNING, Map.of()));
     }
 
     @Test
@@ -169,7 +171,7 @@ class SettingsCheckTest
         MachineSettings before = withDrive(valid(), "", false);
         MachineSettings renamed = with(before, new MachineSettings.General("renamed", "Debian_64", "notes"),
                                        before.audio(), before.network(), before.sharedFolders());
-        assertEquals(List.of(), SettingsCheck.lockedChanges(before, renamed, SettingsOptions.Access.SAVED));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, renamed, SettingsOptions.Access.SAVED, Map.of()));
 
         MachineSettings disc = withDrive(valid(), "/iso/d.iso", false);
         MachineSettings shared = with(disc, new MachineSettings.General("vm", "Debian_64", "", "Bidirectional",
@@ -180,7 +182,7 @@ class SettingsCheckTest
                 + "or running.",
                 "Storage: discs and floppies can be changed only while the machine is powered off or running.",
                 "Shared Folders: these can be changed only while the machine is powered off or running."),
-                     SettingsCheck.lockedChanges(before, shared, SettingsOptions.Access.SAVED));
+                     SettingsCheck.lockedChanges(before, shared, SettingsOptions.Access.SAVED, Map.of()));
     }
 
     private static MachineSettings extras(MachineSettings v, List<MachineSettings.UsbFilter> filters,
@@ -290,7 +292,7 @@ class SettingsCheckTest
                                                  List.of()));
         MachineSettings changed = with(v, v.general(), v.audio(), nics, v.sharedFolders());
         for (SettingsOptions.Access a : List.of(SettingsOptions.Access.RUNNING, SettingsOptions.Access.SAVED))
-            assertEquals(List.of(), SettingsCheck.lockedChanges(v, changed, a));
+            assertEquals(List.of(), SettingsCheck.lockedChanges(v, changed, a, Map.of()));
     }
 
     private static MachineSettings withSystem(MachineSettings v, MachineSettings.SystemSettings sys, String usb)
@@ -329,13 +331,13 @@ class SettingsCheckTest
     {
         MachineSettings v = withSystem(valid(), sys(1, "PIIX3", "PS2Mouse", true, 100, false, true), "None");
         MachineSettings capped = withSystem(v, v.system().withExecutionCap(60), "None");
-        assertEquals(List.of(), SettingsCheck.lockedChanges(v, capped, SettingsOptions.Access.RUNNING));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(v, capped, SettingsOptions.Access.RUNNING, Map.of()));
         assertEquals(List.of("System: the execution cap can be changed only while the machine is powered off or "
                              + "running."),
-                     SettingsCheck.lockedChanges(v, capped, SettingsOptions.Access.SAVED));
+                     SettingsCheck.lockedChanges(v, capped, SettingsOptions.Access.SAVED, Map.of()));
         MachineSettings pae = withSystem(v, sys(1, "PIIX3", "PS2Mouse", true, 60, false, false), "None");
         assertEquals(List.of("System: these settings can be changed only while the machine is powered off."),
-                     SettingsCheck.lockedChanges(v, pae, SettingsOptions.Access.RUNNING));
+                     SettingsCheck.lockedChanges(v, pae, SettingsOptions.Access.RUNNING, Map.of()));
     }
 
     @Test
@@ -358,20 +360,86 @@ class SettingsCheckTest
                                       new MachineSettings.RemoteDisplay(true, "3390", "External", 10000, true),
                                       MachineSettings.Recording.OFF);
         for (SettingsOptions.Access a : List.of(SettingsOptions.Access.RUNNING, SettingsOptions.Access.SAVED))
-            assertEquals(List.of(), SettingsCheck.lockedChanges(before, live, a));
+            assertEquals(List.of(), SettingsCheck.lockedChanges(before, live, a, Map.of()));
 
         MachineSettings serial = extras(before, List.of(), List.of(
                 new MachineSettings.SerialPort(0, true, 4, 0x3F8, "Disconnected", false, ""), PORTS_OFF.get(1)),
                                         MachineSettings.RemoteDisplay.OFF, MachineSettings.Recording.OFF);
         assertEquals(List.of("Serial Ports: these settings can be changed only while the machine is powered off."),
-                     SettingsCheck.lockedChanges(before, serial, SettingsOptions.Access.SAVED));
+                     SettingsCheck.lockedChanges(before, serial, SettingsOptions.Access.SAVED, Map.of()));
 
         MachineSettings recording = extras(before, List.of(), PORTS_OFF, MachineSettings.RemoteDisplay.OFF,
                                            new MachineSettings.Recording(true, true, true, "", 1024, 768, 25, 512,
                                                                          List.of(true)));
-        assertEquals(List.of(), SettingsCheck.lockedChanges(before, recording, SettingsOptions.Access.SAVED));
-        assertEquals(List.of("Display: recording can be changed only while the machine is powered off or saved."),
-                     SettingsCheck.lockedChanges(before, recording, SettingsOptions.Access.RUNNING));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, recording, SettingsOptions.Access.SAVED, Map.of()));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, recording, SettingsOptions.Access.RUNNING,
+                                                            Map.of()));
+    }
+
+    @Test
+    void aRecordingMachineCanOnlyStopRecording()
+    {
+        MachineSettings.Recording on = new MachineSettings.Recording(true, true, false, "/vm/a", 1024, 768, 25, 512,
+                                                                     List.of(true));
+        MachineSettings.Recording other = new MachineSettings.Recording(true, true, false, "/vm/a", 640, 480, 25, 512,
+                                                                        List.of(true));
+        MachineSettings before = recorded(on);
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, recorded(on.withEnabled(false)),
+                                                            SettingsOptions.Access.RUNNING, Map.of()));
+        for (MachineSettings.Recording r : List.of(other, other.withEnabled(false)))
+            assertEquals(List.of("Display: the recording options cannot change while recording is on and the machine "
+                                 + "runs."),
+                         SettingsCheck.lockedChanges(before, recorded(r), SettingsOptions.Access.RUNNING, Map.of()));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, recorded(other), SettingsOptions.Access.SAVED,
+                                                            Map.of()));
+    }
+
+    private static MachineSettings recorded(MachineSettings.Recording r)
+    {
+        return extras(valid(), List.of(), PORTS_OFF, MachineSettings.RemoteDisplay.OFF, r);
+    }
+
+    private static final Map<String, SettingsOptions.Bus> BUSES = Map.of(
+            "SATA", new SettingsOptions.Bus(30, 1, List.of("HardDisk", "DVD"), 1, 1, List.of("IntelAhci"),
+                                            List.of("IntelAhci")),
+            "IDE", new SettingsOptions.Bus(2, 2, List.of("HardDisk", "DVD"), 2, 1, List.of("PIIX4"), List.of()));
+
+    /** Whether a running machine whose controller has the devices before can go to after. */
+    private static boolean hotPlugs(String bus, String type, List<Attachment> before, List<Attachment> after)
+    {
+        MachineSettings v = valid();
+        MachineSettings[] s = new MachineSettings[2];
+        for (int i = 0; i < 2; i++)
+            s[i] = new MachineSettings(v.general(), v.system(), v.display(),
+                                       List.of(new Controller(bus, bus, type, 2, i == 0 ? before : after)), v.audio(),
+                                       v.network(), v.usbController(), v.sharedFolders());
+        List<String> locked = SettingsCheck.lockedChanges(s[0], s[1], SettingsOptions.Access.RUNNING, BUSES);
+        assertTrue(locked.isEmpty() || locked.equals(List.of(
+                "Storage: controllers, and disks and drives that are not hot-pluggable, can be changed only while the "
+                + "machine is powered off.")), locked::toString);
+        return locked.isEmpty();
+    }
+
+    @Test
+    void aRunningMachineHotPlugsWhereMainDoes()
+    {
+        Attachment fixed = new Attachment(0, 0, "HardDisk", "/vm/a.vdi", "a.vdi");
+        Attachment plug = new Attachment(1, 0, "HardDisk", "/vm/b.vdi", "b.vdi").withFlags(false, true, false);
+        Attachment fresh = new Attachment(1, 0, "HardDisk", "/vm/n.vdi", "n.vdi", false, true, false, 1 << 20);
+        Attachment drive = new Attachment(1, 0, "DVD", "", "").withFlags(false, true, false);
+        List<Attachment> one = List.of(fixed);
+        for (Attachment a : List.of(plug, fresh, drive))
+            assertTrue(hotPlugs("SATA", "IntelAhci", one, List.of(fixed, a)));
+        assertTrue(hotPlugs("SATA", "IntelAhci", List.of(fixed, plug), one));
+        /* Another disk in the same slot: the old one goes, the new one comes. */
+        assertTrue(hotPlugs("SATA", "IntelAhci", List.of(fixed, plug), List.of(fixed, fresh)));
+
+        assertFalse(hotPlugs("SATA", "IntelAhci", one, List.of()), "not hot-pluggable");
+        assertFalse(hotPlugs("SATA", "IntelAhci", one, List.of(fixed, plug.withSlot(2, 0))), "no such port");
+        assertFalse(hotPlugs("SATA", "IntelAhci", one, List.of(fixed, plug.withFlags(true, true, false))), "SSD flag");
+        assertFalse(hotPlugs("SATA", "IntelAhci", one, List.of(fixed.withFlags(false, true, false))), "flag changed");
+        assertFalse(hotPlugs("IDE", "PIIX4", one, List.of(fixed, plug)), "IDE cannot");
+        assertFalse(hotPlugs("IDE", "PIIX4", List.of(fixed, plug), one), "IDE cannot");
     }
 
     @Test
@@ -380,9 +448,9 @@ class SettingsCheckTest
         MachineSettings v = valid();
         MachineSettings other = with(v, new MachineSettings.General("renamed", "Other", ""), v.audio(), v.network(),
                                      List.of());
-        assertEquals(List.of(), SettingsCheck.lockedChanges(v, other, SettingsOptions.Access.FULL));
-        assertEquals(List.of(), SettingsCheck.lockedChanges(v, v, SettingsOptions.Access.READ_ONLY));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(v, other, SettingsOptions.Access.FULL, Map.of()));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(v, v, SettingsOptions.Access.READ_ONLY, Map.of()));
         assertEquals(List.of("The machine's settings cannot be changed now."),
-                     SettingsCheck.lockedChanges(v, other, SettingsOptions.Access.READ_ONLY));
+                     SettingsCheck.lockedChanges(v, other, SettingsOptions.Access.READ_ONLY, Map.of()));
     }
 }
