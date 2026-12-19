@@ -49,6 +49,7 @@
 #include <iprt/ctype.h>
 
 #include "VBoxManage.h"
+#include "VBoxManageJson.h"
 #include "VBoxManageUtils.h"
 
 using namespace com;
@@ -3176,6 +3177,7 @@ static const RTGETOPTDEF g_aShowVMInfoOptions[] =
 {
     { "--details",          'D', RTGETOPT_REQ_NOTHING },
     { "-details",           'D', RTGETOPT_REQ_NOTHING },    // deprecated
+    { "--json",             'j', RTGETOPT_REQ_NOTHING },
     { "--machinereadable",  'M', RTGETOPT_REQ_NOTHING },
     { "-machinereadable",   'M', RTGETOPT_REQ_NOTHING },    // deprecated
     { "--log",              'l', RTGETOPT_REQ_UINT32 },
@@ -3193,6 +3195,7 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
     uint32_t uLogIdx = 0;
     bool fDetails = false;
     bool fMachinereadable = false;
+    bool fJson = false;
     Bstr bstrPasswordId;
     const char *pszPassword = NULL;
 
@@ -3208,6 +3211,10 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
         {
             case 'D':   // --details
                 fDetails = true;
+                break;
+
+            case 'j':   // --json
+                fJson = true;
                 break;
 
             case 'M':   // --machinereadable
@@ -3242,6 +3249,8 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
     /* check for required options */
     if (!VMNameOrUuid)
         return errorSyntax(Info::tr("VM name or UUID required"));
+    if (fJson && (fMachinereadable || fDetails || fLog))
+        return errorSyntax(Info::tr("Option --json cannot be combined with --details, --machinereadable or --log"));
 
     /* try to find the given machine */
     ComPtr<IMachine> machine;
@@ -3324,16 +3333,31 @@ RTEXITCODE handleShowVMInfo(HandlerArg *a)
         else
             details = VMINFO_STANDARD;
 
+        JsonWriter Json;
+        HRESULT hrcJson = E_FAIL;
+
         /* open an existing session for the VM */
         CHECK_ERROR(machine, LockMachine(a->session, LockType_Shared));
         if (SUCCEEDED(hrc))
         {
             /* get the session machine */
             CHECK_ERROR(a->session, COMGETTER(Machine)(machine.asOutParam()));
-            if (SUCCEEDED(hrc))
+            if (SUCCEEDED(hrc) && fJson)
+                hrcJson = jsonVMInfo(Json, a->virtualBox, machine, a->session, true /*fLong*/);
+            else if (SUCCEEDED(hrc))
                 hrc = showVMInfo(a->virtualBox, machine, a->session, details);
 
             CHECK_ERROR(a->session, UnlockMachine());
+        }
+
+        if (fJson)
+        {
+            /* Don't output anything on failure, as it would be incomplete. */
+            if (FAILED(hrc) || FAILED(hrcJson))
+                return RTEXITCODE_FAILURE;
+            int vrc = Json.writeToStdOut();
+            if (RT_FAILURE(vrc))
+                return RTMsgErrorExit(RTEXITCODE_FAILURE, Info::tr("Failed to write to standard output: %Rrc"), vrc);
         }
     }
 

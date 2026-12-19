@@ -29,6 +29,9 @@ SUB_DEPTH = ../../../..
 include $(KBUILD_PATH)/subheader.kmk
 
 include $(PATH_ROOT)/doc/manual/Config.kmk
+ifndef VBOX_MAIN_CONFIG_KMK_INCLUDED
+ include $(PATH_ROOT)/src/VBox/Main/Config.kmk
+endif
 
 
 # Common defines. Sort alphabetically!
@@ -73,9 +76,11 @@ ifndef VBOX_ONLY_DOCS
  VBoxManage_DEFS.win   = _WIN32_WINNT=0x0500
  VBoxManage_INCS = \
  	$(VBoxManage_0_OUTDIR) \
- 	../Common
+ 	../Common \
+ 	$(dir $(VBOX_AUTOGEN_STRINGIFY_ENUMS_H))
  VBoxManage_INTERMEDIATES = \
- 	$(VBoxManage_0_OUTDIR)/VBoxManageBuiltInHelp.h
+ 	$(VBoxManage_0_OUTDIR)/VBoxManageBuiltInHelp.h \
+ 	$(VBOX_AUTOGEN_STRINGIFY_ENUMS_H)
  VBoxManage_SOURCES    = \
  	VBoxManage.cpp \
  	VBoxManageUtils.cpp \
@@ -96,7 +101,10 @@ ifndef VBOX_ONLY_DOCS
  	$(VBoxManage_0_OUTDIR)/VBoxManageBuiltInHelp_en_US.cpp \
  	VBoxManageHostonly.cpp \
  	VBoxManageInfo.cpp \
+ 	VBoxManageInfoJson.cpp \
+ 	VBoxManageJson.cpp \
  	VBoxManageList.cpp \
+ 	VBoxManageListJson.cpp \
  	VBoxManageMetrics.cpp \
  	VBoxManageMisc.cpp \
  	VBoxManageModifyVM.cpp \
@@ -110,7 +118,8 @@ ifndef VBOX_ONLY_DOCS
  	$(if $(VBOX_WITH_NAT_SERVICE),../../NetworkServices/NetLib/VBoxNetPortForwardString.cpp,) \
  	VBoxManageCloud.cpp \
  	VBoxManageCloudMachine.cpp \
- 	../Common/PasswordInput.cpp
+ 	../Common/PasswordInput.cpp \
+ 	$(VBOX_AUTOGEN_STRINGIFY_ENUMS_CPP)
  VBoxManage_SOURCES.win = \
  	VBoxManage.rc
  VBoxManage_LIBS      += $(LIB_DDU)

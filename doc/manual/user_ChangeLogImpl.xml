@@ -136,6 +136,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>VBoxManage: Added the --json option to the list and showvminfo
+          commands for output that is easy to process by scripts</para>
+      </listitem>
+
+      <listitem>
         <para>VBoxManage: Added  new 'clipboard' sub command for controlling the
           Shared Clipboard along with other new features such as listening for clipboard
           events or copying / pasting clipboard data. Verbose clipboard event output
