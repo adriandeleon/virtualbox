@@ -105,6 +105,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed global USB device filters losing their Product ID, or
+          failing to load, when VirtualBox starts if a Product name is set</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Creating or renaming a NAT network now fails if another NAT
           network already has that name</para>
       </listitem>
