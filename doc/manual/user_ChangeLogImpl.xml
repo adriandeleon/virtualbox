@@ -94,6 +94,12 @@ Rules for adding a changelog entry to make them look more uniform:
     <itemizedlist>
 
       <listitem>
+        <para>3D: Fixed compute shaders started with indirect arguments
+          (DispatchIndirect) doing nothing in guests using the VMSVGA graphics
+          controller</para>
+      </listitem>
+
+      <listitem>
         <para>NAT: Fixed ICMP traceroute missing intermediate hops when using
           NAT networking</para>
       </listitem>

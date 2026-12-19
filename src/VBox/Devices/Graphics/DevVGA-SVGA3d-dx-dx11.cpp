@@ -12452,13 +12452,58 @@ static DECLCALLBACK(int) vmsvga3dBackDXDispatch(PVGASTATECC pThisCC, PVMSVGA3DDX
 }
 
 
-static DECLCALLBACK(int) vmsvga3dBackDXDispatchIndirect(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
+static DECLCALLBACK(int) vmsvga3dBackDXDispatchIndirect(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3dSurfaceId argsBufferSid, uint32_t byteOffsetForArgs)
 {
-    PVMSVGA3DBACKEND pBackend = pThisCC->svga.p3dState->pBackend;
+    DXDEVICE *pDevice = dxDeviceGet(pThisCC->svga.p3dState);
+    AssertReturn(pDevice->pDevice, VERR_INVALID_STATE);
 
-    RT_NOREF(pBackend, pDXContext);
-    AssertFailed(); /** @todo Implement */
-    return VERR_NOT_IMPLEMENTED;
+    /* D3D11 requires a valid buffer created with D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS. */
+    ASSERT_GUEST_RETURN(argsBufferSid != SVGA_ID_INVALID, VERR_INVALID_PARAMETER);
+
+    /* Get corresponding resource. Create the buffer if does not yet exist. */
+    PVMSVGA3DSURFACE pSurface;
+    ID3D11Resource *pResource;
+    int rc = dxEnsureResource(pThisCC, argsBufferSid, &pSurface, &pResource);
+    AssertRCReturn(rc, rc);
+    ASSERT_GUEST_RETURN(pSurface->pBackendSurface->enmResType == VMSVGA3D_RESTYPE_BUFFER, VERR_INVALID_PARAMETER);
+    ASSERT_GUEST_RETURN(pSurface->f.surfaceFlags & SVGA3D_SURFACE_DRAWINDIRECT_ARGS, VERR_INVALID_PARAMETER);
+
+    ID3D11Buffer *pBufferForArgs = (ID3D11Buffer *)pResource;
+
+    /* The arguments are three UINTs (D3D11_DISPATCH_INDIRECT_ARGS) at a 4 byte aligned offset.
+     * Do not rely on the D3D11 implementation to check that the arguments fit into the buffer. */
+    D3D11_BUFFER_DESC bd;
+    pBufferForArgs->GetDesc(&bd);
+    ASSERT_GUEST_RETURN(   (byteOffsetForArgs & 3) == 0
+                        && (uint64_t)byteOffsetForArgs + 3 * sizeof(UINT) <= bd.ByteWidth,
+                        VERR_INVALID_PARAMETER);
+    RT_UNTRUSTED_VALIDATED_FENCE();
+
+#if !defined(VBOX_WITH_DXVK) && !defined(VBOX_WITH_DXMT)
+    if (pThisCC->svga.p3dState->pBackend->workarounds.fAlwaysSetShaderResourceViewsForCompute)
+    {
+        /* See comments for VMSVGA3DBACKEND::workarounds. */
+        pDXContext->u64ContextFlags |= DX_CTX_F_STATE_SRV_VS
+                                     | DX_CTX_F_STATE_SRV_PS
+                                     | DX_CTX_F_STATE_SRV_GS
+                                     | DX_CTX_F_STATE_SRV_HS
+                                     | DX_CTX_F_STATE_SRV_DS
+                                     | DX_CTX_F_STATE_SRV_CS
+                                     ;
+    }
+#endif
+
+    dxSetupPipeline(pThisCC, pDXContext);
+
+    pDevice->pImmediateContext->DispatchIndirect(pBufferForArgs, byteOffsetForArgs);
+
+    dxPostDraw(pDevice, pDXContext);
+
+#ifdef DX_FLUSH_AFTER_DRAW
+    dxDeviceFlush(pDevice);
+#endif
+
+    return VINF_SUCCESS;
 }
 
 
