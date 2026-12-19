@@ -4851,6 +4851,38 @@ static DECLCALLBACK(int) vmsvga3dScreenTargetUpdate(PVGASTATECC pThisCC, VMSVGAS
  *
  */
 
+/**
+ * Returns the maximum D3D11_RASTERIZER_DESC1::ForcedSampleCount for rendering
+ * without render target and depth/stencil views (UAV-only rendering).
+ *
+ * The guest uses it for framebuffers without attachments (GL_ARB_framebuffer_no_attachments).
+ * Note that ForcedSampleCount together with bound render targets (target independent
+ * rasterization) is a different feature, see VBSVGA3D_CAP_RASTERIZER_STATE_V2.
+ *
+ * @returns 0 if not supported, otherwise 4 or 8.
+ * @param   pDXDevice   The device.
+ */
+static uint32_t dxMaxForcedSampleCount(DXDEVICE *pDXDevice)
+{
+    if (!pDXDevice->pDevice || pDXDevice->FeatureLevel < D3D_FEATURE_LEVEL_11_0)
+        return 0;
+
+    D3D11_FEATURE_DATA_D3D11_OPTIONS Options;
+    RT_ZERO(Options);
+    HRESULT hr = pDXDevice->pDevice->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &Options, sizeof(Options));
+    if (FAILED(hr) || !Options.UAVOnlyRenderingForcedSampleCount)
+        return 0;
+
+    /* Report at most 8, which is enough for the guest (OpenGL 4.3 requires 4). Use the sample counts
+     * which the device supports for render targets, this also honors the VMSVGA3dMSAA setting. */
+    if (pDXDevice->MultisampleCountMask & (1 << (8 - 1)))
+        return 8;
+    if (pDXDevice->MultisampleCountMask & (1 << (4 - 1)))
+        return 4;
+    return 0;
+}
+
+
 static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCapIndex idx3dCaps, uint32_t *pu32Val)
 {
     PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
@@ -5405,6 +5437,17 @@ static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCap
 
     case SVGA3D_DEVCAP_MULTISAMPLE_8X:
         *pu32Val = RT_BOOL(pState->pBackend->dxDevice.MultisampleCountMask & (1 << (8 - 1))); /* boolean */
+        break;
+
+    case SVGA3D_DEVCAP_MAX_FORCED_SAMPLE_COUNT:
+        *pu32Val = dxMaxForcedSampleCount(&pState->pBackend->dxDevice);
+        break;
+
+    case SVGA3D_DEVCAP_GL43:
+        /* The guest (vmwgfx.ko and Mesa) enables OpenGL 4.3 only if SM5 is supported and
+         * SVGA3D_DEVCAP_MAX_FORCED_SAMPLE_COUNT is at least 4. Report it consistently. */
+        *pu32Val = FeatureLevel >= D3D_FEATURE_LEVEL_11_0
+                && dxMaxForcedSampleCount(&pState->pBackend->dxDevice) >= 4; /* boolean */
         break;
 
     case SVGA3D_DEVCAP_MAX:

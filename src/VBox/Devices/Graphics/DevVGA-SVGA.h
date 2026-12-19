@@ -166,6 +166,9 @@ struct {
 
 /** Default scratch region size. */
 #define VMSVGA_SCRATCH_SIZE             0x100
+/** Number of SVGA3D_DEVCAP values in saved states older than
+ *  VGA_SAVEDSTATE_VERSION_VMSVGA_GL43_CAPS (SVGA3D_DEVCAP_MAX was 260). */
+#define VMSVGA_DEVCAP_COUNT_DX          260
 /** Surface memory available to the guest. */
 #define VMSVGA_SURFACE_SIZE             (512*1024*1024)
 /** Maximum GMR pages. */
@@ -515,7 +518,8 @@ typedef struct VMSVGAState
      * Putting this at the end since it's big it probably not . */
     uint32_t                    au32ScratchRegion[VMSVGA_SCRATCH_SIZE];
 
-    /** Array of SVGA3D_DEVCAP values, which are accessed via SVGA_REG_DEV_CAP. */
+    /** Array of SVGA3D_DEVCAP values, which are accessed via SVGA_REG_DEV_CAP.
+     * The first VMSVGA_DEVCAP_COUNT_DX entries and the rest are saved separately. */
     uint32_t                    au32DevCaps[SVGA3D_DEVCAP_MAX];
     /** Index written to the SVGA_REG_DEV_CAP register. */
     uint32_t                    u32DevCapIndex;

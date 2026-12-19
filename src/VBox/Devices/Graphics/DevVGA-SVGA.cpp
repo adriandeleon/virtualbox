@@ -359,6 +359,7 @@ static SSMFIELD const g_aVMSVGAR3STATEFields[] =
     SSMFIELD_ENTRY_TERM()
 };
 
+AssertCompile(VMSVGA_DEVCAP_COUNT_DX < SVGA3D_DEVCAP_MAX);
 /**
  * SSM descriptor table for the VGAState.svga structure.
  */
@@ -408,7 +409,12 @@ static SSMFIELD const g_aVGAStateSVGAFields[] =
     SSMFIELD_ENTRY_IGNORE(          VMSVGAState, u8FIFOExtCommand),
     SSMFIELD_ENTRY_IGNORE(          VMSVGAState, fFifoExtCommandWakeup),
     SSMFIELD_ENTRY_IGNORE(          VMSVGAState, cGMR),
-    SSMFIELD_ENTRY_VER(             VMSVGAState, au32DevCaps, VGA_SAVEDSTATE_VERSION_VMSVGA_DX),
+    /* au32DevCaps grew from 260 to 262 entries, the new ones are saved separately to keep older states loadable. */
+    SSMFIELD_ENTRY_INT("VMSVGAState::au32DevCaps", RT_UOFFSETOF(VMSVGAState, au32DevCaps),
+                       VMSVGA_DEVCAP_COUNT_DX * sizeof(uint32_t), SSMFIELDTRANS_NO_TRANSFORMATION, VGA_SAVEDSTATE_VERSION_VMSVGA_DX),
+    SSMFIELD_ENTRY_INT("VMSVGAState::au32DevCaps[260..]", RT_UOFFSETOF(VMSVGAState, au32DevCaps) + VMSVGA_DEVCAP_COUNT_DX * sizeof(uint32_t),
+                       (SVGA3D_DEVCAP_MAX - VMSVGA_DEVCAP_COUNT_DX) * sizeof(uint32_t), SSMFIELDTRANS_NO_TRANSFORMATION,
+                       VGA_SAVEDSTATE_VERSION_VMSVGA_GL43_CAPS),
     SSMFIELD_ENTRY_VER(             VMSVGAState, u32DevCapIndex, VGA_SAVEDSTATE_VERSION_VMSVGA_DX),
     SSMFIELD_ENTRY_VER(             VMSVGAState, u32RegCommandLow, VGA_SAVEDSTATE_VERSION_VMSVGA_DX),
     SSMFIELD_ENTRY_VER(             VMSVGAState, u32RegCommandHigh, VGA_SAVEDSTATE_VERSION_VMSVGA_DX),
@@ -558,7 +564,7 @@ static const char *vmsvgaIndexToString(PVGASTATE pThis, uint32_t idxReg)
 #if defined(LOG_ENABLED) || (defined(IN_RING3) && defined(VBOX_WITH_VMSVGA3D))
 static const char *vmsvgaDevCapIndexToString(SVGA3dDevCapIndex idxDevCap)
 {
-    AssertCompile(SVGA3D_DEVCAP_MAX == 260);
+    AssertCompile(SVGA3D_DEVCAP_MAX == 262);
     switch (idxDevCap)
     {
         SVGA_CASE_ID2STR(SVGA3D_DEVCAP_INVALID);
@@ -822,6 +828,8 @@ static const char *vmsvgaDevCapIndexToString(SVGA3dDevCapIndex idxDevCap)
         SVGA_CASE_ID2STR(SVGA3D_DEVCAP_RESERVED_2);
         SVGA_CASE_ID2STR(SVGA3D_DEVCAP_SM5);
         SVGA_CASE_ID2STR(SVGA3D_DEVCAP_MULTISAMPLE_8X);
+        SVGA_CASE_ID2STR(SVGA3D_DEVCAP_MAX_FORCED_SAMPLE_COUNT);
+        SVGA_CASE_ID2STR(SVGA3D_DEVCAP_GL43);
 
         SVGA_CASE_ID2STR(SVGA3D_DEVCAP_MAX);
 
@@ -7366,6 +7374,15 @@ int vmsvgaR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uint32_t uVersion, uin
     /* Load our part of the VGAState */
     rc = pHlp->pfnSSMGetStructEx(pSSM, &pThis->svga, sizeof(pThis->svga), 0, g_aVGAStateSVGAFields, NULL);
     AssertRCReturn(rc, rc);
+
+    if (   uVersion >= VGA_SAVEDSTATE_VERSION_VMSVGA_DX
+        && uVersion <  VGA_SAVEDSTATE_VERSION_VMSVGA_GL43_CAPS)
+    {
+        /* The saved capabilities are the ones the guest has seen. Do not mix in the newer
+         * ones from the current host, the guest did not know about them. */
+        for (unsigned i = VMSVGA_DEVCAP_COUNT_DX; i < RT_ELEMENTS(pThis->svga.au32DevCaps); ++i)
+            pThis->svga.au32DevCaps[i] = 0;
+    }
 
     if (pThis->svga.fVMSVGA2dGBO)
     {

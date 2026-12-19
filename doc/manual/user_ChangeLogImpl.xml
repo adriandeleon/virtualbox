@@ -87,6 +87,12 @@ Rules for adding a changelog entry to make them look more uniform:
           will be removed in a future version of VirtualBox.</para>
       </listitem>
 
+      <listitem>
+        <para>3D: Linux guests using the VMSVGA graphics controller can now use
+          OpenGL 4.3, including compute shaders and shader storage buffers, if
+          the guest kernel and Mesa support it</para>
+      </listitem>
+
     </itemizedlist>
 
     <para>In addition, the following items were fixed or added:</para>
