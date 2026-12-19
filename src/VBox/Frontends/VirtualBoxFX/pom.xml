@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    VirtualBoxFX - Phase 0 spike of a JavaFX + AtlantaFX VM manager talking to
+    VBoxSVC through the in-tree Java/XPCOM bridge (vboxjxpcom.jar).
+
+    Build the bridge first (needs VBOX_WITH_JXPCOM := 1 in LocalConfig.kmk):
+        kmk -C src/libs/xpcom18a4
+    Then:
+        mvn -q compile exec:exec
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>org.vboxfx</groupId>
+    <artifactId>virtualboxfx</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <name>VirtualBoxFX (spike)</name>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.release>25</maven.compiler.release>
+
+        <javafx.version>27.0.1</javafx.version>
+        <atlantafx.version>3.0.0</atlantafx.version>
+        <ikonli.version>12.4.0</ikonli.version>
+
+        <!-- The VirtualBox build output: holds VBoxSVC, the XPCOM components,
+             libvboxjxpcom.so and the SDK jar. Override with -Dvbox.bin=... -->
+        <vbox.bin>${project.basedir}/../../../../out/linux.amd64/debug/bin</vbox.bin>
+        <vbox.jxpcom.jar>${vbox.bin}/sdk/bindings/xpcom/java/vboxjxpcom.jar</vbox.jxpcom.jar>
+
+        <!-- Runtime knobs passed through to the app by exec:exec. -->
+        <vboxfx.theme></vboxfx.theme>
+        <!-- Empty: the last choice of View > Menus in Title Bar (default true). -->
+        <vboxfx.titleBarMenus></vboxfx.titleBarMenus>
+        <vboxfx.snapshot></vboxfx.snapshot>
+        <vboxfx.snapshotDelayMs>1500</vboxfx.snapshotDelayMs>
+        <vboxfx.snapshotOva></vboxfx.snapshotOva>
+        <vboxfx.snapshotDrop></vboxfx.snapshotDrop>
+        <vboxfx.snapshotIso></vboxfx.snapshotIso>
+        <vboxfx.snapshotInstall></vboxfx.snapshotInstall>
+        <vboxfx.snapshotGroups></vboxfx.snapshotGroups>
+        <vboxfx.snapshotStorage></vboxfx.snapshotStorage>
+        <vboxfx.snapshotSettings></vboxfx.snapshotSettings>
+        <vboxfx.trace>false</vboxfx.trace>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>javafx-controls</artifactId>
+            <version>${javafx.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.mkpaz</groupId>
+            <artifactId>atlantafx-base</artifactId>
+            <version>${atlantafx.version}</version>
+        </dependency>
+        <!-- Icon font: Material Design 2 icons as JavaFX nodes that follow the theme's text colour. -->
+        <dependency>
+            <groupId>org.kordamp.ikonli</groupId>
+            <artifactId>ikonli-javafx</artifactId>
+            <version>${ikonli.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.kordamp.ikonli</groupId>
+            <artifactId>ikonli-material2-pack</artifactId>
+            <version>${ikonli.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>6.1.3</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- Generated from VirtualBox.xidl by glue-java.xsl; not published anywhere,
+             so it is taken straight from the kmk build output for the spike. -->
+        <dependency>
+            <groupId>org.virtualbox</groupId>
+            <artifactId>vboxjxpcom</artifactId>
+            <version>local</version>
+            <scope>system</scope>
+            <systemPath>${vbox.jxpcom.jar}</systemPath>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <!-- Guest OS icons are shared with the Qt GUI, not copied; see scripts/gen-os-icons.py. -->
+            <resource>
+                <directory>${project.basedir}/../VirtualBox/images</directory>
+                <targetPath>org/vboxfx/os</targetPath>
+                <includes>
+                    <include>os_*.png</include>
+                </includes>
+            </resource>
+        </resources>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.16.0</version>
+                <configuration>
+                    <compilerArgs>
+                        <arg>-Xlint:all,-serial</arg>
+                    </compilerArgs>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.7.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.8.0</version>
+                <configuration>
+                    <executable>java</executable>
+                    <!-- compile scope so the system-scoped vboxjxpcom.jar is included. -->
+                    <classpathScope>compile</classpathScope>
+                    <arguments>
+                        <!-- JNI into libvboxjxpcom.so and the JavaFX natives. -->
+                        <argument>--enable-native-access=javafx.graphics,vboxjxpcom</argument>
+                        <argument>-Dvbox.home=${vbox.bin}</argument>
+                        <argument>-Djava.library.path=${vbox.bin}</argument>
+                        <argument>-Dvboxfx.theme=${vboxfx.theme}</argument>
+                        <argument>-Dvboxfx.titleBarMenus=${vboxfx.titleBarMenus}</argument>
+                        <argument>-Dvboxfx.snapshot=${vboxfx.snapshot}</argument>
+                        <argument>-Dvboxfx.snapshotDelayMs=${vboxfx.snapshotDelayMs}</argument>
+                        <argument>-Dvboxfx.snapshotOva=${vboxfx.snapshotOva}</argument>
+                        <argument>-Dvboxfx.snapshotDrop=${vboxfx.snapshotDrop}</argument>
+                        <argument>-Dvboxfx.snapshotIso=${vboxfx.snapshotIso}</argument>
+                        <argument>-Dvboxfx.snapshotInstall=${vboxfx.snapshotInstall}</argument>
+                        <argument>-Dvboxfx.snapshotGroups=${vboxfx.snapshotGroups}</argument>
+                        <argument>-Dvboxfx.snapshotStorage=${vboxfx.snapshotStorage}</argument>
+                        <argument>-Dvboxfx.snapshotSettings=${vboxfx.snapshotSettings}</argument>
+                        <argument>-Dvboxfx.trace=${vboxfx.trace}</argument>
+                        <argument>--module-path</argument>
+                        <modulepath/>
+                        <argument>--module</argument>
+                        <argument>org.vboxfx/org.vboxfx.Launcher</argument>
+                    </arguments>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

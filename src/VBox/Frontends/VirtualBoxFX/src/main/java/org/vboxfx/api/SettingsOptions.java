@@ -1,0 +1,55 @@
+package org.vboxfx.api;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * What the settings dialog may offer for one machine: the choices its platform
+ * supports, the host's limits and networks, and how much of it can be edited
+ * now (access, with accessNote saying why when not everything can).
+ * Enum choices are Main constant names, as in MachineSettings.
+ * remoteDisplayExtPack is the extension pack that provides the remote display
+ * server, empty when none is installed; recordingFeatures is empty when this
+ * build cannot record; hostUsbDevices are the host's USB devices as filters
+ * that match each one exactly.
+ */
+public record SettingsOptions(Access access, String accessNote, String architecture,
+                              long minMemoryMb, long maxMemoryMb, long hostMemoryMb,
+                              long minCpus, long maxCpus, long hostCpus,
+                              long maxMonitors, Map<String, VramRange> vramRanges, List<String> controllersWith3d,
+                              List<String> firmwareTypes, List<String> bootDevices, int bootPositions,
+                              List<String> tpmTypes, List<String> graphicsControllers,
+                              List<String> audioControllers, List<String> networkAdapterTypes, int networkAdapters,
+                              List<String> usbControllers, Map<String, Bus> buses,
+                              List<String> bridgedInterfaces, List<String> hostOnlyInterfaces,
+                              List<String> internalNetworks, List<String> natNetworks,
+                              List<String> hostOnlyNetworks, String machineFolder,
+                              List<String> clipboardModes, List<String> dndModes, int serialPorts,
+                              List<String> portModes, List<String> authTypes, String remoteDisplayExtPack,
+                              List<String> recordingFeatures, List<MachineSettings.UsbFilter> hostUsbDevices)
+{
+    /**
+     * What Main lets a settings session change in the machine's current state.
+     * FULL when it is powered off or aborted; SAVED with a saved state;
+     * RUNNING while it runs or is paused, through a shared lock on its
+     * session; READ_ONLY otherwise (busy, stuck, or locked by another client).
+     */
+    public enum Access { FULL, SAVED, RUNNING, READ_ONLY }
+
+    /** Whether anything can be changed now. */
+    public boolean editable()
+    {
+        return access != Access.READ_ONLY;
+    }
+
+    /** VRAM limits for a graphics controller, without and with 3D acceleration. */
+    public record VramRange(long min, long max, long max3d) {}
+
+    /**
+     * Storage bus limits, which device types it takes, and the controller
+     * types it has (those whose devices can be hot-plugged in hotplugTypes).
+     * maxInstances is for this machine's chipset.
+     */
+    public record Bus(long maxPorts, long devicesPerPort, List<String> deviceTypes, long minPorts, long maxInstances,
+                      List<String> controllerTypes, List<String> hotplugTypes) {}
+}

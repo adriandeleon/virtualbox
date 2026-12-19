@@ -1,0 +1,178 @@
+/* VirtualBoxFX styles on top of the AtlantaFX theme; colours come from its looked-up -color-* tokens. */
+
+.vm-cell {
+    -fx-padding: 6 8 6 4;
+    -fx-spacing: 12;
+    -fx-alignment: center-left;
+}
+
+.state-dot {
+    -fx-min-width: 10;
+    -fx-min-height: 10;
+    -fx-max-width: 10;
+    -fx-max-height: 10;
+    -fx-background-radius: 5;
+    -fx-background-color: -color-fg-subtle;
+}
+.state-dot.running { -fx-background-color: -color-success-emphasis; }
+.state-dot.paused  { -fx-background-color: -color-warning-emphasis; }
+.state-dot.saved   { -fx-background-color: -color-accent-emphasis; }
+.state-dot.busy    { -fx-background-color: -color-accent-fg; }
+.state-dot.error   { -fx-background-color: -color-danger-emphasis; }
+
+.state-chip {
+    -fx-padding: 2 10;
+    -fx-background-radius: 10;
+    -fx-background-color: -color-neutral-muted;
+    -fx-text-fill: -color-fg-default;
+}
+.state-chip.running { -fx-background-color: -color-success-muted; -fx-text-fill: -color-success-fg; }
+.state-chip.paused  { -fx-background-color: -color-warning-muted; -fx-text-fill: -color-warning-fg; }
+.state-chip.saved   { -fx-background-color: -color-accent-muted;  -fx-text-fill: -color-accent-fg; }
+.state-chip.busy    { -fx-background-color: -color-accent-subtle; -fx-text-fill: -color-accent-fg; }
+.state-chip.error   { -fx-background-color: -color-danger-muted;  -fx-text-fill: -color-danger-fg; }
+
+.details-pane {
+    -fx-background-color: -color-bg-default;
+}
+
+.status-bar {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: -color-border-default transparent transparent transparent;
+}
+
+.group-cell {
+    -fx-padding: 6 8 6 2;
+    -fx-alignment: center-left;
+}
+
+.operations-pane {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: transparent transparent transparent -color-border-default;
+}
+.operations-pane .list-view {
+    -fx-background-color: transparent;
+    -fx-border-width: 0;
+}
+
+/* ---- Icons (Ikonli font icons follow the theme's colours) ---- */
+.ikonli-font-icon {
+    -fx-icon-size: 16px;
+    -fx-icon-color: -color-fg-default;
+}
+.tool-bar .button .ikonli-font-icon,
+.tool-bar .toggle-button .ikonli-font-icon {
+    -fx-icon-size: 18px;
+}
+.button.flat.accent .ikonli-font-icon  { -fx-icon-color: -color-accent-fg; }
+.button.flat.success .ikonli-font-icon { -fx-icon-color: -color-success-fg; }
+.button.flat.danger .ikonli-font-icon  { -fx-icon-color: -color-danger-fg; }
+.button:disabled .ikonli-font-icon     { -fx-opacity: 0.45; }
+.toggle-button:selected .ikonli-font-icon { -fx-icon-color: -color-fg-emphasis; }
+
+.detail-key .ikonli-font-icon,
+.group-icon,
+.snapshot-icon {
+    -fx-icon-color: -color-fg-muted;
+    -fx-icon-size: 18px;
+}
+.group-icon { -fx-icon-color: -color-accent-fg; }
+.snapshot-icon.current { -fx-icon-color: -color-accent-fg; }
+.details-title .ikonli-font-icon { -fx-icon-color: -color-accent-fg; }
+.empty-state .ikonli-font-icon { -fx-icon-color: -color-fg-subtle; }
+
+.dialog-icon         { -fx-icon-size: 40px; }
+.dialog-icon.accent  { -fx-icon-color: -color-accent-fg; }
+.dialog-icon.danger  { -fx-icon-color: -color-danger-fg; }
+
+.op-icon            { -fx-icon-size: 20px; }
+.op-icon.running    { -fx-icon-color: -color-accent-fg; }
+.op-icon.succeeded  { -fx-icon-color: -color-success-fg; }
+.op-icon.failed     { -fx-icon-color: -color-danger-fg; }
+
+/* State dot as a badge on the OS icon in machine rows. */
+.state-dot.badge {
+    -fx-min-width: 12;
+    -fx-min-height: 12;
+    -fx-max-width: 12;
+    -fx-max-height: 12;
+    -fx-background-radius: 6;
+    -fx-border-color: -color-bg-default;
+    -fx-border-width: 2;
+    -fx-border-radius: 6;
+}
+
+/* ---- Menus: in the title bar (HeaderBar) or under a normal one ---- */
+.title-bar {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: transparent transparent -color-border-muted transparent;
+    -fx-min-height: 38px;
+}
+.title-bar .app-menu-bar {
+    -fx-background-color: transparent;
+    -fx-border-width: 0;
+    -fx-padding: 0 0 0 6px;
+}
+.title-bar-title {
+    -fx-text-fill: -color-fg-muted;
+    -fx-font-weight: bold;
+}
+.app-menu-bar .menu-item .ikonli-font-icon { -fx-icon-size: 16px; }
+
+/* ---- Settings dialog ---- */
+.settings-dialog .settings-sections .list-cell { -fx-padding: 7px 10px; }
+.settings-read-only {
+    -fx-padding: 8px 12px;
+    -fx-background-color: -color-warning-subtle;
+    -fx-text-fill: -color-warning-fg;
+}
+.settings-read-only .ikonli-font-icon { -fx-icon-color: -color-warning-fg; }
+/* A running or saved machine: some settings can change. */
+.settings-partial {
+    -fx-padding: 8px 12px;
+    -fx-background-color: -color-accent-subtle;
+    -fx-text-fill: -color-accent-fg;
+}
+.settings-partial .ikonli-font-icon { -fx-icon-color: -color-accent-fg; }
+.settings-problems { -fx-padding: 8px 20px 0 200px; }
+.settings-problems .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }
+.settings-toolbar { -fx-padding: 2px 4px; }
+
+/* ---- Tools window ---- */
+.tools-toolbar { -fx-padding: 8px 12px; }
+.tools-tabs > .tab-header-area { -fx-padding: 4px 8px 0 8px; }
+.tools-status {
+    -fx-padding: 6px 12px;
+    -fx-border-color: -color-border-muted transparent transparent transparent;
+}
+.tools-value, .tools-value:focused {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-padding: 0;
+}
+.tools-problem .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }
+
+/* Log viewer */
+.log-view .list-cell {
+    -fx-font-family: "monospace";
+    -fx-font-size: 12px;
+    -fx-padding: 1px 8px;
+}
+.log-view .list-cell:match { -fx-background-color: -color-warning-subtle; }
+.log-view .list-cell:match:selected { -fx-background-color: -color-accent-subtle; }
+.log-line-number {
+    -fx-text-fill: -color-fg-subtle;
+    -fx-min-width: 52px;
+    -fx-alignment: center-right;
+}
+
+/* Drag and drop in the machine tree: into a group, or between rows. */
+.machine-tree .tree-cell:drop-into { -fx-background-color: -color-accent-subtle; }
+.machine-tree .tree-cell:drop-before {
+    -fx-border-color: -color-accent-emphasis transparent transparent transparent;
+    -fx-border-width: 2px 0 0 0;
+}
+.machine-tree .tree-cell:drop-after {
+    -fx-border-color: transparent transparent -color-accent-emphasis transparent;
+    -fx-border-width: 0 0 2px 0;
+}

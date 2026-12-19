@@ -1,0 +1,727 @@
+# VirtualBoxFX
+
+A JavaFX + AtlantaFX VM manager that talks to VBoxSVC through the in-tree
+Java/XPCOM bridge. It replaces only the **manager**; starting a VM still
+launches the existing Qt `VirtualBoxVM` window via
+`IMachine::launchVMProcess(session, "gui", …)`, exactly like the Qt manager.
+
+## What it does
+
+- **Machine tree** with VM groups (`IMachine::groups`). Order, open/closed
+  groups and the last selection are read from and saved to the same global
+  extradata as the Qt manager (`GUI/GroupDefinitions*`, `GUI/LastItemSelected`),
+  on exit like Qt does, so both managers agree. Entries it does not
+  understand (cloud providers, …) are kept.
+- **Details** of the selected machine or group, updated live from events.
+- **Start** (Qt VM window), **Shut Down** (ACPI), **Save State**, **Power Off**.
+- **Snapshots** tab: tree with Current State, **Take / Restore / Delete**.
+- **New VM** dialog: name, folder, OS family/type (host architecture only),
+  memory, CPUs, optional new VDI and installer ISO. Uses
+  `IMachine::applyDefaults`, then attaches the disk and ISO on the OS type's
+  recommended buses.
+- **Unattended installation** (Phase 6, in the New VM dialog): a chosen ISO
+  is read by VBoxSVC at once (`IUnattended::detectIsoOS`); the OS it holds
+  becomes the OS type and the dialog says whether VirtualBox can install
+  it. If it can, the right side is filled in: user name, password (asked
+  twice), host name and domain, the edition on a Windows ISO, a product key
+  for Windows, the Guest Additions and their ISO, and starting without a
+  window. *Create and Install* creates the machine, then runs `prepare`,
+  `constructMedia` and `reconfigureVM` and starts the machine, the order
+  the Qt manager uses. The fields are checked as the Qt wizard checks them
+  (user names by guest family, host name, domain, product key).
+- **Settings** (Phase 2): General (name, OS type, description, shared
+  clipboard, drag and drop), System
+  (memory, CPUs, firmware, boot order, TPM, UTC clock), Display (controller,
+  VRAM, monitors, 3D), Storage (see Phase 8), Audio, Network (four adapters:
+  attachment, interface or network name, adapter type, MAC, cable), USB
+  controller, Shared Folders. Choices and limits come from the machine's
+  platform and the host (`IPlatformProperties`, `ISystemProperties`, `IHost`).
+  Problems are listed in words at the bottom, by page, and block Save.
+  Only the settings that changed are written, under one write lock; if
+  VBoxSVC refuses any of them, none is kept (`discardSettings`). A machine
+  that is busy, stuck or locked by another client opens read-only, with
+  the reason.
+- **Tools** (Phase 3), a separate window from the toolbar or the Tools menu
+  (Ctrl+D, Ctrl+H, Ctrl+T as in the Qt manager):
+  - *Media*: hard disks, optical and floppy images, with snapshot
+    differencing disks under their parent and the machines using each.
+    Add an existing image, create a disk (VDI, VMDK or VHD by extension,
+    dynamic or pre-allocated), grow a disk, release it from the machines
+    using it now (snapshots keep theirs), remove it from the list or delete
+    its file. Media are checked (`refreshState`) when listed, as the Qt GUI
+    does; Main reports them inaccessible until then. Phase 9 adds, as in
+    the Qt Virtual Media Manager:
+    - *Copy…*: a hard disk to a new VDI, VMDK or VHD (by extension),
+      dynamic or pre-allocated; a snapshot image is copied with its
+      parents merged into one base disk.
+    - *Move…*: any image to a new folder or name; machines keep it.
+    - *Compact…*: VDI and VHD disks (Main's only formats that compact)
+      give zeroed blocks back to the host.
+    - *Type* and *Description* in the details, with *Apply*: Normal,
+      Immutable, Writethrough, Shareable, Multi-attach for disks
+      (Writethrough or Read-only for floppies). Each type says what it
+      does, and a type Main would refuse says why first: a differencing
+      image, a disk used by several machines, Immutable or Multi-attach
+      while attached, Writethrough or Shareable with snapshots, Shareable
+      on a dynamic disk.
+  - *Networks*: create, change and remove NAT networks (name, IPv4 prefix,
+    DHCP); create, change (address, mask, DHCP server) and remove host-only
+    interfaces.
+  - *Extension Packs*: the installed packs and whether they are usable.
+  Mistakes are listed in words before anything is sent. Results show in the
+  window's status line and the Activity panel.
+- **Clone, export, import** (Phase 4), with the Qt manager's shortcuts:
+  - *Machine > Clone…* (Ctrl+O, also in the context menu): name, folder,
+    full or linked clone, which snapshots to copy, MAC address policy, keep
+    disk names or hardware UUIDs. A linked clone first takes a "Linked Base
+    for A and B" snapshot of the source, as the Qt GUI does.
+  - *File > Export Appliance…* (Ctrl+E): one or more machines to .ova or
+    .ovf, OVF 0.9 / 1.0 / 2.0, MAC policy, manifest, ISO images.
+  - *File > Import Appliance…* (Ctrl+I): the file is read as an Activity
+    operation, then each machine's name, OS type, processors, memory,
+    description and devices or disks to leave out can be changed; base
+    folder, MAC policy and conversion to VDI apply to all. A license, if
+    the appliance has one, must be accepted. Each machine's settings file
+    follows its new name and the base folder.
+- **Groups** (Phase 5): drag a machine, or a whole group, to another group
+  or to another place in the tree; hold Ctrl to add a machine to a group and
+  keep it where it was. *Machine > Move to Group* (also in the context menu)
+  does the same from a menu, with *New Group…*. The new order is saved at
+  once in the Qt layout keys; each machine's new groups are saved in the
+  Activity panel. Running machines stay where they are, as in the Qt manager
+  (Main refuses them). When a machine's first group changes, Main moves its
+  folder too (for example into `…/Lab/`), as it does for the Qt manager.
+- **Storage editing** (Phase 8, *Settings > Storage*): the controller tree
+  with a details pane beside it.
+  - *Add*: a controller of any type the machine's platform has (the menu
+    turns off a bus once it has as many controllers as the chipset
+    allows; names as in Qt: "AHCI", "AHCI 2", "NVMe"…), a hard disk (*New
+    Disk…*: a dynamically allocated VDI in the machine folder, sized from
+    the OS type's recommendation, made when you save; or *Existing
+    Disk…*), an empty optical or floppy drive. *Remove* takes a device, or
+    a controller with its devices; disk files are kept.
+  - A controller: name, type (within its bus), port count (within Main's
+    limits; adding a device past it raises it) and host I/O cache.
+  - A device: its slot, picked from every free slot on any controller that
+    takes it, so a device moves between ports and controllers; the disc
+    or floppy image (*Choose…*, *Eject*); and its flags: *Solid-state
+    drive*, *Live CD/DVD*, *Hot-pluggable* (only where the controller can
+    hot-plug).
+  - Checked as in Qt, plus Main's bus limits: names given and different,
+    devices within the ports and of a type the bus takes, a disk chosen for
+    every hard disk slot, no disk attached twice, new disk files free and
+    named `.vdi`.
+  - Saved in the order Main needs: removed controllers go first, devices
+    that moved are detached, renames go through a temporary name (so two
+    controllers can swap names), then controllers are configured and added,
+    new disks created, devices attached and their flags set. If Main
+    refuses anything, the session's changes are discarded and the disks
+    this save created are deleted.
+- **Settings of a running or saved machine** (Phase 10): the dialog opens
+  with a note saying what can change, and enables only what Main changes
+  in that state (`Machine::i_checkStateDependency` and the setters' own
+  checks):
+  - running or paused: the description, shared clipboard and drag and
+    drop, each adapter's attachment, network and cable, the disc or floppy
+    in a drive, Live CD/DVD, audio input and output, and shared folders,
+    which can also be *temporary* (shared only until the machine powers
+    off, `IConsole::createSharedFolder`, as the Qt GUI's unticked *Make
+    permanent*);
+  - saved: the name, the description, each adapter's attachment, network
+    and cable, Live CD/DVD, audio input and output.
+  - Pages and parts that cannot change (System, Display's Screen tab, the
+    USB controller, Serial Ports; Recording while running; Shared Folders
+    with a saved state) say so and are greyed out. `SettingsCheck.
+    lockedChanges` is the check behind the disabled controls.
+  - A running machine is saved through a shared lock on its session, as
+    the Qt GUI does, so each change reaches the running machine. If Main
+    refuses any change, temporary folders are put back and the rest is
+    discarded. If the machine was started or stopped while the dialog was
+    open, nothing is written and the Activity panel says why.
+  - Main saves a running machine's settings the moment its clipboard or
+    drag-and-drop mode changes (`Machine::i_onSettingsChanged`, "@todo why
+    is this required?"), which commits every change made before it. So
+    those two are set last. Should drag and drop be refused after the
+    clipboard was taken, the rest is kept, as Main saved it, and the error
+    says so.
+- **USB filters, serial ports, remote display, recording** (Phase 11), as
+  the Qt GUI's pages:
+  - USB: *Device filters* under the controller, with an *Active* box,
+    *Add* (*New Filter N*), *Add from Device* (a host device's IDs,
+    names, serial number and port), *Edit…* (every field, and *Remote*:
+    any, yes, no), move up and down (filters are tried in order), and
+    *Remove*. They change in any state: Main applies them to a running
+    machine at once. ID, revision and port fields are checked against
+    Main's own parser (`USBFilter.cpp`), not the Qt GUI's pattern: one
+    hexadecimal number up to FFFF, or expressions joined by `|`, in which
+    numbers are decimal, `0x` hexadecimal or `0` octal. Qt's pattern lets
+    `0-ff` and `1,2,3` through; Main refuses both, and a debug VBoxSVC
+    stops on an assertion for `0-ff`.
+  - Serial Ports (powered off only, as in Qt): a tab per port; COM1–COM4
+    or a user-defined IRQ and I/O port; the mode (disconnected, host pipe,
+    host device, raw file, TCP); *Connect to an existing pipe or socket*
+    for a pipe or TCP; and the path or address. Checked as in Qt: IRQs and
+    I/O ports differ, paths differ, and every connected port has one. Main
+    refuses a mode that needs a path while the path is empty, so a new path
+    is set before the mode and an emptied one after it.
+  - Display is now three tabs. *Remote Display*: on or off, ports (lists
+    and ranges), authentication, timeout, multiple connections; in any
+    state (Main restarts a running machine's server). It says what
+    serves it: an extension pack, the server installed with VirtualBox
+    (Main's `Built-in-VBoxVRDP`), or none. *Recording*: on or off,
+    video and/or audio, file, frame size, frame rate, video bitrate,
+    screens; when powered off or saved. Main refuses screen settings while
+    a machine records, and FX does not start or stop recording on a
+    running machine yet. Main adds `-screenN.webm` to the file name, one
+    file per screen; the tab says so.
+- **Network: promiscuous mode and port forwarding** (Phase 12), as the
+  Qt GUI's *Advanced* part of an adapter:
+  - *Promiscuous mode* (Deny, Allow VMs, Allow All) for every attachment
+    but NAT, Generic and Not attached, as in Qt; in any state.
+  - *Port Forwarding…* (NAT only) opens the adapter's rules: name,
+    protocol, host IP and port, guest IP and port, with *Add* (*Rule N*),
+    *Copy*, *Edit…* and *Remove*. Problems show in that dialog as the
+    rules are edited, and again in Settings, where they block Save. The
+    checks are Qt's (`UIPortForwardingTable::validate`: ports 1–65535,
+    IPs empty or literal IPv4 or IPv6, different names, no two rules on
+    one protocol, host port and host IP) plus Main's refusal of a comma in
+    a name. In any state: Main passes each rule to a running machine's NAT
+    at once.
+  - Changed and removed rules are removed first, then new and changed ones
+    added, so a rule can take a name or host port another gives up in the
+    same save. On a running machine, if Main refuses the save, the rule
+    changes already made are undone through the NAT engine before
+    `discardSettings`, so the running NAT is put back as well.
+  - Rules belong to the adapter's NAT engine whatever it is attached to,
+    and are kept when it is attached to something else, as Main and Qt
+    keep them. Main returns them sorted by name.
+  - A problem the machine already had when the dialog opened (say, a
+    device twice in the boot order) does not block saving when the page it
+    is on is locked: it cannot be put right there.
+- **Search and group actions** (Phase 7): a search field above the tree
+  (Ctrl+F; Esc clears it, Enter goes to the first match) shows only the
+  machines whose name, OS type, state or group contains every word typed,
+  with the groups that lead to them; "debian running" finds running Debian
+  machines. The *Group* menu, and the context menu of a group row, have
+  *Rename Group…* (F2), *Ungroup* (its machines and subgroups move up to
+  where it was) and *Sort* (subgroups, then machines, by name; for a
+  machine row, its group). As in the Qt manager, Rename and Ungroup need
+  every machine in the group to be powered off, and Sort changes only the
+  stored order. While searching, dragging and these actions are off, and
+  the layout that is saved is the whole tree's, not the filtered one.
+- **Preferences** (Phase 5, *File > Preferences…*, Ctrl+G): default machine
+  folder, remote display authentication library, update checks (how often,
+  which releases), proxy, and, for the Qt VM windows of running machines,
+  language, maximum guest screen size, scale factor, raising the window under
+  the mouse, the host screen saver and keyboard capture. Settings live where
+  the Qt manager keeps them (system properties, the host update agent, global
+  extradata), so both managers show the same; only what changed is written.
+- **Logs** (Phase 5, *Machine > Show Log…*, Ctrl+L): VBox.log, its older
+  copies and VBoxHardening.log, read through Main, with line numbers; find
+  (Enter / Shift+Enter, F3) with a match count, only matching lines, copy
+  (Ctrl+C), reload, save a copy. Up to 64 MB of a log is shown.
+- **Remove**: Remove Only, or Delete All Files (settings, logs, snapshots, hard
+  disks, and ISO or floppy images inside the machine's own folder; images
+  elsewhere are kept, as in the Qt GUI). Running machines cannot be removed.
+- **Activity** panel: every operation with its progress; failures show their
+  error text there instead of a modal dialog.
+- Light/dark Primer theme; the choice is remembered (Java preferences).
+- Menus (File, Machine, View, Help) in the window's title bar, using JavaFX's
+  `StageStyle.EXTENDED` and `HeaderBar` (final API in JavaFX 27, no preview
+  flag). The window's minimise/maximise/close buttons are drawn by JavaFX and
+  follow the app theme. **View > Menus in Title Bar** switches to a normal
+  title bar with the menus under it; the window is reopened in place, since a
+  stage's style is fixed once shown. Machine menu items fire the toolbar
+  buttons and share their enabled state.
+- Icons: Material Design 2 (outlined) icons from Ikonli for actions, tabs,
+  detail rows, snapshots and activity status; they follow the theme's colours.
+  Machines show the Qt GUI's own guest OS images, with a state badge.
+
+## Prerequisites
+
+- A kmk build of this tree (Linux, `KBUILD_TYPE=debug` by default).
+- The Java XPCOM bridge, which is off by default. Add to `LocalConfig.kmk`
+  (local only, not committed):
+
+  ```
+  VBOX_WITH_JXPCOM := 1
+  ```
+
+  then build just that part:
+
+  ```bash
+  source env.sh && export KBUILD_TYPE=debug && kmk -C src/libs/xpcom18a4
+  ```
+
+  This produces `out/linux.amd64/debug/bin/libvboxjxpcom.so` and
+  `out/linux.amd64/debug/bin/sdk/bindings/xpcom/java/vboxjxpcom.jar`.
+  The bridge is compiled by kmk with the JDK that `Config.kmk` detects
+  (here the system JDK 21 at `/usr/lib/jvm/default-java`).
+- JDK 25 and Maven 3.9+ to build and run the app.
+
+## Build, test, run
+
+```bash
+mvn -q test              # unit tests (formats and checks)
+mvn -q compile exec:exec # run the manager
+```
+
+The app runs as the named module `org.vboxfx` on the module path, with
+`vboxjxpcom` as an automatic module.
+
+Options (Maven properties passed through to the app):
+
+| Property | Default | Meaning |
+|---|---|---|
+| `vbox.bin` | `../../../../out/linux.amd64/debug/bin` | VirtualBox binaries + SDK jar |
+| `vboxfx.theme` | *(empty: last choice)* | `light` or `dark` |
+| `vboxfx.titleBarMenus` | *(empty: last choice, default `true`)* | menus in the title bar, or under a normal one |
+| `vboxfx.trace` | `false` | print every Main event with a timestamp |
+| `vboxfx.snapshot` | *(empty)* | development aid: write `<value>-*.png` captures of the main window, the dialogs (nothing is saved), Tools, Preferences and the selected machine's log, open the Machine menu, switch the menu mode and back, then exit |
+| `vboxfx.snapshotDelayMs` | `1500` | delay before the first of those captures |
+| `vboxfx.snapshotOva` | *(empty)* | also render the Import dialog for this appliance (nothing is imported) |
+| `vboxfx.snapshotDrop` | *(empty)* | `NAME=GROUP`: also move machine NAME into GROUP as a drop would. **This changes the machine**: for test machines only |
+| `vboxfx.snapshotIso` | *(empty)* | also render the New VM dialog with this installer ISO (nothing is created) |
+| `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB`, `dvd:CTRL`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
+| `vboxfx.snapshotGroups` | *(empty)* | `op;op;…`, each run through the manager's own code and captured as `-groups-N.png`: `search:TEXT`, `sort:/PATH`, `rename:/PATH=NAME`, `ungroup:/PATH`. **All but search change machines or the stored layout**: for test machines only |
+| `vboxfx.snapshotInstall` | *(empty)* | with `vboxfx.snapshotIso`: press *Create and Install* for a machine of this NAME, started headless. **This creates and starts a machine**: for testing only |
+
+Scene captures cannot show the title bar buttons or open menus. The capture
+run prints `vboxfx: menu open` and `vboxfx: switched` and pauses at each, so
+the real windows can be grabbed from outside, e.g. with
+`import -window $(xdotool search --name '^VirtualBoxFX$')` (XWayland). It
+does not use `javafx.scene.robot`, which on a Wayland desktop asks the user
+for screen-sharing permission.
+
+The `-activity` capture powers off the selected machine when it is not
+running, which fails harmlessly and shows an error in the Activity panel.
+
+Guest OS icons are not copied: Maven packages `../VirtualBox/images/os_*.png`
+directly, and `src/main/resources/org/vboxfx/os/os-icons.properties` maps each
+OS type id to its image. That map is generated from the Qt GUI's
+`UIIconPool.cpp`; regenerate it when that file changes:
+
+```bash
+python3 scripts/gen-os-icons.py
+```
+
+Unknown types, and the one image `UIIconPool.cpp` names that the tree does not
+have (`os_linux22.png`), fall back to `os_other.png`.
+
+`vboxjxpcom.jar` is a `system`-scoped dependency pointing into `out/`, so a
+`kmk` rebuild is picked up without a reinstall; Maven warns about the scope.
+
+## Layout
+
+```
+org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
+                   (versioned package: it changes with every API bump).
+                   VmInfo / VmEvent / VmState / SnapshotInfo / OsTypeInfo /
+                   NewVmSpec / MachineSettings / SettingsOptions / MediumInfo /
+                   MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
+                   CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
+                   GlobalPreferences / LogFile / LogText / IsoInfo /
+                   UnattendedSpec
+                   are plain values for the UI.
+org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
+                   GroupDefinitions: the Qt group layout format (unit-tested)
+                   SettingsCheck: settings validation, in words (unit-tested)
+                   ToolsCheck: disk, NAT and host-only validation (unit-tested)
+                   ApplianceCheck: clone, export, import validation (unit-tested)
+                   PreferencesCheck: the Qt preference formats and checks (unit-tested)
+                   GroupMoves: new group lists for a drop; Main's group name rules (unit-tested)
+                   LogSearch: log lines and find (unit-tested)
+                   UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
+                   MachineFilter: the tree's search (unit-tested)
+                   StorageCheck: the Storage page's checks, slot and controller names (unit-tested)
+org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
+                   OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
+                   MediaPane, NetworksPane, CloneDialog, ExportDialog,
+                   ImportDialog, PreferencesDialog, LogViewer, DevCapture
+```
+
+Threading: every Main call, including event polling, runs on one
+`vbox-api` thread. Events come from a passive listener drained every 50 ms
+(the Qt GUI's `UIMainEventListener` uses the same passive model on its own
+thread). `IProgress` is followed by polling every 100 ms, so the API thread is
+never blocked for a whole operation. Results reach the FX thread through
+`Platform.runLater`; COM objects never leave the api package.
+
+## Test results
+
+Debian 13, dev build 7.2.97 r175268, JDK 25, JavaFX 27.0.1, AtlantaFX 3.0.0.
+
+Phase 0 (2026-12-17):
+
+| Check | Result |
+|---|---|
+| Bridge builds with JDK 21 / runs on JDK 25 | Yes |
+| Connect / list VMs | ~50 ms / ~2 ms |
+| Event latency (call → event in client) | 25–55 ms |
+| Start headless / save / restore / power off | 0.4 s / 0.4 s / 0.8 s / 0.1 s |
+| Start `gui` → Qt `VirtualBoxVM` window | Works |
+
+Phase 1 (2026-12-17), driven through `VBoxClient` from a separate test program
+while the app was checked with `vboxfx.snapshot` captures:
+
+| Check | Result |
+|---|---|
+| Create VM with 2 GB VDI + ISO / without disk | 88 ms / 10 ms; ISO in the existing IDE DVD drive, disk on SATA 0 |
+| Create with a duplicate name | Refused: "Machine settings file … already exists" |
+| Take / restore / take (offline) | ~105 ms each; tree and Current State correct |
+| Take snapshot while running | 208 ms, marked online |
+| Remove while running | Refused: "… while it is locked" |
+| Delete snapshot / Delete All Files | ~110 ms; VM folders gone, ISO kept |
+| Qt group layout: Linux stored closed, last item inside it | Restored the selection, opened Linux, saved `go=Linux` + `Lab/Linux` on exit; unknown entries kept |
+| Failure path | Error text and result code in the Activity panel |
+| `mvn test` | 5 tests pass |
+
+Phase 2 (2026-12-17), same method:
+
+| Check | Result |
+|---|---|
+| Read settings + options | ~100 ms |
+| Change something on every page at once | Applied in 46 ms; read back equal on every page |
+| Refused change (VRAM 99999) together with a rename | Refused with Main's text ("Invalid VRAM size … [2, 256] MB"); nothing kept, not even the rename |
+| Eject an ISO, add a second DVD drive, then remove it | Correct; renaming moved the VM folder, as in the Qt GUI |
+| USB controller and shared folder add / remove | Correct |
+| Untouched dialog | Gives back exactly the settings it opened with, so Save writes nothing |
+| Running machine | Opens read-only: "The machine is in use. Shut it down to change its settings." |
+| Machine with the settings above | Boots (EFI, TPM 2.0) |
+| `mvn test` | 9 tests pass (4 for SettingsCheck) |
+
+Phase 3 (2026-12-17), same method:
+
+| Check | Result |
+|---|---|
+| List all media (none registered) | 5 ms |
+| Create 1 GB VDI / 8 MB pre-allocated VMDK | 22 ms / 108 ms |
+| Grow to 2 GB / shrink | 3 ms / refused: "Shrinking is not yet supported" |
+| Same file name again | Refused (`VERR_ALREADY_EXISTS`) |
+| After a snapshot | Base shows "fxp3-Media (snapshot)", the differencing disk under it shows "fxp3-Media" |
+| Remove a disk still in use | Refused: "… still attached to 1 virtual machines" |
+| Release an ISO also used by a snapshot | Ejected, drive kept; the snapshot still lists it |
+| Release a hard disk, then delete it | Detached; file gone and unregistered |
+| Remove a floppy image | Unregistered; file kept |
+| NAT network create / rename + new prefix + DHCP off | 9 ms; read back equal, gateway follows the prefix |
+| NAT network with a name already in use | Refused by `VBoxClient` (Main accepts it, see below) |
+| Create a host-only interface | Fails here: "failed to open /dev/vboxnetctl: Permission denied" (driverless build) |
+| Extension packs | Lists the build's VBoxDTrace pack as usable |
+| `mvn test` | 13 tests pass (4 for ToolsCheck) |
+
+Main accepts a second NAT network with an existing name unless a running
+machine uses the first one: `VirtualBox::i_registerNATNetwork` tests the
+name's reference count, not whether the name exists. `VBoxClient` checks
+the name itself.
+
+Main also reports a resized disk's old size until `refreshState()`, so
+`resizeMedium` calls it, as VBoxManage does before showing a medium.
+
+Phase 4 (2026-12-17), same method:
+
+| Check | Result |
+|---|---|
+| Full clone (1 GB disk) | 110 ms; same memory, CPUs, OS; own disk in its own folder; new MAC |
+| Linked clone | 217 ms; "Linked Base for …" snapshot on the source; one differencing disk; MAC kept when asked |
+| Clone to a name in use | Refused: "Machine settings file … already exists" |
+| Export one machine to OVA 1.0 with manifest | 106 ms |
+| Export two machines to OVF 2.0 with ISO images | Disks and ISOs written beside the .ovf |
+| Export over an existing file | Refused (`VERR_ALREADY_EXISTS`); the dialog says so first |
+| Read an OVA / a missing file | 114 ms / refused (`VERR_FILE_NOT_FOUND`) |
+| Import, renamed, sound card left out | 104 ms; new name and folder, no audio |
+| Import two machines renamed, 1 GB each, converted to VDI | Each in its own folder; VDI disks; ISOs back in the DVD drives |
+| Untouched Import dialog | Gives back exactly what Main read |
+| Import the same token twice | Refused: "The appliance is no longer open; read it again." |
+| `mvn test` | 17 tests pass (4 for ApplianceCheck) |
+
+The appliance reports memory in bytes. Main imports a machine with 0 MB if
+given a small number (found by giving it MB), so the dialog works in MB,
+converts, and refuses less than 4 MB.
+
+Delete All Files now uses the Qt GUI's cleanup mode
+(`DetachAllReturnHardDisksAndVMRemovable`): before Phase 4 it left behind
+ISO images that an imported appliance had put in the machine's folder.
+
+Phase 5 (2026-12-17), same method, with three test machines (one started
+headless twice to have two logs) and two app runs that moved one of them by
+`vboxfx.snapshotDrop`:
+
+| Check | Result |
+|---|---|
+| Save every preference, read them back | 64 ms; all as written, except that Main stores a proxy `host:port` as `http://host:port` |
+| Relative default machine folder | Refused by Main ("… is not fully qualified"); the dialog says so first |
+| Restore the first values | Identical; `VBoxManage list systemproperties` and `updatecheck list` unchanged |
+| Untouched Preferences dialog | Gives back exactly what was read, so nothing is written |
+| Set the groups of 1 machine / 2 at once | 47 ms; progress per machine |
+| Invalid group name / a group named like a machine | Refused by Main, naming the machine: "Invalid machine group '/bad:name'", "… conflicts with a virtual machine name" |
+| Groups of a running machine | Refused ("already locked for a session"); the tree does not let it be dragged |
+| Drop a machine into a group, then back to the top level (in the app) | About 1 s each; placed where dropped; Main moved its folder into `…/fxp5-Lab/` and back |
+| List logs / read VBox.log (326 KB) | 8 ms / 16 ms; the same text as the file |
+| Read with a 1000-byte limit | Exactly 1000 bytes, marked truncated |
+| Find "VMM" in 4,420 lines | 56 matches; "only matching lines" shows just those |
+| `mvn test` | 27 tests pass (10 new) |
+
+`IMachine.setGroups` in the Java XPCOM bindings crashes the JVM (SIGSEGV in
+`SetupParams`, libvboxjxpcom.so). `genjifaces.xsl` gives the setter of an
+array attribute no size parameter, so the native glue takes the `String[]`
+for the count. `VBoxClient` calls the same native entry point with
+(count, array), as the typelib describes. The same fault affects every
+settable non-byte array attribute, for any Java client: `forcedOptions`,
+`suppressedOptions`, `features`, `groups`, `environmentChanges`.
+
+Phase 6 (2026-12-17), with copies of a Debian 13.7 netinst ISO and a
+Fedora 45 Workstation Live ISO, a random file and a missing path:
+
+| Check | Result |
+|---|---|
+| Detect Debian netinst / Fedora Live | 13 ms / 3 ms; Debian13_64 "13.7.0 Trixie", can be installed / Fedora_64 "45 WS Live", cannot |
+| Detect a random file / a missing path | Not recognised / refused ("… VERR_FILE_NOT_FOUND") |
+| Create with a host name without a domain | Refused by Main ("Incomplete hostname … must include both a name and a domain"); the dialog does not allow it |
+| Create and prepare through `VBoxClient` | 176 ms; answer-file image in the IDE DVD drive, disk on SATA, boot disk then DVD |
+| *Create and Install* in the app (`vboxfx.snapshotInstall`) | Created, prepared and started headless; preseed has the dialog's host name, domain and user |
+| Same answers as `VBoxManage unattended install` | Identical answer files, apart from the host name and the password's salt |
+| Delete All Files afterwards | Machine folder gone, answer files and image included |
+| `mvn test` | 33 tests pass (6 new) |
+
+The Debian installer did not get past its boot menu on this build, for
+VirtualBoxFX and for `VBoxManage unattended install` alike: the guest
+sits idle after "Automatic boot in 0 seconds" (this build has no vboxdrv
+and runs guests without hardware virtualisation). So the installation
+itself is not tested; everything up to booting the generated installer is.
+
+Phase 7 (2026-12-17), with four test machines in `/fxp7-Lab`,
+`/fxp7-Lab/Inner` and `/`, the Lab group stored unsorted (Zeta before
+Alpha), driven by `vboxfx.snapshotGroups` in one app run:
+
+| Check | Result |
+|---|---|
+| Search "fxp7 alpha" / "fxp7" | Only fxp7-Alpha, inside its group / the four test machines with their groups |
+| Search "no such machine" / "running" (none running) | Empty tree with "No machine matches" |
+| Sort /fxp7-Lab | Inner, then Alpha, Zeta; only `GUI/GroupDefinitions/fxp7-Lab` changed |
+| Rename /fxp7-Lab to fxp7-Bench | All three machines (and Inner's) in `/fxp7-Bench…`; the layout moved with it, no old keys left; Main also moved the machine folders |
+| Ungroup /fxp7-Bench/Inner | fxp7-Beta in `/fxp7-Bench`, where Inner was |
+| Clear the search | The whole tree again, the user's machine included |
+| `mvn test` | 39 tests pass (6 new) |
+
+Not tested by hand: typing in the search field and using the menus (the
+same methods were called), and Rename or Ungroup being disabled while a
+machine in the group runs (Main's refusal was tested in Phase 5).
+
+Phase 12 (2026-12-18), driven through `VBoxClient` from a separate test
+program on a test machine `fxp12-Vm` made by VBoxManage (NAT, no disk),
+powered off; the dialog was rendered light and dark with three rules made
+by VBoxManage and adapter 2 on an internal network with *Allow VMs*:
+
+| Check | Result |
+|---|---|
+| One save: three rules (TCP on `127.0.0.1`, UDP to a guest IP, TCP on `::1`), adapter 2 *Allow VMs* | Read back equal (rules sorted by name); all in the settings file |
+| One save: a rule renamed, a rule moved to the host port another gave up, one removed | Read back equal |
+| A rule named `a,b` and a promiscuous change in one save | FX reports the name; Main refuses ("',' - invalid character in NAT rule name"); everything reads back as before |
+| Back to the start | Read back equal |
+| Settings rendered | *Promiscuous mode* greyed for NAT, "3 rules" by *Port Forwarding…*, the rules dialog lists the three; an untouched dialog writes nothing |
+| `mvn test` | 58 tests pass (2 new) |
+
+Not yet tested on a running or saved machine (the rules reaching a running
+NAT, checked with `ss`, and the undo after a refused save): the vboxdrv
+modules loaded on this host came from another build at the time, so
+neither this checkout's debug nor release build could start a machine
+(`VERR_GVM_MISMATCH_VMCPU_SIZE`). The test machine ran on its own VBoxSVC
+(`VBOX_USER_HOME` and `VBOX_IPC_SOCKETID` of its own) once another
+session's VBoxSVC was running. Also not tested by hand: the dialog's
+controls themselves.
+
+Phase 11 (2026-12-18), driven through `VBoxClient` from a separate test
+program on a test machine `fxp11-Vm` made by VBoxManage (no disk, NAT,
+OHCI USB, audio with the null driver), powered off, then started headless,
+then with its state saved. Every filter matched vendor `FFFE`, which no
+real device uses, so no host device was captured. The dialog was rendered
+running and saved, light and dark:
+
+| Check | Result |
+|---|---|
+| Powered off: one save with two filters (one an expression, `0x0-0xff\|0x1A2B`), three serial ports (raw file, host pipe, TCP), remote display on `5999,6001-6003` with external authentication, recording video to `rec.webm` at 640×480 | Read back equal, in Main's own forms: a one-number field as 4-digit lower-case hex (`0xFFFE` → `fffe`), the file as `rec-screen0.webm`; all in the settings file |
+| One port's path emptied (back to disconnected), another's set (pipe → raw file), in one save | Read back equal |
+| Filters reordered, recording with audio | Read back in the new order |
+| A save with vendor ID `10000` (and serial, remote display, recording changes) | Main refuses ("The Vendor ID value '10000' is too big (max 0xFFFF)"); everything reads back as before, filters included |
+| Running: two filters, remote display port, authentication and timeout | Read back equal; still running |
+| Remote display turned on while running | Taken; the machine's log shows "VRDP: TCP server listening on port 5998", and "TCP server closed" when turned off again |
+| A serial port turned on while running (with the filters cleared) | Locked by the dialog; Main refuses ("not mutable (state is Running)"); the filters read back as before |
+| Recording turned on while running | Locked by the dialog |
+| Saved: a filter, remote display settings, recording on | Read back equal; still saved |
+| Settings rendered for a running / saved machine | Serial Ports and the Screen tab locked; Recording locked while running and open when saved; filters and Remote Display open in both |
+| `mvn test` | 56 tests pass (3 new) |
+
+The first run found two bugs, fixed before the results above:
+- **USB filter fields.** The check used the Qt GUI's pattern, which lets
+  `0-ff` through. Main reads numbers in a range as decimal and finds no
+  digits. On this debug build VBoxSVC then stopped on `AssertRC` in
+  `USBDeviceFilter::i_usbFilterFieldFromString` (`VERR_NO_DIGITS`). Nothing
+  was saved, and VBoxSVC started again on the next call. The check now
+  follows Main's parser.
+- **Remote display.** The note said no server was installed: this build
+  has the built-in one, which Main names `Built-in-VBoxVRDP`, not an
+  extension pack.
+
+Not tested by hand: the dialog's controls themselves (the same
+`VBoxClient` call was made with the settings they produce); *Add from
+Device* (the 20 host devices are listed, but saving one on a running
+machine would capture a real device); a recording actually made; pipes,
+devices or sockets used by a guest; a machine with more than one screen.
+
+Phase 10 (2026-12-18), driven through `VBoxClient` from a separate test
+program on a test machine `fxp10-Vm` made by VBoxManage (SATA with a 64 MB
+disk, an empty IDE optical drive, NAT, audio with the null driver, no USB,
+no OS), started headless, then with its state saved; the dialog was then
+rendered for both by `vboxfx.snapshotSettings`, light and dark:
+
+| Check | Result |
+|---|---|
+| Running machine | Opens as RUNNING with its note; clipboard and drag-and-drop modes offered |
+| One save while running: description, clipboard Bidirectional, drag and drop host to guest, adapter 1 to internal network `fxp10net` with the cable out, an ISO with Live CD/DVD, audio in and out on, a permanent and a temporary folder | 21–33 ms; read back equal; the machine's log shows each change reach it (clipboard mode, DVD, audio, IntNet, both folder mappings); the settings file has the permanent folder only; still running |
+| Swap the two folders' kinds under the same names | Read back swapped; the settings file follows |
+| A save that also changes the USB controller (and description, clipboard, adapter, folders) | Main refuses ("not mutable (state is Running)"); everything reads back as before, temporary folders and clipboard included |
+| Save with the dialog opened as powered off, machine running since | Refused before Main is asked: "The machine was started while its settings were open. …" |
+| Saved machine | Opens as SAVED; no temporary folders read |
+| Rename, description, adapter to internal network with the cable out, audio input, in one save | Read back equal, still saved; Main moved the machine folder, and the disk in it, with the new name |
+| Clipboard with a saved state | Locked by the dialog; Main refuses it too ("not mutable or running") |
+| Settings rendered for a running / saved machine | The note at the top, locked pages say why, only the allowed controls enabled; Shared Folders shows *Kept* while running |
+| `mvn test` | 53 tests pass (3 new) |
+
+The first run found two bugs, fixed before the results above:
+- **Clipboard and drag and drop.** A refused save kept the new description
+  and clipboard mode: Main had saved them on its own (see the clipboard and
+  drag-and-drop note under Features).
+- **Boot order.** A test machine with the optical drive twice in its boot
+  order could not be saved while running. The boot order error came from
+  the locked System page, where it cannot be fixed.
+
+The Shared Folders headers were cut off as well; they fit now.
+
+This host had KVM loaded with virtualization enabled at load, so VT-x was
+refused (`VERR_VMX_IN_VMX_ROOT_MODE`). The test machine ran on KVM through
+`--vm-execution-engine native-api` instead.
+
+Not tested by hand: the dialog's controls themselves (the same
+`VBoxClient` call was made with the settings they produce), the *Make
+permanent* box, a paused machine (same access as running), and drag and
+drop refused after the clipboard was taken (Main gives no way to make that
+happen on purpose).
+
+Phase 9 (2026-12-17), driven through `VBoxClient` from a separate test
+program on disks in a scratch folder, then a test machine with the moved
+disk attached and a snapshot taken:
+
+| Check | Result |
+|---|---|
+| Copy a 64 MB VDI to VMDK / to a pre-allocated VDI | 128 ms / 126 ms; new UUIDs; the fixed copy takes its full size |
+| Copy or move onto an existing file | Refused before Main is asked (see below); the file untouched |
+| Move (and rename) a VDI / an ISO | 104 ms; same UUID at the new path, old file gone / moved too |
+| Compact the VDI / the VMDK | 4 ms / refused: "Compacting is not yet supported for medium …" |
+| Immutable with a description, Shareable on the fixed copy, back to Normal | Applied and read back |
+| Shareable on a dynamic disk; Immutable while attached; Writethrough with a snapshot | Main refuses each; the dialog's reason, given first, matches |
+| Copy the snapshot's differencing image | A 64 MB base disk, not differencing |
+| `mvn test` | 50 tests pass (3 new) |
+
+Cloning onto a file that exists crashes VBoxSVC (this debug build; also
+with `VBoxManage clonemedium` onto a registered disk: the clone thread
+dies while printing an assertion). The Copy and Move dialogs refuse an
+existing file, and `VBoxClient` refuses it again before calling Main.
+
+Not tested by hand: the dialogs' buttons and file choosers, and Apply
+(the same `VBoxClient` calls were made). Compacting a disk the guest
+really zeroed was not measured.
+
+Phase 8 (2026-12-17), with a test machine `fxp8-Store` made by VBoxManage
+(IDE PIIX4 with an empty optical drive on the secondary channel, SATA with
+one port and a 64 MB disk), driven by `vboxfx.snapshotStorage`:
+
+| Check | Result |
+|---|---|
+| An untouched dialog | Gives back what it was opened with (no write) |
+| Add NVMe, rename SATA to Disks, new 8 GB disk on NVMe, add an optical drive to Disks, move the IDE drive to Disks port 3, SSD, Live CD/DVD and hot-plug flags, 6 ports, host I/O cache, remove IDE | Saved in one go. What Main reports afterwards equals what the dialog saved; VBoxManage shows the same; the new disk is an 8192 MB dynamic VDI in the machine folder |
+| A new disk, plus mounting a missing ISO, in one save | Main's error ("Could not find file for the medium…") in the Activity panel; the new disk's file and registration are gone and the machine's settings file is unchanged |
+| Mount an ISO with Live CD/DVD | Saved as `tempeject="true"` |
+| `mvn test` | 47 tests pass (8 new) |
+
+Main writes Live CD/DVD (and solid-state) to the settings file only for a
+drive that holds a medium, so on an empty drive the flag is lost when
+VBoxSVC restarts. The dialog turns the Live CD/DVD box off until a disc is
+in the drive.
+
+Not tested by hand: the New Disk dialog and the file choosers (Existing
+Disk…, Choose…), picking a slot from the list (the same move method was
+called), and clicks in the Add menus.
+
+Main's `detectIsoOS` returns E_NOTIMPL for every Linux and Windows ISO,
+even when it recognised it (only OS/2 detection reports success; see the
+todo in `UnattendedImpl.cpp`). The Qt wizard ignores the result code, and
+so does this app: an ISO counts as recognised when it has an OS type. On
+that error the generated Java glue prints a NullPointerException to stderr
+while building the exception (there is no error info); it does no harm.
+
+`VBoxManage unregistervm --delete` leaves an unattended machine's answer
+files, its folder and the registered answer-file image behind; Delete All
+Files here (the Qt GUI's cleanup mode) removes them.
+
+This dev build runs without the vboxdrv kernel driver, so a VM with a bridged
+adapter does not start here ("Cannot attach to 'HostInterfaceNetworking-…'
+in driverless mode"); internal networking uses the same driver. The dialog
+still sets both correctly.
+
+The Qt manager writes `GUI/LastItemSelected` on every selection change, not
+only on exit. If it is open while machines are added or regrouped, its own
+selection moves and is saved, and this app restores that on its next start.
+That is expected, and it explains a "wrong" restored selection seen during
+testing.
+
+Not tested: clicking through the dialogs by hand (they were rendered, not
+operated; Settings changes went through `VBoxClient` directly, not through
+the dialog's controls); dragging with the mouse (drops were made through the
+same code the tree calls, since `javafx.scene.robot` is not used here);
+whether the Qt VM windows follow the language and display preferences; a Qt manager and this one changing the layout at the same time
+(last writer wins, as between two Qt managers); macOS and Windows.
+
+## Open questions
+
+- Is the bridge safe to call from several threads? All calls stay on one thread.
+- `finalize()`-based cleanup in the bridge will break once the JDK removes
+  finalization; it needs `Cleaner` or explicit release before that.
+- Windows needs the JMSCOM (Jacob) variant of the glue; untested.
+- Settings not yet: changing a controller's bus (Qt can), a new disk's
+  format or fixed size, choosing a disk from the media list rather than
+  a file, host drives (passthrough), bandwidth groups, disk encryption,
+  CPU and acceleration details, a serial port's UART type, a USB filter's
+  masked interfaces, recording limits (time, size) and per-screen
+  options, remote display properties other than the ports, a Generic
+  attachment's driver properties. While a
+  machine runs: hot-plugging disks and CPUs, forcing a disc out of a
+  drive the guest has locked (Main's error is shown; Qt asks whether to
+  force it), and starting or stopping recording (Qt does).
+- Main: a USB filter field with no digits where a number is expected
+  (`0-ff`, `zz`) made a debug VBoxSVC stop on an assertion; fixed in
+  fork PR #61 (merged into `main`, not yet into this branch). The Qt
+  GUI's field pattern still lets such values through.
+- Tools not yet: copying optical or floppy images, a VMDK split into 2 GB
+  files, resizing while copying, NAT port forwarding and IPv6, host-only
+  networks on macOS (`IHostOnlyNetwork`), installing extension packs (it
+  needs administrator rights through a helper), cloud profiles.
+- Host-only interface changes (create, edit, remove) are untested here: this
+  build cannot load the vboxnetadp driver.
+- Clone, export, import not yet: cloning from a chosen snapshot (only the
+  current state), appliance metadata on export (product, vendor, version,
+  license), editing controllers or disk paths on import, cloud
+  import/export, signed appliances and their certificate.
+- Groups not yet: dropping a machine on another to make a new group (the
+  Qt manager does), selecting several machines at once. Qt's Sort orders
+  names exactly as typed (upper case first); this one ignores case.
+- Preferences not yet: the host key and keyboard shortcuts, the Qt windows'
+  colour theme and font size, checking for updates now.
+- Logs not yet: other logs (VBoxSVC, the installer), filters and bookmarks as
+  in the Qt log viewer, several machines in one window.
+- The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and
+  `glue-java.xsl` (fork PR #22, merged into `main`, not yet into this branch); the
+  workaround here stays correct with or without it.
+- Unattended installation not yet: options only `VBoxManage unattended`
+  offers (time zone, locale, proxy, a post-install command), the Validation
+  Kit, and following the installation's progress.
+- Not yet: translations, packaging (jlink).

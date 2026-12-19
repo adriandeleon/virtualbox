@@ -1,0 +1,2518 @@
+package org.vboxfx.api;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.DoubleConsumer;
+
+import org.virtualbox_7_3.AccessMode;
+import org.virtualbox_7_3.AudioControllerType;
+import org.virtualbox_7_3.AuthType;
+import org.virtualbox_7_3.ChipsetType;
+import org.virtualbox_7_3.CleanupMode;
+import org.virtualbox_7_3.ClipboardMode;
+import org.virtualbox_7_3.DeviceType;
+import org.virtualbox_7_3.DnDMode;
+import org.virtualbox_7_3.FirmwareType;
+import org.virtualbox_7_3.GraphicsControllerType;
+import org.virtualbox_7_3.GraphicsFeature;
+import org.virtualbox_7_3.Holder;
+import org.virtualbox_7_3.CloneMode;
+import org.virtualbox_7_3.CloneOptions;
+import org.virtualbox_7_3.ExportOptions;
+import org.virtualbox_7_3.IAppliance;
+import org.virtualbox_7_3.IConsole;
+import org.virtualbox_7_3.IDHCPServer;
+import org.virtualbox_7_3.IEvent;
+import org.virtualbox_7_3.IEventListener;
+import org.virtualbox_7_3.IEventSource;
+import org.virtualbox_7_3.IAudioAdapter;
+import org.virtualbox_7_3.IExtPack;
+import org.virtualbox_7_3.IVirtualSystemDescription;
+import org.virtualbox_7_3.ImportOptions;
+import org.virtualbox_7_3.VirtualSystemDescriptionType;
+import org.virtualbox_7_3.IExtraDataChangedEvent;
+import org.virtualbox_7_3.IGraphicsAdapter;
+import org.virtualbox_7_3.IGuestOSType;
+import org.virtualbox_7_3.IHost;
+import org.virtualbox_7_3.IHostUSBDevice;
+import org.virtualbox_7_3.IHostNetworkInterface;
+import org.virtualbox_7_3.HostNetworkInterfaceType;
+import org.virtualbox_7_3.IHostOnlyNetwork;
+import org.virtualbox_7_3.IMachine;
+import org.virtualbox_7_3.IMachineEvent;
+import org.virtualbox_7_3.IMachineRegisteredEvent;
+import org.virtualbox_7_3.IMachineStateChangedEvent;
+import org.virtualbox_7_3.IMedium;
+import org.virtualbox_7_3.IMediumAttachment;
+import org.virtualbox_7_3.INATNetwork;
+import org.virtualbox_7_3.INATEngine;
+import org.virtualbox_7_3.INetworkAdapter;
+import org.virtualbox_7_3.NetworkAdapterPromiscModePolicy;
+import org.virtualbox_7_3.NATProtocol;
+import org.virtualbox_7_3.IPlatformProperties;
+import org.virtualbox_7_3.IProgress;
+import org.virtualbox_7_3.IRecordingScreenSettings;
+import org.virtualbox_7_3.IRecordingSettings;
+import org.virtualbox_7_3.ISerialPort;
+import org.virtualbox_7_3.ISession;
+import org.virtualbox_7_3.ISessionStateChangedEvent;
+import org.virtualbox_7_3.ISharedFolder;
+import org.virtualbox_7_3.IUSBDeviceFilter;
+import org.virtualbox_7_3.IUSBDeviceFilters;
+import org.virtualbox_7_3.IVRDEServer;
+import org.virtualbox_7_3.PortMode;
+import org.virtualbox_7_3.RecordingFeature;
+import org.virtualbox_7_3.ISnapshot;
+import org.virtualbox_7_3.IStorageController;
+import org.virtualbox_7_3.ISystemProperties;
+import org.virtualbox_7_3.IUSBController;
+import org.virtualbox_7_3.IUnattended;
+import org.virtualbox_7_3.IUpdateAgent;
+import org.virtualbox_7_3.IVirtualBox;
+import org.virtualbox_7_3.IVirtualBoxErrorInfo;
+import org.virtualbox_7_3.LockType;
+import org.virtualbox_7_3.MediumType;
+import org.virtualbox_7_3.MediumVariant;
+import org.virtualbox_7_3.NetworkAdapterType;
+import org.virtualbox_7_3.NetworkAttachmentType;
+import org.virtualbox_7_3.PlatformArchitecture;
+import org.virtualbox_7_3.ProxyMode;
+import org.virtualbox_7_3.SessionState;
+import org.virtualbox_7_3.StorageBus;
+import org.virtualbox_7_3.StorageControllerType;
+import org.virtualbox_7_3.TpmType;
+import org.virtualbox_7_3.UpdateChannel;
+import org.virtualbox_7_3.USBControllerType;
+import org.virtualbox_7_3.VBoxEventType;
+import org.virtualbox_7_3.VBoxException;
+import org.virtualbox_7_3.VirtualBoxManager;
+
+import org.mozilla.xpcom.XPCOMException;
+
+/**
+ * The only class that touches the generated Main API bindings.
+ *
+ * Threading model: every Main API call, including event polling, runs on one
+ * dedicated "vbox-api" thread. Results come back as CompletableFutures holding
+ * plain values (VmInfo, VmEvent, ...), which callers hand to the JavaFX thread.
+ * This keeps the XPCOM bridge single-threaded, which is the configuration the
+ * glue is known to handle.
+ *
+ * Events use a passive listener drained every EVENT_POLL_MS, the same model as
+ * the Qt GUI's UIMainEventListener, but without a second thread.
+ */
+public final class VBoxClient implements AutoCloseable
+{
+    /** Main's name for the remote display server installed with VirtualBox itself, not by a pack. */
+    public static final String BUILT_IN_VRDP = "Built-in-VBoxVRDP";
+
+    private static final long EVENT_POLL_MS = 50;
+    private static final long PROGRESS_POLL_MS = 100;
+    /** NS_ERROR_NOT_IMPLEMENTED: a feature this host's build does not have. */
+    private static final int E_NOTIMPL = 0x80004001;
+    /** VBOX_E_OBJECT_NOT_FOUND from VirtualBox.xidl. */
+    private static final int VBOX_E_OBJECT_NOT_FOUND = 0x80BB0001;
+    /** VBOX_E_INVALID_VM_STATE from VirtualBox.xidl. */
+    private static final int VBOX_E_INVALID_VM_STATE = 0x80BB0002;
+
+    private static final List<VBoxEventType> EVENT_TYPES = List.of(
+            VBoxEventType.OnMachineStateChanged,
+            VBoxEventType.OnMachineRegistered,
+            VBoxEventType.OnMachineDataChanged,
+            VBoxEventType.OnMachineGroupsChanged,
+            VBoxEventType.OnSessionStateChanged,
+            VBoxEventType.OnSnapshotTaken,
+            VBoxEventType.OnSnapshotDeleted,
+            VBoxEventType.OnSnapshotRestored,
+            VBoxEventType.OnSnapshotChanged,
+            VBoxEventType.OnExtraDataChanged);
+
+    /** Server identity, shown in the status bar. */
+    public record ServerInfo(String version, long revision, String apiVersion, String homeFolder) {}
+
+    private final ScheduledExecutorService api = Executors.newSingleThreadScheduledExecutor(r ->
+    {
+        Thread t = new Thread(r, "vbox-api");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private VirtualBoxManager mgr;
+    private IVirtualBox vbox;
+    private IEventSource eventSource;
+    private IEventListener listener;
+    private ScheduledFuture<?> eventPoller;
+    private final AtomicBoolean closed = new AtomicBoolean();
+
+    private VBoxClient() {}
+
+    /**
+     * Connects to VBoxSVC (starting it if needed) and begins delivering events.
+     *
+     * @param home   VirtualBox installation directory (the kmk bin directory in dev builds).
+     * @param events receives translated events on the API thread; must not block.
+     */
+    public static CompletableFuture<VBoxClient> connect(String home, Consumer<VmEvent> events)
+    {
+        VBoxClient client = new VBoxClient();
+        return client.call(() ->
+        {
+            client.mgr = VirtualBoxManager.createInstance(home);
+            if (client.mgr == null)
+                throw new IllegalStateException("XPCOM initialisation failed (vbox.home=" + home + ")");
+            client.vbox = client.mgr.getVBox();
+            client.eventSource = client.vbox.getEventSource();
+            client.listener = client.eventSource.createListener();
+            client.eventSource.registerListener(client.listener, EVENT_TYPES, false /* passive */);
+            client.eventPoller = client.api.scheduleWithFixedDelay(() -> client.drainEvents(events),
+                                                                   0, EVENT_POLL_MS, TimeUnit.MILLISECONDS);
+            return client;
+        });
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Reading                                                            */
+    /* ------------------------------------------------------------------ */
+
+    public CompletableFuture<ServerInfo> serverInfo()
+    {
+        return call(() -> new ServerInfo(vbox.getVersion(), vbox.getRevision(), vbox.getAPIVersion(),
+                                         vbox.getHomeFolder()));
+    }
+
+    public CompletableFuture<List<VmInfo>> listMachines()
+    {
+        return call(() ->
+        {
+            List<VmInfo> list = new ArrayList<>();
+            for (IMachine m : vbox.getMachines())
+                list.add(toInfo(m));
+            return list;
+        });
+    }
+
+    public CompletableFuture<VmInfo> machine(String id)
+    {
+        return call(() -> toInfo(vbox.findMachine(id)));
+    }
+
+    /** The snapshot tree's root, or null if the machine has no snapshots. */
+    public CompletableFuture<SnapshotInfo> snapshots(String id)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            if (m.getSnapshotCount() == 0)
+                return null;
+            ISnapshot current = m.getCurrentSnapshot();
+            return toSnapshot(m.findSnapshot(""), current != null ? current.getId() : "");
+        });
+    }
+
+    public CompletableFuture<List<OsTypeInfo>> guestOsTypes()
+    {
+        return call(() ->
+        {
+            List<OsTypeInfo> list = new ArrayList<>();
+            for (IGuestOSType t : vbox.getGuestOSTypes())
+                list.add(new OsTypeInfo(t.getId(), t.getDescription(), t.getFamilyId(), t.getFamilyDescription(),
+                                        t.getPlatformArchitecture().name(), t.getRecommendedRAM(),
+                                        t.getRecommendedCPUCount(), t.getRecommendedHDD()));
+            return list;
+        });
+    }
+
+    public CompletableFuture<String> defaultMachineFolder()
+    {
+        return call(() -> vbox.getSystemProperties().getDefaultMachineFolder());
+    }
+
+    /** Global (VirtualBox.xml) extradata whose key starts with prefix. */
+    public CompletableFuture<Map<String, String>> globalExtraData(String prefix)
+    {
+        return call(() ->
+        {
+            Map<String, String> map = new LinkedHashMap<>();
+            for (String key : vbox.getExtraDataKeys())
+                if (key.startsWith(prefix))
+                    map.put(key, vbox.getExtraData(key));
+            return map;
+        });
+    }
+
+    /** Sets global extradata; an empty value removes the key. */
+    public CompletableFuture<Void> setGlobalExtraData(Map<String, String> values)
+    {
+        return call(() ->
+        {
+            for (Map.Entry<String, String> e : values.entrySet())
+                vbox.setExtraData(e.getKey(), e.getValue());
+            return null;
+        });
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Machine control                                                    */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * Starts the machine. With frontend "gui" VBoxSVC launches the existing Qt VM
+     * window (VirtualBoxVM), exactly as the Qt manager does; "headless" runs it
+     * without a window.
+     */
+    public CompletableFuture<Void> start(String id, String frontend, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            ISession session = mgr.getSessionObject();
+            IProgress progress = vbox.findMachine(id).launchVMProcess(session, frontend, List.of());
+            return track(progress, percent, session::unlockMachine);
+        }).thenCompose(f -> f);
+    }
+
+    /** Presses the virtual ACPI power button; the guest decides whether to shut down. */
+    public CompletableFuture<Void> acpiShutdown(String id)
+    {
+        return withSession(id, LockType.Shared, p -> {}, s ->
+        {
+            runningConsole(s).powerButton();
+            return null;
+        });
+    }
+
+    public CompletableFuture<Void> powerOff(String id, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Shared, percent, s -> runningConsole(s).powerDown());
+    }
+
+    public CompletableFuture<Void> saveState(String id, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Shared, percent, s -> s.getMachine().saveState());
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Snapshots                                                          */
+    /* ------------------------------------------------------------------ */
+
+    public CompletableFuture<Void> takeSnapshot(String id, String name, String description, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Shared, percent,
+                           s -> s.getMachine().takeSnapshot(name, description, true, new Holder<>()));
+    }
+
+    public CompletableFuture<Void> restoreSnapshot(String id, String snapshotId, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Shared, percent, s ->
+        {
+            IMachine sm = s.getMachine();
+            return sm.restoreSnapshot(sm.findSnapshot(snapshotId));
+        });
+    }
+
+    public CompletableFuture<Void> deleteSnapshot(String id, String snapshotId, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Shared, percent, s -> s.getMachine().deleteSnapshot(snapshotId));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Settings                                                           */
+    /* ------------------------------------------------------------------ */
+
+    /** The machine's editable settings, with its temporary shared folders while it runs. */
+    public CompletableFuture<MachineSettings> machineSettings(String id)
+    {
+        return call(() -> readSettings(vbox.findMachine(id)));
+    }
+
+    /**
+     * What the settings dialog may change on this machine now; used to check
+     * that nothing changed since the dialog opened.
+     */
+    private SettingsOptions.Access access(IMachine m)
+    {
+        VmState state = VmState.fromMain(m.getState().name());
+        boolean unlocked = m.getSessionState() == SessionState.Unlocked;
+        if (state == VmState.RUNNING || state == VmState.PAUSED)
+            return SettingsOptions.Access.RUNNING;
+        if (!unlocked)
+            return SettingsOptions.Access.READ_ONLY;
+        if (state == VmState.POWERED_OFF || state == VmState.ABORTED)
+            return SettingsOptions.Access.FULL;
+        if (state == VmState.SAVED || state == VmState.ABORTED_SAVED)
+            return SettingsOptions.Access.SAVED;
+        return SettingsOptions.Access.READ_ONLY;
+    }
+
+    /** What the settings dialog may offer for the machine, and whether it can be edited now. */
+    public CompletableFuture<SettingsOptions> settingsOptions(String id)
+    {
+        return call(() -> readOptions(vbox.findMachine(id)));
+    }
+
+    /**
+     * Writes the settings that differ between before and after, then saves
+     * them. A machine that is off or saved is write-locked; a running one is
+     * changed through a shared lock on its session, as the Qt GUI does, and
+     * Main passes each change on to the running machine. If any change is
+     * refused, none of them is kept: temporary shared folders are put back,
+     * the session's changes are discarded and the error is reported. The one
+     * exception: if a running machine takes the new clipboard mode but
+     * refuses the drag-and-drop one, Main has saved the rest already, so it
+     * is kept and the error says so.
+     *
+     * @param access what the dialog let the user change; if the machine's
+     *               state allows something else now (it was started or
+     *               stopped meanwhile), nothing is written
+     */
+    public CompletableFuture<Void> applySettings(String id, MachineSettings before, MachineSettings after,
+                                                 SettingsOptions.Access access)
+    {
+        return call(() ->
+        {
+            IMachine machine = vbox.findMachine(id);
+            SettingsOptions.Access now = access(machine);
+            if (now != access)
+                throw new VBoxApiException("The machine was " + (now == SettingsOptions.Access.RUNNING ? "started"
+                                                                 : "stopped or changed state")
+                                           + " while its settings were open. Nothing was saved; "
+                                           + "open Settings again.", 0, null);
+            boolean running = access == SettingsOptions.Access.RUNNING;
+            ISession session = mgr.getSessionObject();
+            machine.lockMachine(session, running ? LockType.Shared : LockType.Write);
+            try
+            {
+                IMachine sm = session.getMachine();
+                List<IMedium> created = new ArrayList<>();
+                List<Runnable> undo = new ArrayList<>();
+                MachineSettings.General g0 = before.general(), g1 = after.general();
+                boolean savedByMain = false;
+                try
+                {
+                    /* Removals first and additions last, so that moving a folder between permanent and
+                       temporary never has two of the same name (a temporary one hides the other). */
+                    IConsole console = running ? session.getConsole() : null;
+                    if (running)
+                        removeTemporaryFolders(console, before.sharedFolders(), after.sharedFolders(), undo);
+                    writeSettings(sm, before, after, created);
+                    if (running)
+                        addTemporaryFolders(console, before.sharedFolders(), after.sharedFolders(), undo);
+                    writePortForwards(sm, before.network(), after.network(), running ? undo : null);
+                    /* On a running machine Main saves the settings as soon as the clipboard or drag-and-drop
+                       mode changes, which commits every change made so far; so these come last, and
+                       anything refused before them can still be rolled back. */
+                    if (!g0.clipboard().equals(g1.clipboard()))
+                    {
+                        sm.getClipboard().setMode(ClipboardMode.valueOf(g1.clipboard()));
+                        savedByMain = running;
+                    }
+                    if (!g0.dragAndDrop().equals(g1.dragAndDrop()))
+                        sm.setDnDMode(DnDMode.valueOf(g1.dragAndDrop()));
+                    sm.saveSettings();
+                }
+                catch (RuntimeException e)
+                {
+                    /* Only the drag-and-drop mode can fail after Main saved everything else: keep the rest,
+                       as it is saved and in effect, and say so. */
+                    if (savedByMain)
+                    {
+                        Throwable t = translate(e);
+                        throw new VBoxApiException("Drag and drop could not be changed: " + t.getMessage()
+                                                   + " The other changes were saved.",
+                                                   t instanceof VBoxApiException a ? a.resultCode() : 0, e);
+                    }
+                    for (Runnable u : undo.reversed())
+                        safeRun(u);
+                    safeRun(sm::discardSettings);
+                    /* Disks made for this save would otherwise be left registered and on disk. */
+                    for (IMedium disk : created)
+                    {
+                        safeRun(() -> disk.deleteStorage().waitForCompletion(-1));
+                        safeRun(disk::close);
+                    }
+                    throw e;
+                }
+            }
+            finally
+            {
+                safeRun(session::unlockMachine);
+            }
+            return null;
+        });
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Clone, export, import                                              */
+    /* ------------------------------------------------------------------ */
+
+    /** Appliances read by readAppliance and not yet imported or discarded; API thread only. */
+    private final Map<String, IAppliance> appliances = new HashMap<>();
+
+    /** Clones a machine's current state (and its snapshots, by scope); returns the clone's id once registered. */
+    public CompletableFuture<String> cloneVm(CloneSpec spec, DoubleConsumer percent)
+    {
+        CompletableFuture<Void> base = CompletableFuture.completedFuture(null);
+        if (spec.linked())
+            base = call(() -> vbox.findMachine(spec.sourceId()).getName())
+                    .thenCompose(source -> takeSnapshot(spec.sourceId(), "Linked Base for " + source + " and "
+                                                                         + spec.name(), "", p -> {}));
+        return base.thenCompose(v -> call(() ->
+        {
+            IMachine src = vbox.findMachine(spec.sourceId());
+            List<String> groups = src.getGroups();
+            /* A linked clone is made from the snapshot just taken, so its disks become differencing images. */
+            IMachine from = spec.linked() ? src.getCurrentSnapshot().getMachine() : src;
+            String group = groups.isEmpty() || groups.getFirst().equals("/") ? "" : groups.getFirst();
+            String settings = vbox.composeMachineFilename(spec.name(), group, "", spec.baseFolder());
+            IMachine clone = vbox.createMachine(settings, spec.name(), src.getPlatform().getArchitecture(), groups,
+                                                "", "", "", "", "");
+            List<CloneOptions> options = new ArrayList<>();
+            switch (spec.macs())
+            {
+                case KEEP_ALL -> options.add(CloneOptions.KeepAllMACs);
+                case KEEP_NAT -> options.add(CloneOptions.KeepNATMACs);
+                case NEW -> { }
+            }
+            if (spec.keepDiskNames())
+                options.add(CloneOptions.KeepDiskNames);
+            if (spec.keepHardwareUuids())
+                options.add(CloneOptions.KeepHwUUIDs);
+            if (spec.linked())
+                options.add(CloneOptions.Link);
+            CloneMode mode = spec.linked() ? CloneMode.MachineState : CloneMode.valueOf(spec.scope());
+            return track(from.cloneTo(clone, mode, options), percent, () -> {})
+                    .thenCompose(x -> call(() ->
+                    {
+                        vbox.registerMachine(clone);
+                        return clone.getId();
+                    }));
+        })).thenCompose(f -> f);
+    }
+
+    /** Writes the machines to an OVF or OVA file. */
+    public CompletableFuture<Void> exportAppliance(ExportSpec spec, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IAppliance app = vbox.createAppliance();
+            for (String id : spec.machineIds())
+                vbox.findMachine(id).exportTo(app, spec.path());
+            List<ExportOptions> options = new ArrayList<>();
+            if (spec.manifest())
+                options.add(ExportOptions.CreateManifest);
+            if (spec.includeIsos())
+                options.add(ExportOptions.ExportDVDImages);
+            switch (spec.macs())
+            {
+                case NEW -> options.add(ExportOptions.StripAllMACs);
+                case KEEP_NAT -> options.add(ExportOptions.StripAllNonNATMACs);
+                case KEEP_ALL -> { }
+            }
+            return track(app.write(spec.format(), options, spec.path()), percent, () -> {});
+        }).thenCompose(f -> f);
+    }
+
+    /** Reads and interprets an OVF or OVA file; the result is held until imported or discarded. */
+    public CompletableFuture<ApplianceInfo> readAppliance(String path, DoubleConsumer percent)
+    {
+        IAppliance[] app = new IAppliance[1];
+        return call(() ->
+        {
+            app[0] = vbox.createAppliance();
+            return track(app[0].read(path), percent, () -> {});
+        }).thenCompose(f -> f).thenCompose(v -> call(() ->
+        {
+            app[0].interpret();
+            List<ApplianceInfo.VirtualSystem> systems = new ArrayList<>();
+            List<IVirtualSystemDescription> descriptions = app[0].getVirtualSystemDescriptions();
+            for (int i = 0; i < descriptions.size(); i++)
+            {
+                Holder<List<VirtualSystemDescriptionType>> types = new Holder<>();
+                Holder<List<String>> refs = new Holder<>();
+                Holder<List<String>> ovf = new Holder<>();
+                Holder<List<String>> vb = new Holder<>();
+                Holder<List<String>> extra = new Holder<>();
+                descriptions.get(i).getDescription(types, refs, ovf, vb, extra);
+                List<ApplianceInfo.Item> items = new ArrayList<>();
+                for (int j = 0; j < types.value.size(); j++)
+                    items.add(new ApplianceInfo.Item(types.value.get(j).name(), nonNull(ovf.value.get(j)),
+                                                     nonNull(vb.value.get(j)), nonNull(extra.value.get(j)), true));
+                systems.add(new ApplianceInfo.VirtualSystem(i, List.copyOf(items)));
+            }
+            String token = java.util.UUID.randomUUID().toString();
+            appliances.put(token, app[0]);
+            return new ApplianceInfo(token, path, List.copyOf(app[0].getWarnings()), List.copyOf(systems));
+        }));
+    }
+
+    /**
+     * Imports an appliance read by readAppliance with the UI's changes:
+     * systems must have the same entries in the same order. The settings file
+     * of each machine follows its (possibly changed) name and base folder.
+     * Returns the new machines' ids.
+     */
+    public CompletableFuture<List<String>> importAppliance(String token, List<ApplianceInfo.VirtualSystem> systems,
+                                                          MacPolicy macs, boolean toVdi, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IAppliance app = appliances.remove(token);
+            if (app == null)
+                throw new VBoxApiException("The appliance is no longer open; read it again.", 0, null);
+            List<IVirtualSystemDescription> descriptions = app.getVirtualSystemDescriptions();
+            for (ApplianceInfo.VirtualSystem system : systems)
+            {
+                List<Boolean> enabled = new ArrayList<>();
+                List<String> values = new ArrayList<>();
+                List<String> extras = new ArrayList<>();
+                String settingsFile = vbox.composeMachineFilename(system.value("Name"),
+                                                                  primaryGroup(system.value("PrimaryGroup")), "",
+                                                                  system.value("BaseFolder"));
+                for (ApplianceInfo.Item item : system.items())
+                {
+                    enabled.add(item.enabled());
+                    values.add(item.type().equals("SettingsFile") ? settingsFile : item.value());
+                    extras.add(item.extra());
+                }
+                descriptions.get(system.index()).setFinalValues(enabled, values, extras);
+            }
+            List<ImportOptions> options = new ArrayList<>();
+            switch (macs)
+            {
+                case KEEP_ALL -> options.add(ImportOptions.KeepAllMACs);
+                case KEEP_NAT -> options.add(ImportOptions.KeepNATMACs);
+                case NEW -> { }
+            }
+            if (toVdi)
+                options.add(ImportOptions.ImportToVDI);
+            return track(app.importMachines(options), percent, () -> {})
+                    .thenCompose(v -> call(() -> List.copyOf(app.getMachines())));
+        }).thenCompose(f -> f);
+    }
+
+    /** Drops an appliance read by readAppliance without importing it. */
+    public CompletableFuture<Void> discardAppliance(String token)
+    {
+        return call(() ->
+        {
+            appliances.remove(token);
+            return null;
+        });
+    }
+
+    private static String primaryGroup(String group)
+    {
+        return group.isEmpty() || group.equals("/") ? "" : group;
+    }
+
+    private static String nonNull(String s)
+    {
+        return s == null ? "" : s;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Tools: media                                                       */
+    /* ------------------------------------------------------------------ */
+
+    /** All registered media with the machines that use them. */
+    public CompletableFuture<MediaList> media()
+    {
+        return call(() ->
+        {
+            Map<String, String> names = new HashMap<>();
+            return new MediaList(mediaInfo(vbox.getHardDisks(), names), mediaInfo(vbox.getDVDImages(), names),
+                                 mediaInfo(vbox.getFloppyImages(), names));
+        });
+    }
+
+    /** Registers an existing image file. */
+    public CompletableFuture<Void> addMedium(String path, String deviceType)
+    {
+        return call(() ->
+        {
+            DeviceType type = DeviceType.valueOf(deviceType);
+            vbox.openMedium(path, type, type == DeviceType.HardDisk ? AccessMode.ReadWrite : AccessMode.ReadOnly,
+                            false);
+            return null;
+        });
+    }
+
+    /** Creates a new hard disk image; the format follows the file extension (VDI, VMDK or VHD). */
+    public CompletableFuture<Void> createDisk(String path, long bytes, boolean fixed, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            String lower = path.toLowerCase(java.util.Locale.ROOT);
+            String format = lower.endsWith(".vmdk") ? "VMDK" : lower.endsWith(".vhd") ? "VHD" : "VDI";
+            IMedium disk = vbox.createMedium(format, path, AccessMode.ReadWrite, DeviceType.HardDisk);
+            return track(disk.createBaseStorage(bytes, List.of(fixed ? MediumVariant.Fixed : MediumVariant.Standard)),
+                         percent, () -> {});
+        }).thenCompose(f -> f);
+    }
+
+    /** Grows a hard disk to bytes. Main refuses to shrink, and some formats cannot be resized. */
+    public CompletableFuture<Void> resizeMedium(String id, long bytes, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMedium disk = findMedium(id, DeviceType.HardDisk);
+            /* Main keeps reporting the old size until the state is read again, as VBoxManage does. */
+            return track(disk.resize(bytes), percent, () -> disk.refreshState());
+        }).thenCompose(f -> f);
+    }
+
+    /**
+     * Copies a hard disk to a new image at path in format (VDI, VMDK or VHD),
+     * pre-allocated if fixed. A differencing disk is copied with its parents
+     * merged in, as the Qt GUI does. A copy that fails is unregistered. An
+     * existing file is refused here: cloning onto one crashes VBoxSVC
+     * (seen with VBoxManage clonemedium as well, on 7.2.97 debug).
+     */
+    public CompletableFuture<Void> copyMedium(String id, String path, String format, boolean fixed,
+                                              DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            refuseExisting(path);
+            IMedium source = findMedium(id, DeviceType.HardDisk);
+            IMedium target = vbox.createMedium(format, path, AccessMode.ReadWrite, DeviceType.HardDisk);
+            IProgress progress;
+            try
+            {
+                progress = source.cloneTo(target, List.of(fixed ? MediumVariant.Fixed : MediumVariant.Standard),
+                                          null);
+            }
+            catch (RuntimeException e)
+            {
+                safeRun(target::close);
+                throw e;
+            }
+            return track(progress, percent, () -> {}).whenComplete((v, t) ->
+            {
+                if (t != null)
+                    api.execute(() -> safeRun(target::close));
+            });
+        }).thenCompose(f -> f);
+    }
+
+    /** Moves (or renames) the medium's file; Main refuses while a running machine uses it. */
+    public CompletableFuture<Void> moveMedium(String id, String deviceType, String path, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            refuseExisting(path);
+            return track(findMedium(id, DeviceType.valueOf(deviceType)).moveTo(path), percent, () -> {});
+        }).thenCompose(f -> f);
+    }
+
+    private static void refuseExisting(String path)
+    {
+        if (new File(path).exists())
+            throw new VBoxApiException("A file called " + new File(path).getName() + " is already in "
+                                       + new File(path).getParent() + ".", 0, null);
+    }
+
+    /** Gives the space of zeroed blocks back to the host; VDI and VHD only. */
+    public CompletableFuture<Void> compactMedium(String id, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMedium disk = findMedium(id, DeviceType.HardDisk);
+            /* As after a resize: the sizes are stale until the state is read again. */
+            return track(disk.compact(), percent, () -> disk.refreshState());
+        }).thenCompose(f -> f);
+    }
+
+    /** Changes the medium's type (a MediumType name) and description where they differ. */
+    public CompletableFuture<Void> setMediumProperties(String id, String deviceType, String type, String description)
+    {
+        return call(() ->
+        {
+            IMedium m = findMedium(id, DeviceType.valueOf(deviceType));
+            if (!m.getType().name().equals(type))
+                m.setType(MediumType.valueOf(type));
+            if (!Objects.requireNonNullElse(m.getDescription(), "").equals(description))
+                m.setDescription(description);
+            return null;
+        });
+    }
+
+    /**
+     * Detaches the medium from the current state of every machine using it
+     * (ejects it, for optical and floppy images). Snapshots keep theirs.
+     */
+    public CompletableFuture<Void> releaseMedium(String id, String deviceType)
+    {
+        return call(() ->
+        {
+            IMedium medium = findMedium(id, DeviceType.valueOf(deviceType));
+            for (String machineId : medium.getMachineIds())
+            {
+                IMachine m = vbox.findMachine(machineId);
+                /* getSnapshotIds lists the machine's own id when its current state uses the medium. */
+                if (!medium.getSnapshotIds(machineId).contains(machineId))
+                    continue; /* Only snapshots use it. */
+                ISession session = mgr.getSessionObject();
+                m.lockMachine(session, LockType.Write);
+                try
+                {
+                    IMachine sm = session.getMachine();
+                    for (IMediumAttachment a : sm.getMediumAttachments())
+                    {
+                        IMedium am = a.getMedium();
+                        if (am == null || !am.getId().equals(medium.getId()))
+                            continue;
+                        if (a.getType() == DeviceType.HardDisk)
+                            sm.detachDevice(a.getController(), a.getPort(), a.getDevice());
+                        else
+                            sm.unmountMedium(a.getController(), a.getPort(), a.getDevice(), false);
+                    }
+                    sm.saveSettings();
+                }
+                catch (RuntimeException e)
+                {
+                    safeRun(session.getMachine()::discardSettings);
+                    throw e;
+                }
+                finally
+                {
+                    safeRun(session::unlockMachine);
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Unregisters the medium. With deleteFile (hard disks only) its file is
+     * deleted too. Main refuses while any machine or snapshot uses it.
+     */
+    public CompletableFuture<Void> removeMedium(String id, String deviceType, boolean deleteFile,
+                                                DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMedium medium = findMedium(id, DeviceType.valueOf(deviceType));
+            if (deleteFile && medium.getDeviceType() == DeviceType.HardDisk)
+                return track(medium.deleteStorage(), percent, () -> {});
+            medium.close();
+            return CompletableFuture.<Void>completedFuture(null);
+        }).thenCompose(f -> f);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Tools: networks and extension packs                                */
+    /* ------------------------------------------------------------------ */
+
+    public CompletableFuture<List<NatNetworkInfo>> natNetworks()
+    {
+        return call(() -> vbox.getNATNetworks().stream()
+                              .map(n -> new NatNetworkInfo(n.getNetworkName(), n.getNetwork(), n.getGateway(),
+                                                           n.getEnabled(), n.getNeedDhcpServer()))
+                              .sorted(Comparator.comparing(NatNetworkInfo::name, String.CASE_INSENSITIVE_ORDER))
+                              .toList());
+    }
+
+    /** Creates or changes a NAT network; oldName is null to create one. */
+    public CompletableFuture<Void> saveNatNetwork(String oldName, NatNetworkInfo n)
+    {
+        return call(() ->
+        {
+            /* Main only refuses a duplicate name while a running machine uses the network. */
+            if (!n.name().equals(oldName)
+                && vbox.getNATNetworks().stream().anyMatch(x -> x.getNetworkName().equals(n.name())))
+                throw new VBoxApiException("A NAT network called " + n.name() + " already exists.", 0, null);
+            INATNetwork net = oldName == null ? vbox.createNATNetwork(n.name()) : vbox.findNATNetworkByName(oldName);
+            if (oldName != null && !oldName.equals(n.name()))
+                net.setNetworkName(n.name());
+            if (!n.cidr().equals(net.getNetwork()))
+                net.setNetwork(n.cidr());
+            if (n.dhcp() != net.getNeedDhcpServer())
+                net.setNeedDhcpServer(n.dhcp());
+            if (n.enabled() != net.getEnabled())
+                net.setEnabled(n.enabled());
+            return null;
+        });
+    }
+
+    public CompletableFuture<Void> removeNatNetwork(String name)
+    {
+        return call(() ->
+        {
+            vbox.removeNATNetwork(vbox.findNATNetworkByName(name));
+            return null;
+        });
+    }
+
+    public CompletableFuture<List<HostOnlyInfo>> hostOnlyInterfaces()
+    {
+        return call(() ->
+        {
+            List<HostOnlyInfo> list = new ArrayList<>();
+            for (IHostNetworkInterface i : vbox.getHost().findHostNetworkInterfacesOfType(
+                    HostNetworkInterfaceType.HostOnly))
+            {
+                IDHCPServer dhcp = dhcpServer(i.getNetworkName());
+                list.add(new HostOnlyInfo(i.getId(), i.getName(), i.getIPAddress(), i.getNetworkMask(),
+                                          i.getStatus().name(), dhcp != null && dhcp.getEnabled(),
+                                          dhcp == null ? "" : dhcp.getIPAddress(),
+                                          dhcp == null ? "" : dhcp.getLowerIP(),
+                                          dhcp == null ? "" : dhcp.getUpperIP()));
+            }
+            list.sort(Comparator.comparing(HostOnlyInfo::name));
+            return list;
+        });
+    }
+
+    /** Creates a host-only interface (needs the vboxnetadp driver); returns its name. */
+    public CompletableFuture<String> createHostOnly(DoubleConsumer percent)
+    {
+        Holder<IHostNetworkInterface> created = new Holder<>();
+        return call(() -> track(vbox.getHost().createHostOnlyNetworkInterface(created), percent, () -> {}))
+                .thenCompose(f -> f)
+                .thenCompose(v -> call(() -> created.value.getName()));
+    }
+
+    public CompletableFuture<Void> removeHostOnly(String id, DoubleConsumer percent)
+    {
+        return call(() -> track(vbox.getHost().removeHostOnlyNetworkInterface(id), percent, () -> {}))
+                .thenCompose(f -> f);
+    }
+
+    /** Sets the host-side IPv4 address and the DHCP server of a host-only interface. */
+    public CompletableFuture<Void> saveHostOnly(HostOnlyInfo before, HostOnlyInfo after)
+    {
+        return call(() ->
+        {
+            IHostNetworkInterface i = vbox.getHost().findHostNetworkInterfaceById(after.id());
+            if (!after.ipAddress().equals(before.ipAddress()) || !after.networkMask().equals(before.networkMask()))
+                i.enableStaticIPConfig(after.ipAddress(), after.networkMask());
+            IDHCPServer dhcp = dhcpServer(i.getNetworkName());
+            if (after.dhcpEnabled())
+            {
+                if (dhcp == null)
+                    dhcp = vbox.createDHCPServer(i.getNetworkName());
+                dhcp.setConfiguration(after.dhcpServerIp(), after.networkMask(), after.dhcpLower(), after.dhcpUpper());
+                dhcp.setEnabled(true);
+            }
+            else if (dhcp != null && dhcp.getEnabled())
+                dhcp.setEnabled(false);
+            return null;
+        });
+    }
+
+    public CompletableFuture<List<ExtPackInfo>> extensionPacks()
+    {
+        return call(() ->
+        {
+            List<ExtPackInfo> list = new ArrayList<>();
+            for (IExtPack e : vbox.getExtensionPackManager().getInstalledExtPacks())
+                list.add(new ExtPackInfo(e.getName(), e.getVersion(), e.getRevision(), e.getEdition(),
+                                         e.getDescription(), e.getUsable(), e.getWhyUnusable()));
+            return list;
+        });
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Creating and removing machines                                     */
+    /* ------------------------------------------------------------------ */
+
+    /**
+     * Reads an installer ISO the way the Qt New VM wizard does: which OS it
+     * holds, whether VirtualBox can install it unattended, and the defaults.
+     * An ISO that is not recognised is not an error: problem says why.
+     */
+    public CompletableFuture<IsoInfo> detectIso(String path)
+    {
+        return call(() ->
+        {
+            IUnattended u = vbox.createUnattendedInstaller();
+            u.setIsoPath(path);
+            String problem = detectIsoOS(u);
+            List<String> names = u.getDetectedImageNames();
+            List<Long> indices = u.getDetectedImageIndices();
+            return new IsoInfo(path, nonNull(u.getDetectedOSTypeId()), nonNull(u.getDetectedOSVersion()),
+                               nonNull(u.getDetectedOSFlavor()), nonNull(u.getDetectedOSLanguages()),
+                               names == null ? List.of() : List.copyOf(names),
+                               indices == null ? List.of() : List.copyOf(indices),
+                               u.getIsUnattendedInstallSupported(), u.getProductKeyRequired(),
+                               nonNull(u.getUser()), nonNull(u.getAdditionsIsoPath()),
+                               nonNull(u.getDetectedOSTypeId()).isEmpty() ? problem : "");
+        });
+    }
+
+    /**
+     * IUnattended::detectIsoOS, keeping what it found. Main returns
+     * E_NOTIMPL for a Linux or Windows ISO even when it recognised it (only
+     * OS/2 detection reports success, see the todo in UnattendedImpl.cpp), so
+     * the error alone means nothing; the Qt wizard ignores it too. Returns
+     * the error text, for when nothing was recognised.
+     */
+    private static String detectIsoOS(IUnattended u)
+    {
+        try
+        {
+            u.detectIsoOS();
+            return "";
+        }
+        catch (VBoxException e)
+        {
+            return translate(e).getMessage();
+        }
+    }
+
+    /**
+     * Creates and registers a machine with the OS type's defaults, then creates
+     * and attaches a disk and inserts an ISO if asked. Returns the new UUID.
+     * If a later step fails the machine stays registered, like the Qt wizard.
+     * With an unattended installation the ISO is not inserted here: Main puts
+     * it in, with its own answer-file image, in reconfigureVM. The machine is
+     * not started: the caller starts it, as the Qt manager does.
+     */
+    public CompletableFuture<String> createVm(NewVmSpec spec, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            OsTypeInfo os = spec.osType();
+            String settings = vbox.composeMachineFilename(spec.name(), "", "", spec.baseFolder());
+            IMachine m = vbox.createMachine(settings, spec.name(), PlatformArchitecture.valueOf(os.architecture()),
+                                            List.of("/"), os.id(), "", "", "", "");
+            m.applyDefaults("");
+            m.setMemorySize(spec.memoryMb());
+            m.setCPUCount(spec.cpus());
+            m.saveSettings();
+            vbox.registerMachine(m);
+            return m.getId();
+        }).thenCompose(id -> attachNewMedia(id, spec, percent)
+                .thenCompose(v -> spec.unattended() == null ? CompletableFuture.<Void>completedFuture(null)
+                                                            : prepareUnattended(id, spec))
+                .thenApply(v -> id));
+    }
+
+    /**
+     * Prepares the unattended installation of a new machine: the order the
+     * Qt GUI uses (UIWizardNewVM, then UIVirtualBoxManager), on a fresh
+     * IUnattended. prepare() writes the answer files next to the machine,
+     * constructMedia() builds the auxiliary ISO and reconfigureVM() inserts
+     * both images and sets the boot order.
+     */
+    private CompletableFuture<Void> prepareUnattended(String id, NewVmSpec spec)
+    {
+        return call(() ->
+        {
+            UnattendedSpec un = spec.unattended();
+            IUnattended u = vbox.createUnattendedInstaller();
+            try
+            {
+                u.setIsoPath(spec.isoPath());
+                detectIsoOS(u);
+                u.setMachine(vbox.findMachine(id));
+                u.setUser(un.user());
+                u.setUserPassword(un.password());
+                u.setHostname(un.hostname());
+                if (!un.productKey().isBlank())
+                    u.setProductKey(un.productKey());
+                u.setInstallGuestAdditions(un.installAdditions());
+                if (un.installAdditions())
+                    u.setAdditionsIsoPath(un.additionsIso());
+                if (un.imageIndex() > 0)
+                    u.setImageIndex(un.imageIndex());
+                u.prepare();
+                u.constructMedia();
+                u.reconfigureVM();
+            }
+            finally
+            {
+                safeRun(u::done);
+            }
+            return (Void) null;
+        });
+    }
+
+    /**
+     * Unregisters the machine. With deleteFiles, also deletes its settings,
+     * logs and hard disks, and ISO or floppy images that are in the machine's
+     * own folder and used by no other machine (such as those an imported
+     * appliance brought along). Images anywhere else, such as an installer
+     * ISO in Downloads, are left alone. This is the Qt GUI's cleanup mode.
+     */
+    public CompletableFuture<Void> removeVm(String id, boolean deleteFiles, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            if (!deleteFiles)
+            {
+                m.unregister(CleanupMode.DetachAllReturnNone);
+                return CompletableFuture.<Void>completedFuture(null);
+            }
+            List<IMedium> media = m.unregister(CleanupMode.DetachAllReturnHardDisksAndVMRemovable);
+            return track(m.deleteConfig(media), percent, () -> {});
+        }).thenCompose(f -> f);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Preferences, logs, groups                                          */
+    /* ------------------------------------------------------------------ */
+
+    /** The global preferences: system properties, the host update agent, and the Qt GUI's extradata. */
+    public CompletableFuture<GlobalPreferences> preferences()
+    {
+        return call(() ->
+        {
+            ISystemProperties sp = vbox.getSystemProperties();
+            boolean updates = false, enabled = false;
+            long frequency = 86400;
+            String channel = "Stable", last = "";
+            try
+            {
+                IUpdateAgent ua = vbox.getHost().getUpdateHost();
+                enabled = ua.getEnabled();
+                frequency = ua.getCheckFrequency();
+                channel = ua.getChannel().name();
+                last = nonNull(ua.getLastCheckDate());
+                updates = true;
+            }
+            catch (VBoxException e)
+            {
+                /* A build without the update agent: the page says so. */
+            }
+            return new GlobalPreferences(sp.getDefaultMachineFolder(), nonNull(sp.getVRDEAuthLibrary()),
+                                         updates, enabled, frequency, channel, last,
+                                         sp.getProxyMode().name(), nonNull(sp.getProxyURL()),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_LANGUAGE)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_MAX_RESOLUTION)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_SCALE)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_HOVER)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_SCREEN_SAVER)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_AUTO_CAPTURE)));
+        });
+    }
+
+    /**
+     * Writes what differs between before and after, as the Qt Preferences
+     * dialog does: system properties, the update agent, then the extradata
+     * (an empty value removes the key). VBoxSVC saves VirtualBox.xml itself.
+     */
+    public CompletableFuture<Void> savePreferences(GlobalPreferences before, GlobalPreferences after)
+    {
+        return call(() ->
+        {
+            ISystemProperties sp = vbox.getSystemProperties();
+            if (!before.defaultMachineFolder().equals(after.defaultMachineFolder()))
+                sp.setDefaultMachineFolder(after.defaultMachineFolder());
+            if (!before.vrdeAuthLibrary().equals(after.vrdeAuthLibrary()))
+                sp.setVRDEAuthLibrary(after.vrdeAuthLibrary());
+            if (!before.proxyMode().equals(after.proxyMode()))
+                sp.setProxyMode(ProxyMode.valueOf(after.proxyMode()));
+            if (!before.proxyUrl().equals(after.proxyUrl()))
+                sp.setProxyURL(after.proxyUrl());
+
+            if (after.updateSupported()
+                && (before.updateEnabled() != after.updateEnabled()
+                    || before.updateFrequency() != after.updateFrequency()
+                    || !before.updateChannel().equals(after.updateChannel())))
+            {
+                IUpdateAgent ua = vbox.getHost().getUpdateHost();
+                ua.setEnabled(after.updateEnabled());
+                ua.setCheckFrequency(after.updateFrequency());
+                ua.setChannel(UpdateChannel.valueOf(after.updateChannel()));
+            }
+
+            Map<String, String[]> extra = new LinkedHashMap<>();
+            extra.put(GlobalPreferences.KEY_LANGUAGE, new String[] { before.languageId(), after.languageId() });
+            extra.put(GlobalPreferences.KEY_MAX_RESOLUTION,
+                      new String[] { before.maxGuestResolution(), after.maxGuestResolution() });
+            extra.put(GlobalPreferences.KEY_SCALE, new String[] { before.scaleFactors(), after.scaleFactors() });
+            extra.put(GlobalPreferences.KEY_HOVER,
+                      new String[] { before.activateHoveredWindow(), after.activateHoveredWindow() });
+            extra.put(GlobalPreferences.KEY_SCREEN_SAVER,
+                      new String[] { before.disableHostScreenSaver(), after.disableHostScreenSaver() });
+            extra.put(GlobalPreferences.KEY_AUTO_CAPTURE, new String[] { before.autoCapture(), after.autoCapture() });
+            for (Map.Entry<String, String[]> e : extra.entrySet())
+                if (!e.getValue()[0].equals(e.getValue()[1]))
+                    vbox.setExtraData(e.getKey(), e.getValue()[1]);
+            return null;
+        });
+    }
+
+    /**
+     * The machine's log files that exist, newest first: VBox.log, VBox.log.1,
+     * ..., then VBoxHardening.log. The count is the log history plus two, as
+     * the Qt log viewer works it out.
+     */
+    public CompletableFuture<List<LogFile>> logFiles(String id)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            long count = vbox.getSystemProperties().getLogHistoryCount() + 2;
+            List<LogFile> out = new ArrayList<>();
+            for (long i = 0; i < count; i++)
+            {
+                String path = m.queryLogFilename(i);
+                if (path != null && !path.isEmpty() && new File(path).isFile())
+                    out.add(new LogFile((int) i, new File(path).getName(), path));
+            }
+            return out;
+        });
+    }
+
+    /** Reads a log file through Main in 1 MB chunks (Main returns at most 512 KB), up to limit bytes. */
+    public CompletableFuture<LogText> readLog(String id, LogFile file, long limit)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            long total = new File(file.path()).length();
+            ByteArrayOutputStream buf = new ByteArrayOutputStream((int) Math.min(Math.max(total, 0), limit));
+            long offset = 0;
+            boolean truncated = false;
+            while (true)
+            {
+                byte[] chunk = m.readLog((long) file.index(), offset, Math.min(1L << 20, limit - offset));
+                if (chunk == null || chunk.length == 0)
+                    break;
+                buf.write(chunk, 0, chunk.length);
+                offset += chunk.length;
+                if (offset >= limit)
+                {
+                    truncated = true;
+                    break;
+                }
+            }
+            /* Decoded once, so a character split between chunks stays whole; bad bytes become U+FFFD. */
+            return new LogText(file, buf.toString(StandardCharsets.UTF_8), offset, Math.max(total, offset), truncated);
+        });
+    }
+
+    /**
+     * Sets new group lists, one machine at a time, as the Qt manager's
+     * UIThreadGroupSettingsSave does: lock, setGroups, saveSettings, unlock.
+     * Main refuses machines that are running. Stops at the first failure,
+     * naming the machine; those done before it keep their new groups.
+     */
+    public CompletableFuture<Void> setGroups(Map<String, List<String>> groups, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            int done = 0;
+            for (Map.Entry<String, List<String>> e : groups.entrySet())
+            {
+                IMachine m = vbox.findMachine(e.getKey());
+                String name = m.getName();
+                ISession session = mgr.getSessionObject();
+                try
+                {
+                    m.lockMachine(session, LockType.Write);
+                    IMachine sm = session.getMachine();
+                    setGroupsXpcom(sm, e.getValue());
+                    sm.saveSettings();
+                }
+                catch (VBoxException ex)
+                {
+                    VBoxApiException t = (VBoxApiException) translate(ex);
+                    throw new VBoxApiException(name + ": " + t.getMessage(), t.resultCode(), ex);
+                }
+                finally
+                {
+                    safeRun(session::unlockMachine);
+                }
+                percent.accept(100.0 * ++done / groups.size());
+            }
+            return null;
+        });
+    }
+
+    /**
+     * IMachine::groups = groups, past a bug in the Java XPCOM bindings: the
+     * generated setter for an array attribute (genjifaces.xsl) leaves out the
+     * array's size, so IMachine.setGroups(List) hands the native glue a
+     * String[] where the typelib has a PRUint32 count, and the JVM crashes.
+     * This calls the same native entry point the generated proxy uses, with
+     * the (count, array) pair the typelib describes; that stays right once
+     * the bindings are fixed, since the typelib does not change.
+     */
+    private static void setGroupsXpcom(IMachine sm, List<String> groups)
+    {
+        String[] array = groups.toArray(String[]::new);
+        Method call;
+        try
+        {
+            call = Class.forName("org.mozilla.xpcom.internal.XPCOMJavaProxy")
+                        .getDeclaredMethod("callXPCOMMethod", Object.class, String.class, Object[].class);
+            call.setAccessible(true);
+        }
+        catch (ReflectiveOperationException | RuntimeException e)
+        {
+            throw new IllegalStateException("Cannot change groups with these Java bindings: " + e, e);
+        }
+        try
+        {
+            call.invoke(null, sm.getTypedWrapped(), "setGroups", new Object[] { (long) array.length, array });
+        }
+        catch (InvocationTargetException e)
+        {
+            Throwable cause = e.getCause();
+            if (cause instanceof XPCOMException xe)
+                throw new VBoxException(xe.getMessage(), xe); /* As the generated wrapper does. */
+            if (cause instanceof RuntimeException re)
+                throw re;
+            throw new IllegalStateException(cause);
+        }
+        catch (IllegalAccessException e)
+        {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Override
+    public void close()
+    {
+        if (!closed.compareAndSet(false, true))
+            return;
+        try
+        {
+            api.submit(() ->
+            {
+                if (eventPoller != null)
+                    eventPoller.cancel(false);
+                try
+                {
+                    if (eventSource != null && listener != null)
+                        eventSource.unregisterListener(listener);
+                }
+                catch (RuntimeException ignored)
+                {
+                    /* VBoxSVC may already be gone. */
+                }
+                if (mgr != null)
+                    mgr.cleanup(); /* Deliberately skips native XPCOM shutdown, see the glue. */
+            }).get(5, TimeUnit.SECONDS);
+        }
+        catch (Exception ignored)
+        {
+            /* Best effort on exit. */
+        }
+        api.shutdownNow();
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Internals                                                          */
+    /* ------------------------------------------------------------------ */
+
+    /** Work done while holding a session lock; may return a progress to wait for, or null. */
+    private interface SessionOp { IProgress apply(ISession session); }
+
+    /** Locks the machine, runs op, and unlocks once op (and its progress, if any) is done. */
+    private CompletableFuture<Void> withSession(String id, LockType lock, DoubleConsumer percent, SessionOp op)
+    {
+        return call(() ->
+        {
+            ISession session = mgr.getSessionObject();
+            vbox.findMachine(id).lockMachine(session, lock);
+            IProgress progress;
+            try
+            {
+                progress = op.apply(session);
+            }
+            catch (RuntimeException e)
+            {
+                safeRun(session::unlockMachine);
+                throw e;
+            }
+            if (progress == null)
+            {
+                session.unlockMachine();
+                return CompletableFuture.<Void>completedFuture(null);
+            }
+            return track(progress, percent, session::unlockMachine);
+        }).thenCompose(f -> f);
+    }
+
+    private CompletableFuture<Void> attachNewMedia(String id, NewVmSpec spec, DoubleConsumer percent)
+    {
+        boolean wantIso = spec.isoPath() != null && !spec.isoPath().isBlank() && spec.unattended() == null;
+        if (spec.diskBytes() <= 0 && !wantIso)
+            return CompletableFuture.completedFuture(null);
+
+        return call(() ->
+        {
+            ISession session = mgr.getSessionObject();
+            vbox.findMachine(id).lockMachine(session, LockType.Write);
+            try
+            {
+                IMachine sm = session.getMachine();
+                IGuestOSType os = vbox.getGuestOSType(spec.osType().id());
+                if (wantIso)
+                {
+                    IMedium iso = vbox.openMedium(spec.isoPath(), DeviceType.DVD, AccessMode.ReadOnly, false);
+                    IMediumAttachment dvd = sm.getMediumAttachments().stream()
+                                              .filter(a -> a.getType() == DeviceType.DVD).findFirst().orElse(null);
+                    if (dvd != null)
+                        sm.mountMedium(dvd.getController(), dvd.getPort(), dvd.getDevice(), iso, false);
+                    else
+                        attachToFreeSlot(sm, os.getRecommendedDVDStorageBus(), DeviceType.DVD, iso);
+                }
+                if (spec.diskBytes() <= 0)
+                {
+                    sm.saveSettings();
+                    session.unlockMachine();
+                    return CompletableFuture.<Void>completedFuture(null);
+                }
+
+                String folder = new File(sm.getSettingsFilePath()).getParent();
+                IMedium disk = vbox.createMedium("VDI", new File(folder, spec.name() + ".vdi").getPath(),
+                                                 AccessMode.ReadWrite, DeviceType.HardDisk);
+                IProgress progress = disk.createBaseStorage(spec.diskBytes(), List.of(MediumVariant.Standard));
+                StorageBus hdBus = os.getRecommendedHDStorageBus();
+                return track(progress, percent, () -> {})
+                        .thenCompose(v -> call(() ->
+                        {
+                            attachToFreeSlot(sm, hdBus, DeviceType.HardDisk, disk);
+                            sm.saveSettings();
+                            return (Void) null;
+                        }))
+                        .whenComplete((v, t) -> api.execute(() -> safeRun(session::unlockMachine)));
+            }
+            catch (RuntimeException e)
+            {
+                safeRun(session::unlockMachine);
+                throw e;
+            }
+        }).thenCompose(f -> f);
+    }
+
+    private MachineSettings readSettings(IMachine m)
+    {
+        IPlatformProperties pp = vbox.getPlatformProperties(m.getPlatform().getArchitecture());
+
+        MachineSettings.General general = new MachineSettings.General(m.getName(), m.getOSTypeId(),
+                                                                      m.getDescription(),
+                                                                      m.getClipboard().getMode().name(),
+                                                                      m.getDnDMode().name());
+
+        List<String> boot = new ArrayList<>();
+        for (long pos = 1; pos <= pp.getMaxBootPosition(); pos++)
+            boot.add(m.getBootOrder(pos).name());
+        MachineSettings.SystemSettings system = new MachineSettings.SystemSettings(
+                m.getMemorySize(), m.getCPUCount(), m.getFirmwareSettings().getFirmwareType().name(), boot,
+                m.getTrustedPlatformModule().getType().name(), m.getPlatform().getRTCUseUTC());
+
+        IGraphicsAdapter g = m.getGraphicsAdapter();
+        MachineSettings.Display display = new MachineSettings.Display(
+                g.getVRAMSize(), g.getMonitorCount(), g.getGraphicsControllerType().name(), has3d(g));
+
+        List<MachineSettings.Controller> storage = new ArrayList<>();
+        for (IStorageController c : m.getStorageControllers())
+        {
+            List<MachineSettings.Attachment> devices = new ArrayList<>();
+            for (IMediumAttachment a : m.getMediumAttachmentsOfController(c.getName()))
+            {
+                IMedium medium = a.getMedium();
+                devices.add(new MachineSettings.Attachment(a.getPort(), a.getDevice(), a.getType().name(),
+                                                           medium == null ? "" : medium.getLocation(),
+                                                           medium == null ? "" : medium.getName(),
+                                                           a.getNonRotational(), a.getHotPluggable(),
+                                                           a.getTemporaryEject(), 0));
+            }
+            devices.sort(Comparator.comparingInt(MachineSettings.Attachment::port)
+                                   .thenComparingInt(MachineSettings.Attachment::device));
+            storage.add(new MachineSettings.Controller(c.getName(), c.getBus().name(), c.getControllerType().name(),
+                                                       c.getPortCount(), c.getUseHostIOCache(), c.getName(),
+                                                       List.copyOf(devices)));
+        }
+
+        IAudioAdapter audio = m.getAudioSettings().getAdapter();
+        MachineSettings.Audio sound = new MachineSettings.Audio(audio.getEnabled(), audio.getAudioController().name(),
+                                                                audio.getEnabledIn(), audio.getEnabledOut());
+
+        List<MachineSettings.Adapter> network = new ArrayList<>();
+        for (long slot = 0; slot < adapterCount(m, pp); slot++)
+        {
+            INetworkAdapter n = m.getNetworkAdapter(slot);
+            NetworkAttachmentType att = n.getAttachmentType();
+            network.add(new MachineSettings.Adapter(slot, n.getEnabled(), att.name(), networkName(n, att),
+                                                    n.getAdapterType().name(), n.getMACAddress(),
+                                                    n.getCableConnected(), n.getPromiscModePolicy().name(),
+                                                    portForwards(n.getNATEngine())));
+        }
+
+        List<MachineSettings.SharedFolder> shared = new ArrayList<>();
+        for (ISharedFolder f : m.getSharedFolders())
+            shared.add(new MachineSettings.SharedFolder(f.getName(), f.getHostPath(), f.getWritable(),
+                                                        f.getAutoMount(), f.getAutoMountPoint()));
+        if (access(m) == SettingsOptions.Access.RUNNING)
+            shared.addAll(temporaryFolders(m));
+
+        List<MachineSettings.SerialPort> serial = new ArrayList<>();
+        for (long slot = 0; slot < pp.getSerialPortCount(); slot++)
+        {
+            ISerialPort p = m.getSerialPort(slot);
+            serial.add(new MachineSettings.SerialPort(slot, p.getEnabled(), p.getIRQ(), p.getIOAddress(),
+                                                      p.getHostMode().name(), p.getServer(), text(p.getPath())));
+        }
+
+        IVRDEServer vrde = m.getVRDEServer();
+        MachineSettings.RemoteDisplay remote = new MachineSettings.RemoteDisplay(
+                vrde.getEnabled(), text(vrde.getVRDEProperty("TCP/Ports")), vrde.getAuthType().name(),
+                vrde.getAuthTimeout(), vrde.getAllowMultiConnection());
+
+        return new MachineSettings(general, system, display, List.copyOf(storage), sound, List.copyOf(network),
+                                   usbType(m), List.copyOf(shared), usbFilters(m), List.copyOf(serial), remote,
+                                   recording(m));
+    }
+
+    private static String text(String s)
+    {
+        return s == null ? "" : s;
+    }
+
+    private static List<MachineSettings.UsbFilter> usbFilters(IMachine m)
+    {
+        List<MachineSettings.UsbFilter> out = new ArrayList<>();
+        for (IUSBDeviceFilter f : m.getUSBDeviceFilters().getDeviceFilters())
+        {
+            /* Main takes any boolean spelling; the Qt GUI reads these three. */
+            String remote = switch (text(f.getRemote()).toLowerCase())
+            {
+                case "true", "yes", "1" -> "yes";
+                case "false", "no", "0" -> "no";
+                default -> "";
+            };
+            out.add(new MachineSettings.UsbFilter(text(f.getName()), f.getActive(), text(f.getVendorId()),
+                                                  text(f.getProductId()), text(f.getRevision()),
+                                                  text(f.getManufacturer()), text(f.getProduct()),
+                                                  text(f.getSerialNumber()), text(f.getPort()), remote));
+        }
+        return List.copyOf(out);
+    }
+
+    /** Recording as the Qt GUI shows it: the first screen's options, and which screens are recorded. */
+    private static MachineSettings.Recording recording(IMachine m)
+    {
+        IRecordingSettings r = m.getRecordingSettings();
+        List<IRecordingScreenSettings> screens = r.getScreens();
+        if (screens.isEmpty())
+            return MachineSettings.Recording.OFF;
+        IRecordingScreenSettings first = screens.getFirst();
+        List<RecordingFeature> features = first.getFeatures();
+        return new MachineSettings.Recording(r.getEnabled(), features.contains(RecordingFeature.Video),
+                                             features.contains(RecordingFeature.Audio), text(first.getFilename()),
+                                             first.getVideoWidth(), first.getVideoHeight(), first.getVideoFPS(),
+                                             first.getVideoRate(),
+                                             screens.stream().map(IRecordingScreenSettings::getEnabled).toList());
+    }
+
+    /** The host's USB devices, each as a filter that matches only it (as the Qt GUI's "add from device"). */
+    private List<MachineSettings.UsbFilter> hostUsbDevices(IHost host)
+    {
+        List<IHostUSBDevice> devices;
+        try
+        {
+            devices = host.getUSBDevices();
+        }
+        catch (RuntimeException e)
+        {
+            /* No USB support on this host (no proxy service): nothing to offer. */
+            return List.of();
+        }
+        List<MachineSettings.UsbFilter> out = new ArrayList<>();
+        for (IHostUSBDevice d : devices)
+        {
+            String vendor = hex4(d.getVendorId()), product = hex4(d.getProductId());
+            String label = (text(d.getManufacturer()) + " " + text(d.getProduct())).strip();
+            String name = (label.isEmpty() ? "Unknown device " + vendor + ":" + product : label)
+                          + " [" + hex4(d.getRevision()) + "]";
+            out.add(new MachineSettings.UsbFilter(name, true, vendor, product, hex4(d.getRevision()),
+                                                  text(d.getManufacturer()), text(d.getProduct()),
+                                                  text(d.getSerialNumber()), "0x" + hex4(d.getPort()),
+                                                  d.getRemote() ? "yes" : "no"));
+        }
+        return List.copyOf(out);
+    }
+
+    private static String hex4(Integer value)
+    {
+        return String.format("%04X", value == null ? 0 : value & 0xffff);
+    }
+
+    /**
+     * The running machine's temporary shared folders, read from its console
+     * through a shared lock. Empty if the machine stopped meanwhile.
+     */
+    private List<MachineSettings.SharedFolder> temporaryFolders(IMachine m)
+    {
+        ISession session = mgr.getSessionObject();
+        try
+        {
+            m.lockMachine(session, LockType.Shared);
+        }
+        catch (RuntimeException e)
+        {
+            return List.of();
+        }
+        try
+        {
+            IConsole console = session.getConsole();
+            if (console == null)
+                return List.of();
+            List<MachineSettings.SharedFolder> out = new ArrayList<>();
+            for (ISharedFolder f : console.getSharedFolders())
+                out.add(new MachineSettings.SharedFolder(f.getName(), f.getHostPath(), f.getWritable(),
+                                                         f.getAutoMount(), f.getAutoMountPoint(), true));
+            return out;
+        }
+        finally
+        {
+            safeRun(session::unlockMachine);
+        }
+    }
+
+    private SettingsOptions readOptions(IMachine m)
+    {
+        VmState state = VmState.fromMain(m.getState().name());
+        SettingsOptions.Access access = access(m);
+        String reason = switch (access)
+        {
+            case FULL -> "";
+            case SAVED -> "The machine has a saved state, so only some settings can be changed. "
+                          + "Power it off, or discard the saved state, to change the rest.";
+            case RUNNING -> "The machine is " + state.label().toLowerCase() + ", so only what can change while it "
+                            + "runs is enabled. Shut it down to change the rest.";
+            case READ_ONLY -> state.isOnline() || state.canStart()
+                              ? "The machine is in use. Shut it down to change its settings."
+                              : "The machine is " + state.label().toLowerCase()
+                                + "; its settings cannot be changed now.";
+        };
+
+        ISystemProperties sp = vbox.getSystemProperties();
+        IHost host = vbox.getHost();
+        PlatformArchitecture arch = m.getPlatform().getArchitecture();
+        IPlatformProperties pp = vbox.getPlatformProperties(arch);
+
+        Map<String, SettingsOptions.VramRange> vram = new HashMap<>();
+        List<String> with3d = new ArrayList<>();
+        List<String> gfx = new ArrayList<>();
+        for (GraphicsControllerType t : pp.getSupportedGfxControllerTypes())
+        {
+            if (t == GraphicsControllerType.Null)
+                continue;
+            gfx.add(t.name());
+            Holder<Long> min = new Holder<>();
+            Holder<Long> max = new Holder<>();
+            pp.getSupportedVRAMRange(t, false, min, max);
+            long max3d = max.value;
+            boolean can3d = pp.getSupportedGfxFeaturesForType(t).contains(GraphicsFeature.Acceleration3D);
+            if (can3d)
+            {
+                with3d.add(t.name());
+                Holder<Long> min3 = new Holder<>();
+                Holder<Long> max3 = new Holder<>();
+                pp.getSupportedVRAMRange(t, true, min3, max3);
+                max3d = max3.value;
+            }
+            vram.put(t.name(), new SettingsOptions.VramRange(min.value, max.value, max3d));
+        }
+
+        Map<String, SettingsOptions.Bus> buses = new HashMap<>();
+        ChipsetType chipset = m.getPlatform().getChipsetType();
+        for (StorageBus b : pp.getSupportedStorageBuses())
+        {
+            List<StorageControllerType> types = pp.getStorageControllerTypesForBus(b);
+            buses.put(b.name(), new SettingsOptions.Bus(pp.getMaxPortCountForStorageBus(b),
+                                                        pp.getMaxDevicesPerPortForStorageBus(b),
+                                                        names(pp.getDeviceTypesForStorageBus(b)),
+                                                        pp.getMinPortCountForStorageBus(b),
+                                                        pp.getMaxInstancesOfStorageBus(chipset, b), names(types),
+                                                        names(types.stream()
+                                                                   .filter(pp::getStorageControllerHotplugCapable)
+                                                                   .toList())));
+        }
+
+        List<String> usb = new ArrayList<>();
+        usb.add(MachineSettings.USB_NONE);
+        for (USBControllerType t : pp.getSupportedUSBControllerTypes())
+            if (t != USBControllerType.Null && t != USBControllerType.Last)
+                usb.add(t.name());
+
+        List<String> boot = new ArrayList<>();
+        boot.add(MachineSettings.BOOT_NONE);
+        boot.addAll(names(pp.getSupportedBootDevices()).stream().filter(n -> !n.equals("Null")).toList());
+
+        long hostMb = host.getMemorySize();
+        long hostCpus = host.getProcessorOnlineCount();
+        return new SettingsOptions(
+                access, reason, arch.name(),
+                sp.getMinGuestRAM(), Math.min(sp.getMaxGuestRAM(), hostMb), hostMb,
+                sp.getMinGuestCPUCount(), Math.min(sp.getMaxGuestCPUCount(), hostCpus), hostCpus,
+                sp.getMaxGuestMonitors(), Map.copyOf(vram), List.copyOf(with3d),
+                names(pp.getSupportedFirmwareTypes()), List.copyOf(boot), (int) (long) pp.getMaxBootPosition(),
+                names(pp.getSupportedTpmTypes()), List.copyOf(gfx),
+                names(pp.getSupportedAudioControllerTypes()),
+                names(pp.getSupportedNetworkAdapterTypes()).stream().filter(n -> !n.equals("Null")).toList(),
+                (int) adapterCount(m, pp), List.copyOf(usb), Map.copyOf(buses),
+                interfaceNames(host, HostNetworkInterfaceType.Bridged),
+                interfaceNames(host, HostNetworkInterfaceType.HostOnly),
+                List.copyOf(vbox.getInternalNetworks()),
+                vbox.getNATNetworks().stream().map(INATNetwork::getNetworkName).toList(),
+                hostOnlyNetworkNames(), new File(m.getSettingsFilePath()).getParent(),
+                names(sp.getSupportedClipboardModes()), names(sp.getSupportedDnDModes()),
+                (int) (long) pp.getSerialPortCount(), names(sp.getSupportedPortModes()),
+                List.of("Null", "External", "Guest"), remoteDisplayExtPack(m, sp),
+                names(sp.getSupportedRecordingFeatures()).stream().filter(n -> !n.equals("None")).toList(),
+                hostUsbDevices(host));
+    }
+
+    /**
+     * What would serve the machine's remote display: an extension pack's
+     * name, BUILT_IN_VRDP for the server some builds install themselves,
+     * or "" if there is none.
+     */
+    private String remoteDisplayExtPack(IMachine m, ISystemProperties sp)
+    {
+        String pack = text(m.getVRDEServer().getVRDEExtPack());
+        if (pack.isEmpty())
+            pack = text(sp.getDefaultVRDEExtPack());
+        if (pack.equals(BUILT_IN_VRDP))
+            return pack;
+        return !pack.isEmpty() && vbox.getExtensionPackManager().isExtPackUsable(pack) ? pack : "";
+    }
+
+    /**
+     * Applies after - before to a write-locked machine. Order matters for
+     * storage: devices are detached before new ones take their slots.
+     */
+    private void writeSettings(IMachine sm, MachineSettings before, MachineSettings after, List<IMedium> created)
+    {
+        MachineSettings.General g0 = before.general(), g1 = after.general();
+        if (!g0.name().equals(g1.name()))
+            sm.setName(g1.name());
+        if (!g0.osTypeId().equals(g1.osTypeId()))
+            sm.setOSTypeId(g1.osTypeId());
+        if (!g0.description().equals(g1.description()))
+            sm.setDescription(g1.description());
+        /* The clipboard and drag-and-drop modes are set last, by applySettings. */
+
+        MachineSettings.SystemSettings s0 = before.system(), s1 = after.system();
+        if (s0.memoryMb() != s1.memoryMb())
+            sm.setMemorySize(s1.memoryMb());
+        if (s0.cpus() != s1.cpus())
+            sm.setCPUCount(s1.cpus());
+        if (!s0.firmware().equals(s1.firmware()))
+            sm.getFirmwareSettings().setFirmwareType(FirmwareType.valueOf(s1.firmware()));
+        if (!s0.bootOrder().equals(s1.bootOrder()))
+            for (int i = 0; i < s1.bootOrder().size(); i++)
+                sm.setBootOrder((long) i + 1, DeviceType.valueOf(s1.bootOrder().get(i)));
+        if (!s0.tpm().equals(s1.tpm()))
+            sm.getTrustedPlatformModule().setType(TpmType.valueOf(s1.tpm()));
+        if (s0.rtcUseUtc() != s1.rtcUseUtc())
+            sm.getPlatform().setRTCUseUTC(s1.rtcUseUtc());
+
+        MachineSettings.Display d0 = before.display(), d1 = after.display();
+        IGraphicsAdapter gfx = sm.getGraphicsAdapter();
+        /* Controller first: the VRAM limits depend on it. */
+        if (!d0.controller().equals(d1.controller()))
+            gfx.setGraphicsControllerType(GraphicsControllerType.valueOf(d1.controller()));
+        if (d0.accelerate3d() != d1.accelerate3d())
+            gfx.setFeature(GraphicsFeature.Acceleration3D, d1.accelerate3d());
+        if (d0.vramMb() != d1.vramMb())
+            gfx.setVRAMSize(d1.vramMb());
+        if (d0.monitors() != d1.monitors())
+            gfx.setMonitorCount(d1.monitors());
+
+        writeStorage(sm, before.storage(), after.storage(), created);
+
+        MachineSettings.Audio a0 = before.audio(), a1 = after.audio();
+        IAudioAdapter audio = sm.getAudioSettings().getAdapter();
+        if (a0.enabled() != a1.enabled())
+            audio.setEnabled(a1.enabled());
+        if (!a0.controller().equals(a1.controller()))
+            audio.setAudioController(AudioControllerType.valueOf(a1.controller()));
+        if (a0.input() != a1.input())
+            audio.setEnabledIn(a1.input());
+        if (a0.output() != a1.output())
+            audio.setEnabledOut(a1.output());
+
+        for (MachineSettings.Adapter n1 : after.network())
+        {
+            MachineSettings.Adapter n0 = before.network().stream().filter(n -> n.slot() == n1.slot())
+                                               .findFirst().orElse(null);
+            if (n1.equals(n0))
+                continue;
+            INetworkAdapter n = sm.getNetworkAdapter(n1.slot());
+            NetworkAttachmentType att = NetworkAttachmentType.valueOf(n1.attachment());
+            setNetworkName(n, att, n1.networkName());
+            if (n0 == null || !n0.attachment().equals(n1.attachment()))
+                n.setAttachmentType(att);
+            if (n0 == null || !n0.adapterType().equals(n1.adapterType()))
+                n.setAdapterType(NetworkAdapterType.valueOf(n1.adapterType()));
+            if (n0 == null || !n0.mac().equalsIgnoreCase(n1.mac()))
+                n.setMACAddress(n1.mac());
+            if (n0 == null || n0.cableConnected() != n1.cableConnected())
+                n.setCableConnected(n1.cableConnected());
+            if (n0 == null || !n0.promiscuous().equals(n1.promiscuous()))
+                n.setPromiscModePolicy(NetworkAdapterPromiscModePolicy.valueOf(n1.promiscuous()));
+            if (n0 == null || n0.enabled() != n1.enabled())
+                n.setEnabled(n1.enabled());
+        }
+
+        if (!before.usbController().equals(after.usbController()))
+        {
+            for (IUSBController c : sm.getUSBControllers())
+                sm.removeUSBController(c.getName());
+            /* Like the Qt GUI: USB 2.0 is an OHCI and an EHCI controller together. */
+            switch (after.usbController())
+            {
+                case "OHCI" -> sm.addUSBController("OHCI", USBControllerType.OHCI);
+                case "EHCI" ->
+                {
+                    sm.addUSBController("OHCI", USBControllerType.OHCI);
+                    sm.addUSBController("EHCI", USBControllerType.EHCI);
+                }
+                case "XHCI" -> sm.addUSBController("xHCI", USBControllerType.XHCI);
+                default -> { /* None. */ }
+            }
+        }
+
+        if (!before.usbFilters().equals(after.usbFilters()))
+        {
+            /* Like the Qt GUI: the list is replaced as a whole, which keeps its order. */
+            IUSBDeviceFilters filters = sm.getUSBDeviceFilters();
+            for (long i = filters.getDeviceFilters().size(); i > 0; i--)
+                filters.removeDeviceFilter(i - 1);
+            long position = 0;
+            for (MachineSettings.UsbFilter u : after.usbFilters())
+            {
+                IUSBDeviceFilter f = filters.createDeviceFilter(u.name());
+                f.setActive(u.active());
+                f.setVendorId(u.vendorId());
+                f.setProductId(u.productId());
+                f.setRevision(u.revision());
+                f.setManufacturer(u.manufacturer());
+                f.setProduct(u.product());
+                f.setSerialNumber(u.serialNumber());
+                f.setPort(u.port());
+                f.setRemote(switch (u.remote())
+                {
+                    case "yes" -> "1";
+                    case "no" -> "0";
+                    default -> "";
+                });
+                filters.insertDeviceFilter(position++, f);
+            }
+        }
+
+        for (MachineSettings.SerialPort p1 : after.serialPorts())
+        {
+            MachineSettings.SerialPort p0 = before.serialPorts().stream().filter(p -> p.slot() == p1.slot())
+                                                  .findFirst().orElse(null);
+            if (p1.equals(p0))
+                continue;
+            ISerialPort p = sm.getSerialPort(p1.slot());
+            /* Main refuses a mode that needs a path while the path is empty, and an empty path while the mode
+               needs one: so a new path goes in before the mode, and an emptied one after it. */
+            boolean pathChanged = p0 == null || !p0.path().equals(p1.path());
+            boolean pathFirst = !p1.path().isEmpty();
+            if (pathChanged && pathFirst)
+                p.setPath(p1.path());
+            if (p0 == null || p0.server() != p1.server())
+                p.setServer(p1.server());
+            if (p0 == null || p0.irq() != p1.irq())
+                p.setIRQ(p1.irq());
+            if (p0 == null || p0.ioAddress() != p1.ioAddress())
+                p.setIOAddress(p1.ioAddress());
+            if (p0 == null || !p0.hostMode().equals(p1.hostMode()))
+                p.setHostMode(PortMode.valueOf(p1.hostMode()));
+            if (pathChanged && !pathFirst)
+                p.setPath(p1.path());
+            if (p0 == null || p0.enabled() != p1.enabled())
+                p.setEnabled(p1.enabled());
+        }
+
+        MachineSettings.RemoteDisplay v0 = before.remoteDisplay(), v1 = after.remoteDisplay();
+        if (!v0.equals(v1))
+        {
+            IVRDEServer vrde = sm.getVRDEServer();
+            if (!v0.ports().equals(v1.ports()))
+                vrde.setVRDEProperty("TCP/Ports", v1.ports());
+            if (!v0.authType().equals(v1.authType()))
+                vrde.setAuthType(AuthType.valueOf(v1.authType()));
+            if (v0.authTimeoutMs() != v1.authTimeoutMs())
+                vrde.setAuthTimeout(v1.authTimeoutMs());
+            if (v0.multipleConnections() != v1.multipleConnections())
+                vrde.setAllowMultiConnection(v1.multipleConnections());
+            /* Last: on a running machine this starts the server with the settings above. */
+            if (v0.enabled() != v1.enabled())
+                vrde.setEnabled(v1.enabled());
+        }
+
+        writeRecording(sm, before.recording(), after.recording());
+
+        /* Temporary folders belong to the console: writeTemporaryFolders. */
+        for (MachineSettings.SharedFolder f0 : before.sharedFolders())
+            if (!f0.temporary() && !after.sharedFolders().contains(f0))
+                sm.removeSharedFolder(f0.name());
+        for (MachineSettings.SharedFolder f1 : after.sharedFolders())
+            if (!f1.temporary() && !before.sharedFolders().contains(f1))
+                sm.createSharedFolder(f1.name(), f1.hostPath(), f1.writable(), f1.autoMount(), f1.mountPoint());
+    }
+
+    /**
+     * Writes the recording settings to every screen, as the Qt GUI does.
+     * Only what changed is set: an unset file name stands for Main's default,
+     * one per screen. Recording itself is switched last, since Main refuses
+     * option changes to a running machine that is recording.
+     */
+    private static void writeRecording(IMachine sm, MachineSettings.Recording r0, MachineSettings.Recording r1)
+    {
+        if (r0.equals(r1))
+            return;
+        IRecordingSettings rs = sm.getRecordingSettings();
+        List<RecordingFeature> features = new ArrayList<>();
+        if (r1.video())
+            features.add(RecordingFeature.Video);
+        if (r1.audio())
+            features.add(RecordingFeature.Audio);
+        for (IRecordingScreenSettings screen : rs.getScreens())
+        {
+            int id = (int) (long) screen.getId();
+            if (!r0.file().equals(r1.file()))
+                screen.setFilename(r1.file());
+            if (r0.width() != r1.width())
+                screen.setVideoWidth(r1.width());
+            if (r0.height() != r1.height())
+                screen.setVideoHeight(r1.height());
+            if (r0.fps() != r1.fps())
+                screen.setVideoFPS(r1.fps());
+            if (r0.videoKbps() != r1.videoKbps())
+                screen.setVideoRate(r1.videoKbps());
+            if (r0.video() != r1.video() || r0.audio() != r1.audio())
+                screen.setFeatures(features);
+            boolean on = id < r1.screens().size() && r1.screens().get(id);
+            if (screen.getEnabled() != on)
+                screen.setEnabled(on);
+        }
+        if (r0.enabled() != r1.enabled())
+            rs.setEnabled(r1.enabled());
+    }
+
+    /** The NAT engine's rules; Main gives each as "name,protocol,host IP,host port,guest IP,guest port". */
+    private static List<MachineSettings.PortForward> portForwards(INATEngine nat)
+    {
+        List<MachineSettings.PortForward> out = new ArrayList<>();
+        for (String r : nat.getRedirects())
+        {
+            /* A name cannot hold a comma (Main refuses one), so six fields, the IPs possibly empty. */
+            String[] f = r.split(",", -1);
+            if (f.length != 6)
+                continue;
+            String protocol = Integer.parseInt(f[1]) == NATProtocol.UDP.value() ? "UDP" : "TCP";
+            out.add(new MachineSettings.PortForward(f[0], protocol, f[2], Integer.parseInt(f[3]), f[4],
+                                                    Integer.parseInt(f[5])));
+        }
+        return out;
+    }
+
+    /**
+     * Brings each adapter's NAT rules from before to after: a changed rule is
+     * removed and added again. Removals go first, so a rule can take over a
+     * name or host port another gives up. Main passes each change to a
+     * running machine at once, which discardSettings cannot take back; so
+     * with undo (a running machine) each change adds its opposite, for the
+     * caller to run if the save fails.
+     */
+    private static void writePortForwards(IMachine sm, List<MachineSettings.Adapter> before,
+                                          List<MachineSettings.Adapter> after, List<Runnable> undo)
+    {
+        for (MachineSettings.Adapter n1 : after)
+        {
+            List<MachineSettings.PortForward> r0 = before.stream().filter(n -> n.slot() == n1.slot())
+                                                         .findFirst().map(MachineSettings.Adapter::portForwards)
+                                                         .orElse(List.of());
+            List<MachineSettings.PortForward> r1 = n1.portForwards();
+            if (r0.equals(r1))
+                continue;
+            INATEngine nat = sm.getNetworkAdapter(n1.slot()).getNATEngine();
+            for (MachineSettings.PortForward r : r0)
+                if (!r1.contains(r))
+                {
+                    nat.removeRedirect(r.name());
+                    if (undo != null)
+                        undo.add(() -> addRedirect(nat, r));
+                }
+            for (MachineSettings.PortForward r : r1)
+                if (!r0.contains(r))
+                {
+                    addRedirect(nat, r);
+                    if (undo != null)
+                        undo.add(() -> nat.removeRedirect(r.name()));
+                }
+        }
+    }
+
+    private static void addRedirect(INATEngine nat, MachineSettings.PortForward r)
+    {
+        nat.addRedirect(r.name(), NATProtocol.valueOf(r.protocol()), r.hostIp(), r.hostPort(), r.guestIp(),
+                        r.guestPort());
+    }
+
+    /**
+     * Removes the running machine's temporary shared folders that are gone
+     * or changed. They are not part of the settings, so discardSettings cannot
+     * take them back: each change adds its opposite to undo, for the caller
+     * to run if the save fails.
+     */
+    private static void removeTemporaryFolders(IConsole console, List<MachineSettings.SharedFolder> before,
+                                               List<MachineSettings.SharedFolder> after, List<Runnable> undo)
+    {
+        for (MachineSettings.SharedFolder f0 : before)
+            if (f0.temporary() && !after.contains(f0))
+            {
+                console.removeSharedFolder(f0.name());
+                undo.add(() -> console.createSharedFolder(f0.name(), f0.hostPath(), f0.writable(), f0.autoMount(),
+                                                          f0.mountPoint()));
+            }
+    }
+
+    /** Adds the temporary shared folders that are new or changed; see removeTemporaryFolders. */
+    private static void addTemporaryFolders(IConsole console, List<MachineSettings.SharedFolder> before,
+                                            List<MachineSettings.SharedFolder> after, List<Runnable> undo)
+    {
+        for (MachineSettings.SharedFolder f1 : after)
+            if (f1.temporary() && !before.contains(f1))
+            {
+                console.createSharedFolder(f1.name(), f1.hostPath(), f1.writable(), f1.autoMount(), f1.mountPoint());
+                undo.add(() -> console.removeSharedFolder(f1.name()));
+            }
+    }
+
+    /**
+     * Applies the Storage page in the order Main needs: controllers that are
+     * gone are removed with their devices; devices that moved, went or now
+     * hold another disk are detached; controllers are renamed (through a
+     * temporary name, so two can swap names), reconfigured and added; new
+     * disks are created; then devices are attached and their flags set.
+     * Every disk created is added to created, for the caller to delete if
+     * the save fails.
+     */
+    private void writeStorage(IMachine sm, List<MachineSettings.Controller> before,
+                              List<MachineSettings.Controller> after, List<IMedium> created)
+    {
+        Map<String, MachineSettings.Controller> old = new HashMap<>();
+        for (MachineSettings.Controller c : before)
+            old.put(c.name(), c);
+        Set<String> kept = new HashSet<>();
+        for (MachineSettings.Controller c : after)
+            if (!c.isNew())
+                kept.add(c.originalName());
+        for (MachineSettings.Controller c0 : before)
+            if (!kept.contains(c0.name()))
+                sm.removeStorageController(c0.name());
+
+        for (MachineSettings.Controller c1 : after)
+        {
+            if (c1.isNew())
+                continue;
+            MachineSettings.Controller c0 = old.get(c1.originalName());
+            for (MachineSettings.Attachment a0 : c0.attachments())
+                if (staying(a0, c1) == null)
+                    sm.detachDevice(c0.name(), a0.port(), a0.device());
+        }
+
+        List<MachineSettings.Controller> renamed = after.stream()
+                                                        .filter(c -> !c.isNew() && !c.name().equals(c.originalName()))
+                                                        .toList();
+        for (int i = 0; i < renamed.size(); i++)
+            sm.getStorageControllerByName(renamed.get(i).originalName()).setName("vboxfx-rename-" + i);
+        for (int i = 0; i < renamed.size(); i++)
+            sm.getStorageControllerByName("vboxfx-rename-" + i).setName(renamed.get(i).name());
+
+        for (MachineSettings.Controller c1 : after)
+        {
+            MachineSettings.Controller c0 = c1.isNew() ? null : old.get(c1.originalName());
+            IStorageController ctrl = c0 == null ? sm.addStorageController(c1.name(), StorageBus.valueOf(c1.bus()))
+                                                 : sm.getStorageControllerByName(c1.name());
+            if (!ctrl.getControllerType().name().equals(c1.type()))
+                ctrl.setControllerType(StorageControllerType.valueOf(c1.type()));
+            if (ctrl.getPortCount() != c1.portCount())
+                ctrl.setPortCount(c1.portCount());
+            if (ctrl.getUseHostIOCache() != c1.hostIoCache())
+                ctrl.setUseHostIOCache(c1.hostIoCache());
+        }
+
+        Map<String, IMedium> fresh = new HashMap<>();
+        for (MachineSettings.Controller c1 : after)
+            for (MachineSettings.Attachment a : c1.attachments())
+                if (a.isNewDisk())
+                {
+                    IMedium disk = vbox.createMedium("VDI", a.mediumLocation(), AccessMode.ReadWrite,
+                                                     DeviceType.HardDisk);
+                    created.add(disk);
+                    /* A dynamically allocated VDI takes moments to create, so wait here. */
+                    IProgress progress = disk.createBaseStorage(a.newDiskBytes(), List.of(MediumVariant.Standard));
+                    progress.waitForCompletion(-1);
+                    if (progress.getResultCode() != 0)
+                    {
+                        IVirtualBoxErrorInfo info = progress.getErrorInfo();
+                        throw new VBoxApiException(info != null ? info.getText()
+                                                                : "Creating " + a.mediumLocation() + " failed",
+                                                   progress.getResultCode(), null);
+                    }
+                    fresh.put(a.mediumLocation(), disk);
+                }
+
+        for (MachineSettings.Controller c1 : after)
+        {
+            MachineSettings.Controller c0 = c1.isNew() ? null : old.get(c1.originalName());
+            boolean usb = c1.type().equals(StorageControllerType.USB.name());
+            for (MachineSettings.Attachment a1 : c1.attachments())
+            {
+                MachineSettings.Attachment a0 = c0 == null ? null
+                        : c0.attachments().stream().filter(a -> a.sameSlot(a1) && staying(a, c1) == a1)
+                            .findFirst().orElse(null);
+                DeviceType type = DeviceType.valueOf(a1.type());
+                if (a0 == null)
+                    sm.attachDevice(c1.name(), a1.port(), a1.device(), type,
+                                    a1.isNewDisk() ? fresh.get(a1.mediumLocation()) : openMedium(a1, type));
+                else if (!a1.mediumLocation().equals(a0.mediumLocation()))
+                {
+                    if (a1.mediumLocation().isEmpty())
+                        sm.unmountMedium(c1.name(), a1.port(), a1.device(), false);
+                    else
+                        sm.mountMedium(c1.name(), a1.port(), a1.device(), openMedium(a1, type), false);
+                }
+
+                /* A device attached now starts with every flag off (USB devices are always hot-pluggable). */
+                if (type == DeviceType.HardDisk && a1.nonRotational() != (a0 != null && a0.nonRotational()))
+                    sm.nonRotationalDevice(c1.name(), a1.port(), a1.device(), a1.nonRotational());
+                if (type == DeviceType.DVD && a1.tempEject() != (a0 != null && a0.tempEject()))
+                    sm.temporaryEjectDevice(c1.name(), a1.port(), a1.device(), a1.tempEject());
+                if (!usb && type != DeviceType.Floppy && a1.hotPluggable() != (a0 != null && a0.hotPluggable()))
+                    sm.setHotPluggableForDevice(c1.name(), a1.port(), a1.device(), a1.hotPluggable());
+            }
+        }
+    }
+
+    /**
+     * The device in c1 that a0 stays attached as: the one in the same slot
+     * with the same type and, for a hard disk, the same disk. An optical or
+     * floppy drive stays even if its medium changed (it is remounted).
+     */
+    private static MachineSettings.Attachment staying(MachineSettings.Attachment a0, MachineSettings.Controller c1)
+    {
+        for (MachineSettings.Attachment a1 : c1.attachments())
+            if (a1.sameSlot(a0) && a1.type().equals(a0.type()) && !a1.isNewDisk()
+                && (!a0.type().equals("HardDisk") || a1.mediumLocation().equals(a0.mediumLocation())))
+                return a1;
+        return null;
+    }
+
+    /** The medium for an attachment, or null for an empty drive. Registers it if needed. */
+    private IMedium openMedium(MachineSettings.Attachment a, DeviceType type)
+    {
+        if (a.mediumLocation().isEmpty())
+            return null;
+        AccessMode mode = type == DeviceType.HardDisk ? AccessMode.ReadWrite : AccessMode.ReadOnly;
+        return vbox.openMedium(a.mediumLocation(), type, mode, false);
+    }
+
+    private static boolean has3d(IGraphicsAdapter g)
+    {
+        try
+        {
+            return g.isFeatureEnabled(GraphicsFeature.Acceleration3D);
+        }
+        catch (RuntimeException e)
+        {
+            return false; /* Not supported by this controller. */
+        }
+    }
+
+    /** Adapters shown in the dialog: as many as the chipset has, at most four, like the Qt GUI. */
+    private static long adapterCount(IMachine m, IPlatformProperties pp)
+    {
+        return Math.min(4, pp.getMaxNetworkAdapters(m.getPlatform().getChipsetType()));
+    }
+
+    private static String networkName(INetworkAdapter n, NetworkAttachmentType att)
+    {
+        String name = switch (att)
+        {
+            case Bridged -> n.getBridgedInterface();
+            case HostOnly -> n.getHostOnlyInterface();
+            case Internal -> n.getInternalNetwork();
+            case NATNetwork -> n.getNATNetwork();
+            case HostOnlyNetwork -> n.getHostOnlyNetwork();
+            default -> "";
+        };
+        return Objects.requireNonNullElse(name, "");
+    }
+
+    private static void setNetworkName(INetworkAdapter n, NetworkAttachmentType att, String name)
+    {
+        switch (att)
+        {
+            case Bridged -> n.setBridgedInterface(name);
+            case HostOnly -> n.setHostOnlyInterface(name);
+            case Internal -> n.setInternalNetwork(name);
+            case NATNetwork -> n.setNATNetwork(name);
+            case HostOnlyNetwork -> n.setHostOnlyNetwork(name);
+            default -> { /* NAT, not attached, ...: no name. */ }
+        }
+    }
+
+    private List<MediumInfo> mediaInfo(List<IMedium> media, Map<String, String> machineNames)
+    {
+        List<MediumInfo> list = new ArrayList<>();
+        for (IMedium m : media)
+            list.add(mediumInfo(m, machineNames));
+        list.sort(Comparator.comparing(MediumInfo::name, String.CASE_INSENSITIVE_ORDER));
+        return List.copyOf(list);
+    }
+
+    private MediumInfo mediumInfo(IMedium m, Map<String, String> machineNames)
+    {
+        List<String> users = new ArrayList<>();
+        boolean now = false;
+        for (String machineId : m.getMachineIds())
+        {
+            String name = machineNames.computeIfAbsent(machineId, id ->
+            {
+                try
+                {
+                    return vbox.findMachine(id).getName();
+                }
+                catch (VBoxException e)
+                {
+                    return id;
+                }
+            });
+            /* getSnapshotIds lists the machine's own id when its current state uses the medium. */
+            boolean current = m.getSnapshotIds(machineId).contains(machineId);
+            users.add(current ? name : name + " (snapshot)");
+            now |= current;
+        }
+        List<MediumInfo> children = m.getDeviceType() == DeviceType.HardDisk
+                                    ? m.getChildren().stream().map(c -> mediumInfo(c, machineNames)).toList()
+                                    : List.of();
+        /*
+         * Main does not check media after VBoxSVC starts: they read as
+         * Inaccessible ("Accessibility check was not yet performed") with no
+         * size until refreshState(), which opens the file. The Qt GUI's
+         * medium enumerator does the same for every medium it lists.
+         */
+        org.virtualbox_7_3.MediumState state = m.getState();
+        if (state == org.virtualbox_7_3.MediumState.Inaccessible)
+            state = m.refreshState();
+        String error = state == org.virtualbox_7_3.MediumState.Inaccessible ? m.getLastAccessError() : "";
+        return new MediumInfo(m.getId(), m.getName(), m.getLocation(), m.getDeviceType().name(), state.name(),
+                              m.getFormat(), m.getLogicalSize(), m.getSize(), m.getType().name(), m.getReadOnly(),
+                              Objects.requireNonNullElse(error, ""), List.copyOf(users), now, children,
+                              m.getMachineIds().size(), m.getVariant().contains(MediumVariant.Fixed),
+                              m.getParent() != null, Objects.requireNonNullElse(m.getDescription(), ""));
+    }
+
+    /** A registered medium by UUID; openMedium returns the registered object for a known id. */
+    private IMedium findMedium(String id, DeviceType type)
+    {
+        return vbox.openMedium(id, type, type == DeviceType.HardDisk ? AccessMode.ReadWrite : AccessMode.ReadOnly,
+                               false);
+    }
+
+    /** The DHCP server for a network, or null if there is none. */
+    private IDHCPServer dhcpServer(String networkName)
+    {
+        try
+        {
+            return vbox.findDHCPServerByNetworkName(networkName);
+        }
+        catch (VBoxException e)
+        {
+            if (e.getResultCode() == VBOX_E_OBJECT_NOT_FOUND)
+                return null;
+            throw e;
+        }
+    }
+
+    /** Host-only networks exist only on macOS hosts; elsewhere Main reports E_NOTIMPL. */
+    private List<String> hostOnlyNetworkNames()
+    {
+        /* Asking anyway works but makes the generated glue print a stack trace while it builds the exception. */
+        if (!System.getProperty("os.name", "").startsWith("Mac"))
+            return List.of();
+        try
+        {
+            return vbox.getHostOnlyNetworks().stream().map(IHostOnlyNetwork::getNetworkName).toList();
+        }
+        catch (VBoxException e)
+        {
+            if (e.getResultCode() == E_NOTIMPL)
+                return List.of();
+            throw e;
+        }
+    }
+
+    private static String usbType(IMachine m)
+    {
+        List<USBControllerType> types = m.getUSBControllers().stream().map(IUSBController::getType).toList();
+        if (types.contains(USBControllerType.XHCI))
+            return "XHCI";
+        if (types.contains(USBControllerType.EHCI))
+            return "EHCI";
+        if (types.contains(USBControllerType.OHCI))
+            return "OHCI";
+        return MachineSettings.USB_NONE;
+    }
+
+    private static List<String> interfaceNames(IHost host, HostNetworkInterfaceType type)
+    {
+        return host.findHostNetworkInterfacesOfType(type).stream().map(IHostNetworkInterface::getName).sorted()
+                   .toList();
+    }
+
+    private static List<String> names(List<? extends Enum<?>> values)
+    {
+        return values.stream().map(Enum::name).toList();
+    }
+
+    /** Attaches medium to the first free port of the controller on bus, adding a port if needed. */
+    private static void attachToFreeSlot(IMachine sm, StorageBus bus, DeviceType type, IMedium medium)
+    {
+        List<IStorageController> ctrls = sm.getStorageControllers();
+        IStorageController ctrl = ctrls.stream().filter(c -> c.getBus() == bus).findFirst()
+                                       .orElse(ctrls.isEmpty() ? null : ctrls.get(0));
+        if (ctrl == null)
+            throw new VBoxApiException("The machine has no storage controller to attach the "
+                                       + (type == DeviceType.DVD ? "ISO" : "disk") + " to.", 0, null);
+        int devicesPerPort = ctrl.getBus() == StorageBus.IDE ? 2 : 1;
+        List<IMediumAttachment> used = sm.getMediumAttachments();
+        for (int port = 0; port < ctrl.getMaxPortCount(); port++)
+            for (int dev = 0; dev < devicesPerPort; dev++)
+            {
+                final int p = port, d = dev;
+                boolean taken = used.stream().anyMatch(a -> a.getController().equals(ctrl.getName())
+                                                            && a.getPort() == p && a.getDevice() == d);
+                if (taken)
+                    continue;
+                if (port >= ctrl.getPortCount())
+                    ctrl.setPortCount((long) port + 1);
+                sm.attachDevice(ctrl.getName(), port, dev, type, medium);
+                return;
+            }
+        throw new VBoxApiException("No free port on controller " + ctrl.getName() + ".", 0, null);
+    }
+
+    /**
+     * A shared lock on a machine that is not running still succeeds but yields
+     * no console; report that as an API error instead of a NullPointerException.
+     */
+    private static IConsole runningConsole(ISession session)
+    {
+        IConsole console = session.getConsole();
+        if (console == null)
+            throw new VBoxApiException("The virtual machine is not running.", VBOX_E_INVALID_VM_STATE, null);
+        return console;
+    }
+
+    /**
+     * Follows an IProgress by polling on the API thread, so the thread is never
+     * blocked for the length of the operation. Runs cleanup exactly once.
+     */
+    private CompletableFuture<Void> track(IProgress progress, DoubleConsumer percent, Runnable cleanup)
+    {
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        Runnable poll = new Runnable()
+        {
+            @Override
+            public void run()
+            {
+                try
+                {
+                    if (!progress.getCompleted())
+                    {
+                        percent.accept(progress.getPercent() / 100.0);
+                        api.schedule(this, PROGRESS_POLL_MS, TimeUnit.MILLISECONDS);
+                        return;
+                    }
+                    percent.accept(1.0);
+                    int rc = progress.getResultCode();
+                    if (rc != 0)
+                    {
+                        IVirtualBoxErrorInfo info = progress.getErrorInfo();
+                        String text = info != null ? info.getText() : progress.getDescription() + " failed";
+                        throw new VBoxApiException(text, rc, null);
+                    }
+                    safeRun(cleanup);
+                    done.complete(null);
+                }
+                catch (Throwable t)
+                {
+                    safeRun(cleanup);
+                    done.completeExceptionally(translate(t));
+                }
+            }
+        };
+        api.execute(poll);
+        return done;
+    }
+
+    private void drainEvents(Consumer<VmEvent> sink)
+    {
+        try
+        {
+            IEvent ev;
+            while ((ev = eventSource.getEvent(listener, 0)) != null)
+            {
+                VmEvent translated = translate(ev);
+                eventSource.eventProcessed(listener, ev);
+                if (translated != null)
+                    sink.accept(translated);
+            }
+        }
+        catch (RuntimeException e)
+        {
+            /* Keep polling; a transient failure must not kill the scheduled task. */
+            System.err.println("vbox-api: event poll failed: " + e);
+        }
+    }
+
+    private static VmEvent translate(IEvent ev)
+    {
+        VBoxEventType type = ev.getType();
+        switch (type)
+        {
+            case OnMachineStateChanged:
+            {
+                IMachineStateChangedEvent e = IMachineStateChangedEvent.queryInterface(ev);
+                return new VmEvent.StateChanged(e.getMachineId(), VmState.fromMain(e.getState().name()));
+            }
+            case OnMachineRegistered:
+            {
+                IMachineRegisteredEvent e = IMachineRegisteredEvent.queryInterface(ev);
+                return new VmEvent.Registered(e.getMachineId(), e.getRegistered());
+            }
+            case OnSessionStateChanged:
+            {
+                ISessionStateChangedEvent e = ISessionStateChangedEvent.queryInterface(ev);
+                return new VmEvent.SessionChanged(e.getMachineId(), e.getState().name());
+            }
+            case OnExtraDataChanged:
+            {
+                IExtraDataChangedEvent e = IExtraDataChangedEvent.queryInterface(ev);
+                String machineId = e.getMachineId();
+                return new VmEvent.ExtraDataChanged(machineId == null ? "" : machineId, e.getKey(), e.getValue());
+            }
+            case OnMachineDataChanged:
+            case OnMachineGroupsChanged:
+            case OnSnapshotTaken:
+            case OnSnapshotDeleted:
+            case OnSnapshotRestored:
+            case OnSnapshotChanged:
+                return new VmEvent.DataChanged(IMachineEvent.queryInterface(ev).getMachineId(), type.name());
+            default:
+                return null;
+        }
+    }
+
+    private static VmInfo toInfo(IMachine m)
+    {
+        String id = m.getId();
+        if (!m.getAccessible())
+        {
+            IVirtualBoxErrorInfo err = m.getAccessError();
+            return new VmInfo(id, false, m.getSettingsFilePath(), VmState.INACCESSIBLE, "Unlocked", "", 0, 0,
+                              List.of("/"), "", m.getSettingsFilePath(), err != null ? err.getText() : "",
+                              0, "", false);
+        }
+        ISnapshot current = m.getCurrentSnapshot();
+        return new VmInfo(id, true, m.getName(), VmState.fromMain(m.getState().name()),
+                          m.getSessionState().name(), m.getOSTypeId(), m.getMemorySize(), m.getCPUCount(),
+                          List.copyOf(m.getGroups()), m.getDescription(), m.getSettingsFilePath(), "",
+                          m.getSnapshotCount(), current != null ? current.getName() : "",
+                          m.getCurrentStateModified());
+    }
+
+    private static SnapshotInfo toSnapshot(ISnapshot s, String currentId)
+    {
+        List<SnapshotInfo> children = new ArrayList<>();
+        for (ISnapshot c : s.getChildren())
+            children.add(toSnapshot(c, currentId));
+        String id = s.getId();
+        return new SnapshotInfo(id, s.getName(), s.getDescription(), s.getTimeStamp(), s.getOnline(),
+                                id.equals(currentId), List.copyOf(children));
+    }
+
+    private <T> CompletableFuture<T> call(Callable<T> body)
+    {
+        CompletableFuture<T> f = new CompletableFuture<>();
+        if (closed.get())
+        {
+            f.completeExceptionally(new IllegalStateException("client closed"));
+            return f;
+        }
+        api.execute(() ->
+        {
+            try
+            {
+                f.complete(body.call());
+            }
+            catch (Throwable t)
+            {
+                f.completeExceptionally(translate(t));
+            }
+        });
+        return f;
+    }
+
+    private static Throwable translate(Throwable t)
+    {
+        if (t instanceof VBoxException e)
+        {
+            IVirtualBoxErrorInfo info = null;
+            try
+            {
+                info = e.getVirtualBoxErrorInfo();
+            }
+            catch (RuntimeException ignored)
+            {
+                /* Fall back to the exception text. */
+            }
+            String text = info != null && info.getText() != null && !info.getText().isBlank() ? info.getText()
+                                                                                             : e.getMessage();
+            return new VBoxApiException(text, e.getResultCode(), e);
+        }
+        return t;
+    }
+
+    private static void safeRun(Runnable r)
+    {
+        try
+        {
+            r.run();
+        }
+        catch (RuntimeException ignored)
+        {
+            /* Cleanup (unlockMachine) failing must not mask the real result. */
+        }
+    }
+}

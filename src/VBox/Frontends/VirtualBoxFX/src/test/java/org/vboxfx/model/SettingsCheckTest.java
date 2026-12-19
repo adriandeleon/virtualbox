@@ -1,0 +1,342 @@
+package org.vboxfx.model;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.jupiter.api.Test;
+
+import org.vboxfx.api.MachineSettings;
+import org.vboxfx.api.MachineSettings.Adapter;
+import org.vboxfx.api.MachineSettings.Attachment;
+import org.vboxfx.api.MachineSettings.Controller;
+import org.vboxfx.api.SettingsOptions;
+
+class SettingsCheckTest
+{
+    private static final SettingsOptions OPTIONS = new SettingsOptions(
+            SettingsOptions.Access.FULL, "", "x86", 4, 16384, 16384, 1, 8, 8, 64,
+            Map.of("VMSVGA", new SettingsOptions.VramRange(2, 256, 256),
+                   "VBoxVGA", new SettingsOptions.VramRange(1, 256, 256)),
+            List.of("VMSVGA"), List.of("BIOS", "EFI"), List.of("Null", "Floppy", "DVD", "HardDisk", "Network"), 4,
+            List.of("None", "v2_0"), List.of("VBoxVGA", "VMSVGA"), List.of("AC97", "HDA"), List.of("I82540EM"), 4,
+            List.of("None", "OHCI"), Map.of(), List.of("eth0"), List.of(), List.of(), List.of(), List.of(), "/vm",
+            List.of("Disabled", "Bidirectional"), List.of("Disabled", "Bidirectional"), 4,
+            List.of("Disconnected", "HostPipe", "HostDevice", "RawFile", "TCP"), List.of("Null", "External", "Guest"),
+            "", List.of("Video", "Audio"), List.of());
+
+    private static MachineSettings valid()
+    {
+        return new MachineSettings(
+                new MachineSettings.General("vm", "Debian_64", ""),
+                new MachineSettings.SystemSettings(1024, 1, "BIOS", List.of("DVD", "HardDisk", "Null", "Null"),
+                                                   "None", true),
+                new MachineSettings.Display(16, 1, "VMSVGA", false),
+                List.of(new Controller("SATA", "SATA", "IntelAhci", 1,
+                                       List.of(new Attachment(0, 0, "HardDisk", "/vm/a.vdi", "a.vdi")))),
+                new MachineSettings.Audio(true, "HDA", false, true),
+                List.of(new Adapter(0, true, "NAT", "", "I82540EM", "080027AABBCC", true),
+                        new Adapter(1, false, "Null", "", "I82540EM", "", true)),
+                "None",
+                List.of(new MachineSettings.SharedFolder("share", "/home/me/share", true, true, "")));
+    }
+
+    @Test
+    void validSettingsHaveNoProblems()
+    {
+        assertEquals(List.of(), SettingsCheck.problems(valid(), OPTIONS, Set.of("other")));
+    }
+
+    @Test
+    void reportsEachPageInWords()
+    {
+        MachineSettings v = valid();
+        MachineSettings bad = new MachineSettings(
+                new MachineSettings.General("Other", "Debian_64", ""),
+                new MachineSettings.SystemSettings(2, 9, "BIOS", List.of("DVD", "DVD", "Null", "Null"), "None", true),
+                new MachineSettings.Display(512, 0, "VBoxVGA", true),
+                List.of(new Controller("SATA", "SATA", "IntelAhci", 2,
+                                       List.of(new Attachment(0, 0, "HardDisk", "/vm/a.vdi", "a.vdi"),
+                                               new Attachment(1, 0, "HardDisk", "/vm/a.vdi", "a.vdi")))),
+                v.audio(),
+                List.of(new Adapter(0, true, "Bridged", "", "I82540EM", "010027AABBCC", true),
+                        new Adapter(1, true, "Internal", " ", "I82540EM", "08:00:27", true)),
+                "None",
+                List.of(new MachineSettings.SharedFolder("s", "relative/path", true, true, ""),
+                        new MachineSettings.SharedFolder("S", "/abs", true, true, "")));
+        List<String> problems = SettingsCheck.problems(bad, OPTIONS, Set.of("other"));
+        assertEquals(List.of(
+                "General: another machine is already called \"Other\".",
+                "System: memory must be between 4 and 16384 MB.",
+                "System: the number of processors must be between 1 and 8.",
+                "System: each device can appear only once in the boot order.",
+                "Display: video memory must be between 1 and 256 MB.",
+                "Display: the number of monitors must be between 1 and 64.",
+                "Display: the VBoxVGA controller does not support 3D acceleration.",
+                "Storage: a.vdi is attached more than once.",
+                "Network, Adapter 1: choose a host interface to bridge to.",
+                "Network, Adapter 1: the MAC address cannot be a multicast address (its first byte must be even).",
+                "Network, Adapter 2: name the internal network.",
+                "Network, Adapter 2: the MAC address must be 12 hexadecimal digits.",
+                "Shared Folders: \"s\" needs a full path on the host.",
+                "Shared Folders: two folders are called \"S\"."), problems);
+    }
+
+    @Test
+    void disabledAdaptersAreNotChecked()
+    {
+        MachineSettings v = valid();
+        assertTrue(v.network().get(1).mac().isEmpty());
+        assertEquals(List.of(), SettingsCheck.problems(v, OPTIONS, Set.of()));
+    }
+
+    @Test
+    void nameRules()
+    {
+        MachineSettings v = valid();
+        for (String[] c : new String[][] { { " ", "General: the name cannot be empty." },
+                                           { "a/b", "General: the name cannot contain / or \\." } })
+        {
+            MachineSettings s = new MachineSettings(new MachineSettings.General(c[0], "Debian_64", ""), v.system(),
+                                                    v.display(), v.storage(), v.audio(), v.network(),
+                                                    v.usbController(), v.sharedFolders());
+            assertEquals(List.of(c[1]), SettingsCheck.problems(s, OPTIONS, Set.of()));
+        }
+    }
+
+    /** valid() with an empty optical drive on IDE, as a running machine would have. */
+    private static MachineSettings withDrive(MachineSettings v, String iso, boolean liveCd)
+    {
+        List<Controller> storage = List.of(v.storage().get(0),
+                                           new Controller("IDE", "IDE", "PIIX4", 2,
+                                                          List.of(new Attachment(1, 0, "DVD", iso,
+                                                                                 iso.isEmpty() ? "" : "d.iso",
+                                                                                 false, false, liveCd, 0))));
+        return new MachineSettings(v.general(), v.system(), v.display(), storage, v.audio(), v.network(),
+                                   v.usbController(), v.sharedFolders());
+    }
+
+    private static MachineSettings with(MachineSettings v, MachineSettings.General g, MachineSettings.Audio a,
+                                        List<Adapter> n, List<MachineSettings.SharedFolder> f)
+    {
+        return new MachineSettings(g, v.system(), v.display(), v.storage(), a, n, v.usbController(), f);
+    }
+
+    @Test
+    void aRunningMachineTakesWhatMainChangesWhileItRuns()
+    {
+        MachineSettings before = withDrive(valid(), "", false);
+        MachineSettings live = with(withDrive(valid(), "/iso/d.iso", true),
+                                    new MachineSettings.General("vm", "Debian_64", "notes", "Bidirectional",
+                                                                "HostToGuest"),
+                                    new MachineSettings.Audio(true, "HDA", true, false),
+                                    List.of(new Adapter(0, true, "Internal", "lab", "I82540EM", "080027AABBCC", false),
+                                            before.network().get(1)),
+                                    List.of(new MachineSettings.SharedFolder("share", "/home/me/share", true, true,
+                                                                             ""),
+                                            new MachineSettings.SharedFolder("tmp", "/tmp", false, true, "", true)));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, live, SettingsOptions.Access.RUNNING));
+
+        MachineSettings v = valid();
+        MachineSettings offline = new MachineSettings(
+                new MachineSettings.General("renamed", "Debian_64", ""),
+                new MachineSettings.SystemSettings(2048, 1, "BIOS", v.system().bootOrder(), "None", true),
+                v.display(),
+                List.of(new Controller("SATA", "SATA", "IntelAhci", 1,
+                                       List.of(new Attachment(0, 0, "HardDisk", "/vm/b.vdi", "b.vdi")))),
+                new MachineSettings.Audio(true, "AC97", false, true),
+                List.of(new Adapter(0, true, "NAT", "", "I82540EM", "080027AABBCD", true), v.network().get(1)),
+                "OHCI", v.sharedFolders());
+        assertEquals(List.of(
+                "General: the name can be changed only while the machine is powered off or saved.",
+                "System: these settings can be changed only while the machine is powered off.",
+                "Storage: controllers, disks and drives can be changed only while the machine is powered off.",
+                "Audio: turning audio on or off and the controller can be changed only while the machine is "
+                + "powered off.",
+                "Network: adapter 1's on/off, type and MAC address can be changed only while the machine is "
+                + "powered off.",
+                "USB: the controller can be changed only while the machine is powered off."),
+                     SettingsCheck.lockedChanges(v, offline, SettingsOptions.Access.RUNNING));
+    }
+
+    @Test
+    void aSavedMachineTakesItsNameButNotMediaOrFolders()
+    {
+        MachineSettings before = withDrive(valid(), "", false);
+        MachineSettings renamed = with(before, new MachineSettings.General("renamed", "Debian_64", "notes"),
+                                       before.audio(), before.network(), before.sharedFolders());
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, renamed, SettingsOptions.Access.SAVED));
+
+        MachineSettings disc = withDrive(valid(), "/iso/d.iso", false);
+        MachineSettings shared = with(disc, new MachineSettings.General("vm", "Debian_64", "", "Bidirectional",
+                                                                        "Disabled"),
+                                      before.audio(), before.network(), List.of());
+        assertEquals(List.of(
+                "General: shared clipboard and drag and drop can be changed only while the machine is powered off "
+                + "or running.",
+                "Storage: discs and floppies can be changed only while the machine is powered off or running.",
+                "Shared Folders: these can be changed only while the machine is powered off or running."),
+                     SettingsCheck.lockedChanges(before, shared, SettingsOptions.Access.SAVED));
+    }
+
+    private static MachineSettings extras(MachineSettings v, List<MachineSettings.UsbFilter> filters,
+                                          List<MachineSettings.SerialPort> serial,
+                                          MachineSettings.RemoteDisplay remote, MachineSettings.Recording recording)
+    {
+        return new MachineSettings(v.general(), v.system(), v.display(), v.storage(), v.audio(), v.network(),
+                                   v.usbController(), v.sharedFolders(), filters, serial, remote, recording);
+    }
+
+    private static final MachineSettings.UsbFilter ANY_FILTER =
+            new MachineSettings.UsbFilter("Mouse", true, "046d", "0x0-0xff|0xc52b", "int:0100", "", "", "", "0x0002",
+                                          "");
+
+    private static final List<MachineSettings.SerialPort> PORTS_OFF =
+            List.of(new MachineSettings.SerialPort(0, false, 4, 0x3F8, "Disconnected", false, ""),
+                    new MachineSettings.SerialPort(1, false, 3, 0x2F8, "Disconnected", false, ""));
+
+    @Test
+    void checksFiltersPortsRemoteDisplayAndRecording()
+    {
+        MachineSettings v = valid();
+        MachineSettings good = extras(v, List.of(ANY_FILTER),
+                                      List.of(new MachineSettings.SerialPort(0, true, 4, 0x3F8, "RawFile", true,
+                                                                             "/tmp/com1.log"),
+                                              new MachineSettings.SerialPort(1, true, 3, 0x2F8, "TCP", true, "2023")),
+                                      new MachineSettings.RemoteDisplay(true, "5000-5010,5050", "Null", 5000, false),
+                                      new MachineSettings.Recording(true, true, false, "/vm/vm.webm", 1024, 768, 25,
+                                                                    512, List.of(true)));
+        assertEquals(List.of(), SettingsCheck.problems(good, OPTIONS, Set.of()));
+
+        MachineSettings bad = extras(v, List.of(new MachineSettings.UsbFilter("", true, "10000", "0-ff", "", "",
+                                                                              "", "", "1-2-3", "")),
+                                     List.of(new MachineSettings.SerialPort(0, true, 4, 0x3F8, "HostPipe", true, ""),
+                                             new MachineSettings.SerialPort(1, true, 4, 0x3F8, "Disconnected", true,
+                                                                            ""),
+                                             new MachineSettings.SerialPort(2, true, 300, -1, "Disconnected", true,
+                                                                            "")),
+                                     new MachineSettings.RemoteDisplay(true, "70000", "Null", 5000, false),
+                                     new MachineSettings.Recording(true, false, false, "vm.webm", 8, 768, 60, 512,
+                                                                   List.of(false)));
+        assertEquals(List.of(
+                "USB: every filter needs a name.",
+                "USB, an unnamed filter: the vendor ID must be one hexadecimal number up to FFFF (such as 046D), "
+                + "or ranges such as 0x10-0x1F joined by |.",
+                "USB, an unnamed filter: the product ID must be one hexadecimal number up to FFFF (such as 046D), "
+                + "or ranges such as 0x10-0x1F joined by |.",
+                "USB, an unnamed filter: the port must be one hexadecimal number up to FFFF (such as 046D), "
+                + "or ranges such as 0x10-0x1F joined by |.",
+                "Serial Ports, Port 1: give the path on the host.",
+                "Serial Ports, Port 2: another port has the same IRQ and I/O port.",
+                "Serial Ports, Port 3: the IRQ must be between 0 and 255.",
+                "Serial Ports, Port 3: the I/O port must be between 0x0 and 0xFFFF.",
+                "Display, Remote Display: port numbers go up to 65535.",
+                "Display, Recording: record video, audio or both.",
+                "Display, Recording: choose at least one screen to record.",
+                "Display, Recording: the file needs a full path."),
+                     SettingsCheck.problems(bad, OPTIONS, Set.of()));
+
+        /* Turned off, what they hold is not checked (as in the Qt GUI). */
+        MachineSettings off = extras(v, List.of(), PORTS_OFF,
+                                     new MachineSettings.RemoteDisplay(false, "", "Null", 5000, false),
+                                     new MachineSettings.Recording(false, false, false, "", 0, 0, 0, 0, List.of()));
+        assertEquals(List.of(), SettingsCheck.problems(off, OPTIONS, Set.of()));
+    }
+
+    private static Adapter natWith(MachineSettings.PortForward... rules)
+    {
+        return new Adapter(0, true, "NAT", "", "I82540EM", "080027AABBCC", true, "Deny", List.of(rules));
+    }
+
+    @Test
+    void checksPortForwardingRules()
+    {
+        assertEquals(List.of(), SettingsCheck.portForwardProblems(natWith(
+                new MachineSettings.PortForward("ssh", "TCP", "", 2222, "", 22),
+                new MachineSettings.PortForward("dns", "UDP", "", 2222, "10.0.2.15", 53),
+                new MachineSettings.PortForward("web", "TCP", "127.0.0.1", 2222, "", 80),
+                new MachineSettings.PortForward("v6", "TCP", "::1", 8080, "fe80::1", 80))));
+        assertEquals(List.of(
+                "Network, Adapter 1: every port-forwarding rule needs a name.",
+                "Network, Adapter 1, an unnamed rule: ports go from 1 to 65535.",
+                "Network, Adapter 1, rule \"a,b\": a name cannot contain a comma.",
+                "Network, Adapter 1, rule \"a,b\": the host IP must be empty or an IPv4 or IPv6 address.",
+                "Network, Adapter 1, rule \"a,b\": the guest IP must be empty or an IPv4 or IPv6 address.",
+                "Network, Adapter 1: two rules are called \"ssh\".",
+                "Network, Adapter 1, rule \"ssh\": another rule already forwards TCP host port 2222."),
+                     SettingsCheck.portForwardProblems(natWith(
+                             new MachineSettings.PortForward(" ", "TCP", "", 0, "", 22),
+                             new MachineSettings.PortForward("a,b", "TCP", "localhost", 1, "10.0.2.256", 1),
+                             new MachineSettings.PortForward("ssh", "TCP", "", 2222, "", 22),
+                             new MachineSettings.PortForward("ssh", "TCP", "", 2222, "", 23))));
+        for (String ok : List.of("", "0.0.0.0", "192.168.1.10", "::", "::1", "2001:db8::2:1", "::ffff:10.0.0.1"))
+            assertTrue(SettingsCheck.ipOk(ok), ok);
+        for (String bad : List.of("1.2.3", "1.2.3.4.5", "01.2.3.4", "host", "[::1]", "fe80::1%eth0", "1:2:3"))
+            assertTrue(!SettingsCheck.ipOk(bad), bad);
+    }
+
+    @Test
+    void rulesAndPromiscuousModeChangeInAnyState()
+    {
+        MachineSettings v = valid();
+        List<Adapter> nics = List.of(new Adapter(0, true, "NAT", "", "I82540EM", "080027AABBCC", true, "Deny",
+                                                 List.of(new MachineSettings.PortForward("ssh", "TCP", "", 2222, "",
+                                                                                         22))),
+                                     new Adapter(1, false, "Null", "", "I82540EM", "", true, "AllowAll",
+                                                 List.of()));
+        MachineSettings changed = with(v, v.general(), v.audio(), nics, v.sharedFolders());
+        for (SettingsOptions.Access a : List.of(SettingsOptions.Access.RUNNING, SettingsOptions.Access.SAVED))
+            assertEquals(List.of(), SettingsCheck.lockedChanges(v, changed, a));
+    }
+
+    @Test
+    void usbFieldsFollowMainsGrammar()
+    {
+        for (String ok : List.of("", "046D", "0x046d", "ffff", "09", "0-9", "0x0-0xff", "0x10,0x20", "-20",
+                                 "1-2|0x30|-5", "int:0x1-0x2", "1|int:2", "3|0x10-", "017"))
+            assertTrue(SettingsCheck.usbFieldOk(ok), ok);
+        for (String bad : List.of("10000", "0-ff", "ff-", "1-2-3", "1,2,3", "zz", "0x", "|", "1||2", "0x10-|2",
+                                  "018-1", "1-a"))
+            assertTrue(!SettingsCheck.usbFieldOk(bad), bad);
+    }
+
+    @Test
+    void filtersAndRemoteDisplayChangeAnytimeSerialPortsOnlyOff()
+    {
+        MachineSettings before = extras(valid(), List.of(), PORTS_OFF, MachineSettings.RemoteDisplay.OFF,
+                                        MachineSettings.Recording.OFF);
+        MachineSettings live = extras(before, List.of(ANY_FILTER), PORTS_OFF,
+                                      new MachineSettings.RemoteDisplay(true, "3390", "External", 10000, true),
+                                      MachineSettings.Recording.OFF);
+        for (SettingsOptions.Access a : List.of(SettingsOptions.Access.RUNNING, SettingsOptions.Access.SAVED))
+            assertEquals(List.of(), SettingsCheck.lockedChanges(before, live, a));
+
+        MachineSettings serial = extras(before, List.of(), List.of(
+                new MachineSettings.SerialPort(0, true, 4, 0x3F8, "Disconnected", false, ""), PORTS_OFF.get(1)),
+                                        MachineSettings.RemoteDisplay.OFF, MachineSettings.Recording.OFF);
+        assertEquals(List.of("Serial Ports: these settings can be changed only while the machine is powered off."),
+                     SettingsCheck.lockedChanges(before, serial, SettingsOptions.Access.SAVED));
+
+        MachineSettings recording = extras(before, List.of(), PORTS_OFF, MachineSettings.RemoteDisplay.OFF,
+                                           new MachineSettings.Recording(true, true, true, "", 1024, 768, 25, 512,
+                                                                         List.of(true)));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(before, recording, SettingsOptions.Access.SAVED));
+        assertEquals(List.of("Display: recording can be changed only while the machine is powered off or saved."),
+                     SettingsCheck.lockedChanges(before, recording, SettingsOptions.Access.RUNNING));
+    }
+
+    @Test
+    void powerOffAllowsAllAndReadOnlyNothing()
+    {
+        MachineSettings v = valid();
+        MachineSettings other = with(v, new MachineSettings.General("renamed", "Other", ""), v.audio(), v.network(),
+                                     List.of());
+        assertEquals(List.of(), SettingsCheck.lockedChanges(v, other, SettingsOptions.Access.FULL));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(v, v, SettingsOptions.Access.READ_ONLY));
+        assertEquals(List.of("The machine's settings cannot be changed now."),
+                     SettingsCheck.lockedChanges(v, other, SettingsOptions.Access.READ_ONLY));
+    }
+}

@@ -1,0 +1,204 @@
+package org.vboxfx.api;
+
+import java.util.List;
+
+/**
+ * A machine's editable settings as plain values. Enum-typed settings are kept
+ * as the Main enum constant names (e.g. "EFI", "VMSVGA", "Bridged") so the UI
+ * never sees the versioned API package. VBoxClient.applySettings writes the
+ * difference between two of these.
+ */
+public record MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
+                              Audio audio, List<Adapter> network, String usbController,
+                              List<SharedFolder> sharedFolders, List<UsbFilter> usbFilters,
+                              List<SerialPort> serialPorts, RemoteDisplay remoteDisplay, Recording recording)
+{
+    /** Without USB filters, serial ports, remote display or recording (all off). */
+    public MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
+                           Audio audio, List<Adapter> network, String usbController,
+                           List<SharedFolder> sharedFolders)
+    {
+        this(general, system, display, storage, audio, network, usbController, sharedFolders, List.of(), List.of(),
+             RemoteDisplay.OFF, Recording.OFF);
+    }
+
+    /** The USB controller value meaning "no USB controller". */
+    public static final String USB_NONE = "None";
+    /** The boot order value meaning "no device in this position". */
+    public static final String BOOT_NONE = "Null";
+
+    /**
+     * clipboard and dragAndDrop are ClipboardMode and DnDMode names
+     * ("Disabled", "HostToGuest", "GuestToHost", "Bidirectional").
+     */
+    public record General(String name, String osTypeId, String description, String clipboard, String dragAndDrop)
+    {
+        /** Shared clipboard and drag and drop off. */
+        public General(String name, String osTypeId, String description)
+        {
+            this(name, osTypeId, description, "Disabled", "Disabled");
+        }
+    }
+
+    /** bootOrder has one entry per boot position, BOOT_NONE for an empty one. */
+    public record SystemSettings(long memoryMb, long cpus, String firmware, List<String> bootOrder, String tpm,
+                                 boolean rtcUseUtc) {}
+
+    public record Display(long vramMb, long monitors, String controller, boolean accelerate3d) {}
+
+    /**
+     * A storage controller. originalName is its name when the dialog opened,
+     * or "" for one the dialog added: Main knows a controller by name, so a
+     * rename is found through it.
+     */
+    public record Controller(String name, String bus, String type, long portCount, boolean hostIoCache,
+                             String originalName, List<Attachment> attachments)
+    {
+        /** An existing controller without host I/O cache. */
+        public Controller(String name, String bus, String type, long portCount, List<Attachment> attachments)
+        {
+            this(name, bus, type, portCount, false, name, attachments);
+        }
+
+        public boolean isNew()
+        {
+            return originalName.isEmpty();
+        }
+
+        public Controller withAttachments(List<Attachment> list)
+        {
+            return new Controller(name, bus, type, portCount, hostIoCache, originalName, List.copyOf(list));
+        }
+    }
+
+    /**
+     * A device on a controller. type is "HardDisk", "DVD" or "Floppy";
+     * mediumLocation is empty for an empty optical or floppy drive.
+     *
+     * @param nonRotational a hard disk the guest sees as a solid-state drive
+     * @param hotPluggable  the guest may treat the device as removable (SATA, USB)
+     * @param tempEject     Live CD/DVD: the disc stays in when the guest ejects it
+     * @param newDiskBytes  above 0: a dynamically allocated VDI of this size is
+     *                      created at mediumLocation when the settings are saved
+     */
+    public record Attachment(int port, int device, String type, String mediumLocation, String mediumName,
+                             boolean nonRotational, boolean hotPluggable, boolean tempEject, long newDiskBytes)
+    {
+        /** A device without flags, for an existing medium or an empty drive. */
+        public Attachment(int port, int device, String type, String mediumLocation, String mediumName)
+        {
+            this(port, device, type, mediumLocation, mediumName, false, false, false, 0);
+        }
+
+        public boolean sameSlot(Attachment o)
+        {
+            return port == o.port && device == o.device;
+        }
+
+        public boolean isNewDisk()
+        {
+            return newDiskBytes > 0;
+        }
+
+        public Attachment withSlot(int newPort, int newDevice)
+        {
+            return new Attachment(newPort, newDevice, type, mediumLocation, mediumName, nonRotational, hotPluggable,
+                                  tempEject, newDiskBytes);
+        }
+
+        public Attachment withMedium(String location, String name)
+        {
+            return new Attachment(port, device, type, location, name, nonRotational, hotPluggable, tempEject, 0);
+        }
+
+        public Attachment withFlags(boolean ssd, boolean hotPlug, boolean liveCd)
+        {
+            return new Attachment(port, device, type, mediumLocation, mediumName, ssd, hotPlug, liveCd, newDiskBytes);
+        }
+    }
+
+    public record Audio(boolean enabled, String controller, boolean input, boolean output) {}
+
+    /**
+     * A network adapter. networkName is the bridged/host-only interface,
+     * internal network, NAT network or host-only network name, depending on
+     * the attachment; empty for NAT and "not attached".
+     */
+    /**
+     * A network adapter. promiscuous is a NetworkAdapterPromiscModePolicy
+     * name (Deny, AllowNetwork, AllowAll). portForwards are its NAT engine's
+     * rules, kept whatever the attachment, as Main keeps them.
+     */
+    public record Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
+                          String mac, boolean cableConnected, String promiscuous, List<PortForward> portForwards)
+    {
+        /** An adapter that denies promiscuous mode and forwards no ports. */
+        public Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
+                       String mac, boolean cableConnected)
+        {
+            this(slot, enabled, attachment, networkName, adapterType, mac, cableConnected, "Deny", List.of());
+        }
+    }
+
+    /**
+     * A NAT port-forwarding rule (INATEngine::addRedirect). protocol is TCP
+     * or UDP; an empty host IP listens on every host address, an empty guest
+     * IP forwards to the guest's DHCP address.
+     */
+    public record PortForward(String name, String protocol, String hostIp, int hostPort, String guestIp,
+                              int guestPort) {}
+
+    /**
+     * A shared folder. A temporary one belongs to the running machine's
+     * console (IConsole::createSharedFolder) and is gone when it powers off;
+     * there are temporary folders only while the machine runs.
+     */
+    public record SharedFolder(String name, String hostPath, boolean writable, boolean autoMount,
+                               String mountPoint, boolean temporary)
+    {
+        /** A permanent folder, kept in the machine's settings. */
+        public SharedFolder(String name, String hostPath, boolean writable, boolean autoMount, String mountPoint)
+        {
+            this(name, hostPath, writable, autoMount, mountPoint, false);
+        }
+    }
+
+    /**
+     * A USB device filter, in the order Main tries them. The ID fields and
+     * port take Main's filter expressions (hex values and ranges, e.g.
+     * "046d" or "0-ff,1a2b"); empty matches anything. remote is "" (any),
+     * "yes" or "no".
+     */
+    public record UsbFilter(String name, boolean active, String vendorId, String productId, String revision,
+                            String manufacturer, String product, String serialNumber, String port, String remote) {}
+
+    /**
+     * Serial port slot (0 is COM1's place). hostMode is a PortMode name
+     * ("Disconnected", "HostPipe", "HostDevice", "RawFile", "TCP"); path is
+     * the pipe, device, file or TCP address; server means VirtualBox
+     * creates the pipe or listens on the port, rather than connecting.
+     */
+    public record SerialPort(long slot, boolean enabled, long irq, long ioAddress, String hostMode, boolean server,
+                             String path) {}
+
+    /** The remote display (VRDE) server. ports is Main's "TCP/Ports" (e.g. "3389" or "5000-5010,5050"). */
+    public record RemoteDisplay(boolean enabled, String ports, String authType, long authTimeoutMs,
+                                boolean multipleConnections)
+    {
+        /** Off, with Main's defaults. */
+        public static final RemoteDisplay OFF = new RemoteDisplay(false, "3389", "Null", 5000, false);
+    }
+
+    /**
+     * Recording of the machine's screens to a WebM file. Like the Qt GUI,
+     * every screen shares the file, size, rate and features; screens says
+     * which monitors are recorded.
+     */
+    public record Recording(boolean enabled, boolean video, boolean audio, String file, long width, long height,
+                            long fps, long videoKbps, List<Boolean> screens)
+    {
+        /** Off, with Main's defaults for one monitor. */
+        public static final Recording OFF = new Recording(false, true, false, "", 1024, 768, 25, 512,
+                                                          List.of(true));
+    }
+}
