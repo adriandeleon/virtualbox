@@ -27,7 +27,7 @@ Depends: debconf (>= 0.5) | debconf-2.0, psmisc, adduser, libvulkan1,
 #  ${python:Depends}
 Recommends: ${alsa}, ${pulse}, ${sdlttf}, kmod | kldutils | module-init-tools,
   linux-headers-generic | linux-headers-generic-pae | linux-headers-686-pae | linux-headers-amd64 | linux-headers-2.6-686 | linux-headers-2.6-amd64 | linux-headers,
-  linux-image, gcc, make | build-essential | dpkg-dev, binutils,
+  gcc, make | build-essential | dpkg-dev, binutils,
   pdf-viewer, libgl1
 Provides: virtualbox
 Replaces: virtualbox
