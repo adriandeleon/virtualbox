@@ -14,7 +14,8 @@ launches the existing Qt `VirtualBoxVM` window via
   understand (cloud providers, …) are kept.
 - **Details** of the selected machine or group, updated live from events.
 - **Start** (Qt VM window), **Shut Down** (ACPI), **Save State**, **Power Off**.
-- **Snapshots** tab: tree with Current State, **Take / Restore / Delete**.
+- **Snapshots** tab: tree with Current State, **Take / Restore / Delete /
+  Clone** and the selected snapshot's details (Phase 14, below).
 - **New VM** dialog: name, folder, OS family/type (host architecture only),
   memory, CPUs, optional new VDI and installer ISO. Uses
   `IMachine::applyDefaults`, then attaches the disk and ISO on the OS type's
@@ -232,6 +233,34 @@ launches the existing Qt `VirtualBoxVM` window via
     (`Machine::setCPUExecutionCap`); the *Processor* tab says so and keeps
     the rest greyed. If Main refuses the rest of the save, the old cap is
     put back on the running machine.
+- **Snapshot details, clone from a snapshot** (Phase 14), as the Qt GUI's
+  snapshot pane:
+  - Below the tree, the selected snapshot's name and description can be
+    changed (*Apply*, *Reset*), in any machine state: a session is held
+    meanwhile, a shared one while it runs, as in Qt. An empty name is
+    refused, as in Qt, and a UUID, which Main refuses ("A machine cannot
+    have a UUID as its name"). What is being typed stays when the tree is
+    reread after an event.
+  - When it was taken, and the screen saved with a snapshot taken while
+    running (`readSavedScreenshotToArray` on the snapshot's machine).
+  - Its settings beside the machine's current ones: by default only those
+    that differ, marked, with the current value as a tooltip; *Show all
+    settings* lists them all (general, system, display, each storage slot,
+    audio, enabled adapters, USB, shared folders). Qt marks the
+    differences the same way. A disk is named by its base image, so it
+    reads the same in the snapshot and now though each uses a differencing
+    image of its own.
+  - *Clone…* clones the selected snapshot (or the current state, as
+    *Machine > Clone…*): full or linked, and, when the snapshot has
+    snapshots after it, *This snapshot and the snapshots after it*
+    (`MachineAndChildStates`), the choices Qt's wizard offers from a
+    snapshot. A linked clone is made from that snapshot, with no "Linked
+    Base" snapshot taken.
+  - *Restore*, with changes since the last snapshot, offers to take a
+    snapshot of the current state first (unticked, as in Qt); ticked, the
+    Take Snapshot dialog comes next, then the restore.
+  - *Take…* suggests "Snapshot N", one past the highest such number, as Qt
+    does (it counted snapshots before, which could repeat a name).
 - **Search and group actions** (Phase 7): a search field above the tree
   (Ctrl+F; Esc clears it, Enter goes to the first match) shows only the
   machines whose name, OS type, state or group contains every word typed,
@@ -318,6 +347,7 @@ Options (Maven properties passed through to the app):
 | `vboxfx.snapshotIso` | *(empty)* | also render the New VM dialog with this installer ISO (nothing is created) |
 | `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB`, `dvd:CTRL`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
 | `vboxfx.snapshotGroups` | *(empty)* | `op;op;…`, each run through the manager's own code and captured as `-groups-N.png`: `search:TEXT`, `sort:/PATH`, `rename:/PATH=NAME`, `ungroup:/PATH`. **All but search change machines or the stored layout**: for test machines only |
+| `vboxfx.snapshotPick` | *(empty)* | select the snapshot of this NAME in the Snapshots tab: capture its details as `-snapshot-details.png` and the Clone dialog from it as `-snapshot-clone.png` (nothing is cloned) |
 | `vboxfx.snapshotInstall` | *(empty)* | with `vboxfx.snapshotIso`: press *Create and Install* for a machine of this NAME, started headless. **This creates and starts a machine**: for testing only |
 
 Scene captures cannot show the title bar buttons or open menus. The capture
@@ -540,6 +570,30 @@ Alpha), driven by `vboxfx.snapshotGroups` in one app run:
 Not tested by hand: typing in the search field and using the menus (the
 same methods were called), and Rename or Ungroup being disabled while a
 machine in the group runs (Main's refusal was tested in Phase 5).
+
+Phase 14 (2026-12-19), driven through `VBoxClient` from a separate test
+program on a test machine `fxp14` made by VBoxManage (32 MB VDI on SATA,
+an empty optical drive) with a snapshot "Base" at 1024 MB, then "Second"
+at 2048 MB, powered off, on its own VBoxSVC; the Snapshots tab and the
+Clone dialog from a snapshot were rendered light and dark:
+
+| Check | Result |
+|---|---|
+| Base's details | Only the memory differs (1024 → 2048 MB); the disk reads `fxp14.vdi` on both sides though the current state uses a differencing image; no screenshot (taken powered off) |
+| Second's details | Nothing differs |
+| Rename Base "Before upgrade", with a two-line description | Read back; in the settings file |
+| Rename it to a UUID | FX reports it; Main refuses ("A machine cannot have a UUID as its name"); name and description unchanged |
+| Full clone of "Before upgrade", this state only | 1024 MB, no snapshots, its own disk |
+| Linked clone of it | 1024 MB; no "Linked Base" snapshot taken on the source |
+| Clone of it with the snapshots after it | The clone has "Before upgrade" and "Second" |
+| Take "Snapshot 3", then restore "Before upgrade" | Three snapshots, current "Before upgrade", 1024 MB; Snapshot 3 kept 2048 MB |
+| Settings rendered | Details below the tree with the one differing setting marked; *Show all settings* unticked; the Clone dialog names the snapshot and offers both scopes |
+| `mvn test` | 65 tests pass (5 new) |
+
+Not tested: a snapshot taken while running (its screenshot) and editing a
+running machine's snapshots, as no machine could start on this host (see
+Phase 13); and by hand, the details' *Apply* and *Reset* and the Restore
+dialog's checkbox (the same client calls were made by the test).
 
 Phase 13 (2026-12-18), driven through `VBoxClient` from a separate test
 program on a test machine `fxp13` made by VBoxManage (BIOS, no disk),
@@ -772,8 +826,7 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   needs administrator rights through a helper), cloud profiles.
 - Host-only interface changes (create, edit, remove) are untested here: this
   build cannot load the vboxnetadp driver.
-- Clone, export, import not yet: cloning from a chosen snapshot (only the
-  current state), appliance metadata on export (product, vendor, version,
+- Clone, export, import not yet: appliance metadata on export (product, vendor, version,
   license), editing controllers or disk paths on import, cloud
   import/export, signed appliances and their certificate.
 - Groups not yet: dropping a machine on another to make a new group (the

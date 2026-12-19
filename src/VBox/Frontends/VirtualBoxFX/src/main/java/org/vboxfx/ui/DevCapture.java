@@ -49,6 +49,25 @@ public final class DevCapture
         steps.add(new Step(() -> write(scene.snapshot(null), prefix + "-main.png"), 1200));
         steps.add(new Step(() -> view.selectTab(1), 1200));
         steps.add(new Step(() -> write(scene.snapshot(null), prefix + "-snapshots.png"), 1200));
+        /* -Dvboxfx.snapshotPick=NAME selects that snapshot: its details to -snapshot-details.png and the
+           Clone dialog from it to -snapshot-clone.png (nothing is cloned). */
+        String pick = System.getProperty("vboxfx.snapshotPick", "");
+        if (!pick.isBlank())
+        {
+            steps.add(new Step(() ->
+            {
+                if (view.selectSnapshot(pick) == null)
+                    System.out.println("vboxfx: no snapshot named " + pick);
+            }, 2000));
+            steps.add(new Step(() -> write(scene.snapshot(null), prefix + "-snapshot-details.png"), 600));
+            steps.add(new Step(() ->
+            {
+                var snapshot = view.selectSnapshot(pick);
+                if (snapshot != null && view.selectedMachine() != null)
+                    view.prepareCloneDialog(view.selectedMachine(), snapshot)
+                        .thenAccept(d -> Platform.runLater(() -> captureDialog(d, prefix + "-snapshot-clone.png")));
+            }, 1500));
+        }
         steps.add(new Step(() ->
         {
             view.selectTab(0);

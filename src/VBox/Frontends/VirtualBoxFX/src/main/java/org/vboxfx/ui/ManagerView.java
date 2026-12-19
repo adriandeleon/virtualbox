@@ -29,6 +29,7 @@ import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.CheckMenuItem;
 import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Dialog;
@@ -51,6 +52,7 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
 
 import org.kordamp.ikonli.Ikon;
 import org.kordamp.ikonli.material2.Material2OutlinedAL;
@@ -80,6 +82,7 @@ import org.vboxfx.model.GroupDefinitions.Child;
 import org.vboxfx.model.GroupMoves;
 import org.vboxfx.model.Operation;
 import org.vboxfx.model.PreferencesCheck;
+import org.vboxfx.model.SnapshotSummary;
 import org.vboxfx.model.VmItem;
 import org.vboxfx.model.VmListModel;
 
@@ -158,6 +161,12 @@ public final class ManagerView extends BorderPane
             @Override public void take(VmItem vm) { takeSnapshot(vm); }
             @Override public void restore(VmItem vm, SnapshotInfo s) { restoreSnapshot(vm, s); }
             @Override public void delete(VmItem vm, SnapshotInfo s) { deleteSnapshot(vm, s); }
+            @Override public void clone(VmItem vm, SnapshotInfo s) { cloneVm(vm, s); }
+            @Override public void edit(VmItem vm, SnapshotInfo s, String name, String description)
+            {
+                run("Changing snapshot " + s.name(), vm,
+                    p -> client.editSnapshot(vm.id(), s.id(), name, description));
+            }
         });
 
         tree.setMinWidth(250);
@@ -473,17 +482,37 @@ public final class ManagerView extends BorderPane
 
     private void cloneVm(VmItem vm)
     {
+        cloneVm(vm, null);
+    }
+
+    /** Clones vm's snapshot, or its current state when snapshot is null. */
+    private void cloneVm(VmItem vm, SnapshotInfo snapshot)
+    {
         if (!vm.accessibleProperty().get())
             return;
-        prepareCloneDialog(vm).thenAccept(dialog -> dialog.showAndWait().ifPresent(spec ->
-                run("Cloning " + vm.nameProperty().get() + " as " + spec.name(), vm, p -> client.cloneVm(spec, p))
+        String from = snapshot == null ? "" : " (snapshot " + snapshot.name() + ")";
+        prepareCloneDialog(vm, snapshot).thenAccept(dialog -> dialog.showAndWait().ifPresent(spec ->
+                run("Cloning " + vm.nameProperty().get() + from + " as " + spec.name(), vm,
+                    p -> client.cloneVm(spec, p))
                         .thenAccept(this::showNew)));
     }
 
     CompletableFuture<Dialog<CloneSpec>> prepareCloneDialog(VmItem vm)
     {
+        return prepareCloneDialog(vm, null);
+    }
+
+    CompletableFuture<Dialog<CloneSpec>> prepareCloneDialog(VmItem vm, SnapshotInfo snapshot)
+    {
         return client.defaultMachineFolder().thenApplyAsync(
-                folder -> CloneDialog.create(getScene().getWindow(), vm, folder, machineNames()), Platform::runLater);
+                folder -> CloneDialog.create(getScene().getWindow(), vm, snapshot, folder, machineNames()),
+                Platform::runLater);
+    }
+
+    /** Selects the snapshot named name in the Snapshots tab, for DevCapture; null if there is none. */
+    SnapshotInfo selectSnapshot(String name)
+    {
+        return snapshots.select(name) ? snapshots.selected() : null;
     }
 
     private void exportAppliance()
@@ -658,7 +687,17 @@ public final class ManagerView extends BorderPane
 
     private void takeSnapshot(VmItem vm)
     {
-        TextField name = new TextField("Snapshot " + (vm.snapshotCountProperty().get() + 1));
+        askSnapshot(vm).ifPresent(t -> run("Taking snapshot of " + vm.nameProperty().get(), vm,
+                                           p -> client.takeSnapshot(vm.id(), t[0], t[1], p)));
+    }
+
+    /** The Take Snapshot dialog: the name and description chosen, or empty if cancelled. */
+    private java.util.Optional<String[]> askSnapshot(VmItem vm)
+    {
+        List<String> names = snapshots.names(vm);
+        TextField name = new TextField(names.isEmpty() && vm.snapshotCountProperty().get() > 0
+                                       ? "Snapshot " + (vm.snapshotCountProperty().get() + 1)
+                                       : SnapshotSummary.nextName(names));
         TextArea description = new TextArea();
         description.setPrefRowCount(3);
         description.setPromptText("Optional");
@@ -679,18 +718,41 @@ public final class ManagerView extends BorderPane
         dialog.getDialogPane().getButtonTypes().setAll(take, ButtonType.CANCEL);
         dialog.getDialogPane().lookupButton(take).disableProperty().bind(name.textProperty().isEmpty());
         dialog.setOnShown(e -> name.selectAll());
-        dialog.showAndWait().filter(b -> b == take).ifPresent(b ->
-                run("Taking snapshot of " + vm.nameProperty().get(), vm,
-                    p -> client.takeSnapshot(vm.id(), name.getText().trim(), description.getText(), p)));
+        return dialog.showAndWait().filter(b -> b == take)
+                     .map(b -> new String[] { name.getText().trim(), description.getText() });
     }
 
+    /**
+     * Restores a snapshot. With changes since the last snapshot, the Qt GUI
+     * offers to take a snapshot of the current state first (unticked), so
+     * does this; ticked, the Take Snapshot dialog comes next.
+     */
     private void restoreSnapshot(VmItem vm, SnapshotInfo s)
     {
-        if (confirm(Material2OutlinedMZ.SETTINGS_BACKUP_RESTORE, "Restore Snapshot", "Restore \"" + s.name() + "\"?",
-                    vm.currentStateModifiedProperty().get()
-                    ? "Changes made since the last snapshot will be lost."
-                    : "The machine returns to the state it had when this snapshot was taken.", "Restore"))
+        boolean modified = vm.currentStateModifiedProperty().get();
+        CheckBox keep = new CheckBox("Take a snapshot of the current state first");
+        ButtonType ok = new ButtonType("Restore", ButtonBar.ButtonData.OK_DONE);
+        Alert a = new Alert(Alert.AlertType.CONFIRMATION, "", ok, ButtonType.CANCEL);
+        a.setGraphic(dialogIcon(Material2OutlinedMZ.SETTINGS_BACKUP_RESTORE, Styles.ACCENT));
+        a.initOwner(getScene().getWindow());
+        a.setTitle("Restore Snapshot");
+        a.setHeaderText("Restore \"" + s.name() + "\"?");
+        Label text = new Label(modified ? "The changes made since the last snapshot will be lost, unless a snapshot "
+                                          + "of the current state is taken first."
+                                        : "The machine returns to the state it had when this snapshot was taken.");
+        text.setWrapText(true);
+        a.getDialogPane().setContent(modified ? new VBox(12, text, keep) : text);
+        if (a.showAndWait().filter(b -> b == ok).isEmpty())
+            return;
+        if (!keep.isSelected())
+        {
             run("Restoring " + s.name(), vm, p -> client.restoreSnapshot(vm.id(), s.id(), p));
+            return;
+        }
+        askSnapshot(vm).ifPresent(t -> run("Taking snapshot of " + vm.nameProperty().get() + ", then restoring "
+                                           + s.name(), vm,
+                                           p -> client.takeSnapshot(vm.id(), t[0], t[1], p)
+                                                      .thenCompose(v -> client.restoreSnapshot(vm.id(), s.id(), p))));
     }
 
     private void deleteSnapshot(VmItem vm, SnapshotInfo s)
