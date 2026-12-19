@@ -134,11 +134,13 @@
 /** @def VBOX_WITH_PAGE_SHARING
  * Enables the page sharing code on the host side (do not use in guest code).
  * @remarks Currently we only support page fusion on mainline AMD64 hosts,
- *          except Mac OS X (no ring-0). */
+ *          except Mac OS X (no ring-0), and not for the ARMv8 VMM target.
+ *          Code outside the VMM (Main, devices) has no VMM target defined and
+ *          must get this too, or page fusion cannot be enabled at all. */
 #if (   HC_ARCH_BITS == 64          /* ASM-NOINC */ \
      && defined(RT_ARCH_AMD64)      /* ASM-NOINC */ \
      && (defined(RT_OS_FREEBSD) || defined(RT_OS_LINUX) || defined(RT_OS_SOLARIS) || defined(RT_OS_WINDOWS)) ) /* ASM-NOINC */ \
-     && (defined(VBOX_VMM_TARGET_X86) || defined(VBOX_VMM_TARGET_AGNOSTIC)) /* quick hack */ \
+     && !defined(VBOX_VMM_TARGET_ARMV8) /* ASM-NOINC */ \
  || defined(DOXYGEN_RUNNING)        /* ASM-NOINC */
 # define VBOX_WITH_PAGE_SHARING     /* ASM-NOINC */
 #endif                              /* ASM-NOINC */
