@@ -61,13 +61,16 @@
     -fx-icon-color: -color-fg-default;
 }
 .tool-bar .button .ikonli-font-icon,
-.tool-bar .toggle-button .ikonli-font-icon {
+.tool-bar .toggle-button .ikonli-font-icon,
+.tool-bar .split-menu-button > .label .ikonli-font-icon {
     -fx-icon-size: 18px;
 }
 .button.flat.accent .ikonli-font-icon  { -fx-icon-color: -color-accent-fg; }
-.button.flat.success .ikonli-font-icon { -fx-icon-color: -color-success-fg; }
+.button.flat.success .ikonli-font-icon,
+.split-menu-button.success > .label .ikonli-font-icon { -fx-icon-color: -color-success-fg; }
 .button.flat.danger .ikonli-font-icon  { -fx-icon-color: -color-danger-fg; }
-.button:disabled .ikonli-font-icon     { -fx-opacity: 0.45; }
+.button:disabled .ikonli-font-icon,
+.split-menu-button:disabled .ikonli-font-icon { -fx-opacity: 0.45; }
 .toggle-button:selected .ikonli-font-icon { -fx-icon-color: -color-fg-emphasis; }
 
 .detail-key .ikonli-font-icon,

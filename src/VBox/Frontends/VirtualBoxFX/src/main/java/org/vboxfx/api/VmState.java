@@ -50,6 +50,18 @@ public enum VmState
         return this == RUNNING || this == PAUSED || this == STUCK;
     }
 
+    /** States with a saved state to discard (IMachine::discardSavedState). */
+    public boolean hasSavedState()
+    {
+        return this == SAVED || this == ABORTED_SAVED;
+    }
+
+    /** States in which a running machine's window can be shown, as in the Qt manager. */
+    public boolean canShow()
+    {
+        return this == RUNNING || this == PAUSED;
+    }
+
     /** Maps the generated enum by name, so new or renamed Main states degrade to "Busy". */
     static VmState fromMain(String name)
     {

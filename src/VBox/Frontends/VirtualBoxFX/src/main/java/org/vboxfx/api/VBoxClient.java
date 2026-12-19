@@ -5,6 +5,7 @@ import java.io.File;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -23,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
+import java.util.stream.Stream;
 
 import org.virtualbox_7_3.AccessMode;
 import org.virtualbox_7_3.AudioControllerType;
@@ -291,16 +293,126 @@ public final class VBoxClient implements AutoCloseable
     /**
      * Starts the machine. With frontend "gui" VBoxSVC launches the existing Qt VM
      * window (VirtualBoxVM), exactly as the Qt manager does; "headless" runs it
-     * without a window.
+     * without a window, and "separate" runs it headless with a Qt window that
+     * can be closed while the machine goes on.
      */
     public CompletableFuture<Void> start(String id, String frontend, DoubleConsumer percent)
     {
         return call(() ->
         {
             ISession session = mgr.getSessionObject();
-            IProgress progress = vbox.findMachine(id).launchVMProcess(session, frontend, List.of());
+            IProgress progress = vbox.findMachine(id).launchVMProcess(session, frontend, displayEnvironment());
             return track(progress, percent, session::unlockMachine);
         }).thenCompose(f -> f);
+    }
+
+    /** The X display to open a VM window on: this app's, not the one VBoxSVC was started on. As the Qt manager. */
+    private static List<String> displayEnvironment()
+    {
+        return Stream.of("DISPLAY", "XAUTHORITY").filter(v -> System.getenv(v) != null)
+                     .map(v -> v + "=" + System.getenv(v)).toList();
+    }
+
+    /**
+     * Shows a running machine's window. A machine without one, started
+     * headless, gets a separate window that can be closed again.
+     *
+     * @return the native window still to be brought to the front, or 0 if
+     *         there is nothing left to do (IMachine::showConsoleWindow)
+     */
+    public CompletableFuture<Long> show(String id, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            if (m.getSessionState() == SessionState.Locked && m.canShowConsoleWindow())
+                return CompletableFuture.completedFuture(m.showConsoleWindow());
+            if (!"headless".equals(m.getSessionName()))
+                throw new VBoxApiException("The virtual machine has no window to show.", VBOX_E_INVALID_VM_STATE, null);
+            ISession session = mgr.getSessionObject();
+            IProgress progress = m.launchVMProcess(session, "separate", displayEnvironment());
+            return track(progress, percent, session::unlockMachine).thenApply(v -> 0L);
+        }).thenCompose(f -> f);
+    }
+
+    public CompletableFuture<Void> pause(String id)
+    {
+        return withSession(id, LockType.Shared, p -> {}, s ->
+        {
+            runningConsole(s).pause();
+            return null;
+        });
+    }
+
+    public CompletableFuture<Void> resume(String id)
+    {
+        return withSession(id, LockType.Shared, p -> {}, s ->
+        {
+            runningConsole(s).resume();
+            return null;
+        });
+    }
+
+    /** Resets the machine like its reset button: the guest gets no chance to save anything. */
+    public CompletableFuture<Void> reset(String id)
+    {
+        return withSession(id, LockType.Shared, p -> {}, s ->
+        {
+            runningConsole(s).reset();
+            return null;
+        });
+    }
+
+    /** Drops the saved state and its file; the machine is then powered off. */
+    public CompletableFuture<Void> discardSavedState(String id)
+    {
+        return withSession(id, LockType.Write, p -> {}, s ->
+        {
+            s.getMachine().discardSavedState(true);
+            return null;
+        });
+    }
+
+    /**
+     * Adds an existing machine, from its .vbox file, to the list.
+     *
+     * @return its id
+     */
+    public CompletableFuture<String> addMachine(String settingsFile)
+    {
+        return call(() ->
+        {
+            /* Main refuses a machine it knows, but names only the file. */
+            for (IMachine other : vbox.getMachines())
+                if (other.getSettingsFilePath().equals(settingsFile))
+                    throw new VBoxApiException("This machine is already in the list"
+                                               + (other.getAccessible() ? ", as \"" + other.getName() + "\"." : "."),
+                                               0, null);
+            IMachine m = vbox.openMachine(settingsFile, "");
+            vbox.registerMachine(m);
+            return m.getId();
+        });
+    }
+
+    /**
+     * Moves the machine's folder into folder: settings, logs, snapshots and
+     * the disks in it that no other machine uses. Disks elsewhere stay where
+     * they are. This is the Qt manager's "basic" move.
+     */
+    public CompletableFuture<Void> moveMachine(String id, String folder, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Write, percent, s ->
+        {
+            IMachine m = s.getMachine();
+            Path target = Path.of(folder, m.getName());
+            /* Main refuses this too, but with an error about its own clean-up. */
+            if (target.equals(Path.of(m.getSettingsFilePath()).getParent()))
+                throw new VBoxApiException("The virtual machine is already in " + folder + ".", 0, null);
+            String[] there = target.toFile().list();
+            if (there != null && there.length > 0)
+                throw new VBoxApiException("The folder " + target + " already exists and is not empty.", 0, null);
+            return m.moveTo(folder, "basic");
+        });
     }
 
     /** Presses the virtual ACPI power button; the guest decides whether to shut down. */

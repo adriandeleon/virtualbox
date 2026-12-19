@@ -45,6 +45,7 @@
         <vboxfx.snapshotStorage></vboxfx.snapshotStorage>
         <vboxfx.snapshotSettings></vboxfx.snapshotSettings>
         <vboxfx.snapshotPick></vboxfx.snapshotPick>
+        <vboxfx.snapshotActions></vboxfx.snapshotActions>
         <vboxfx.trace>false</vboxfx.trace>
     </properties>
 
@@ -126,8 +127,8 @@
                     <!-- compile scope so the system-scoped vboxjxpcom.jar is included. -->
                     <classpathScope>compile</classpathScope>
                     <arguments>
-                        <!-- JNI into libvboxjxpcom.so and the JavaFX natives. -->
-                        <argument>--enable-native-access=javafx.graphics,vboxjxpcom</argument>
+                        <!-- JNI into libvboxjxpcom.so and the JavaFX natives; org.vboxfx calls libX11 (WindowActivator). -->
+                        <argument>--enable-native-access=javafx.graphics,vboxjxpcom,org.vboxfx</argument>
                         <argument>-Dvbox.home=${vbox.bin}</argument>
                         <argument>-Djava.library.path=${vbox.bin}</argument>
                         <argument>-Dvboxfx.theme=${vboxfx.theme}</argument>
@@ -142,6 +143,7 @@
                         <argument>-Dvboxfx.snapshotStorage=${vboxfx.snapshotStorage}</argument>
                         <argument>-Dvboxfx.snapshotSettings=${vboxfx.snapshotSettings}</argument>
                         <argument>-Dvboxfx.snapshotPick=${vboxfx.snapshotPick}</argument>
+                        <argument>-Dvboxfx.snapshotActions=${vboxfx.snapshotActions}</argument>
                         <argument>-Dvboxfx.trace=${vboxfx.trace}</argument>
                         <argument>--module-path</argument>
                         <modulepath/>

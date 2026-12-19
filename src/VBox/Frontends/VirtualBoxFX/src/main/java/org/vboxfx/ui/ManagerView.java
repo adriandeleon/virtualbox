@@ -28,6 +28,7 @@ import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBase;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
@@ -41,6 +42,7 @@ import javafx.scene.control.MenuButton;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.Separator;
 import javafx.scene.control.SeparatorMenuItem;
+import javafx.scene.control.SplitMenuButton;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
@@ -80,6 +82,7 @@ import org.vboxfx.api.VBoxApiException;
 import org.vboxfx.api.VBoxClient;
 import org.vboxfx.api.VmEvent;
 import org.vboxfx.api.VmState;
+import org.vboxfx.model.FolderCommand;
 import org.vboxfx.model.GroupDefinitions;
 import org.vboxfx.model.GroupDefinitions.Child;
 import org.vboxfx.model.GroupMoves;
@@ -103,18 +106,27 @@ public final class ManagerView extends BorderPane
     private final Set<String> busy = new HashSet<>();
 
     private final Button newBtn = new Button("New…");
-    private final Button startBtn = new Button("Start");
+    /** Start, or Show once the machine runs, as in the Qt manager; its arrow has the other ways to start. */
+    private final SplitMenuButton startBtn = new SplitMenuButton();
     private final Button acpiBtn = new Button("Shut Down");
     private final Button saveBtn = new Button("Save State");
     private final Button powerOffBtn = new Button("Power Off");
+    /* In the menus only. */
+    private final Button headlessBtn = new Button("Start Headless");
+    private final Button detachableBtn = new Button("Start Detachable");
+    private final Button pauseBtn = new Button("Pause");
+    private final Button resetBtn = new Button("Reset…");
+    private final Button discardBtn = new Button("Discard Saved State…");
+    private final Button moveBtn = new Button("Move…");
+    private final Button folderBtn = new Button("Show in File Manager");
     private final Button settingsBtn = new Button("Settings…");
     private final Button removeBtn = new Button("Remove…");
-    private final Button refreshBtn = new Button("Refresh");
+    private final Button refreshBtn = new Button();
     private final MenuButton toolsBtn = new MenuButton("Tools");
     private ToolsWindow tools;
     private final Map<String, LogViewer> logViewers = new HashMap<>();
     private String vboxHome = "";
-    private final ToggleButton darkToggle = new ToggleButton("Dark");
+    private final ToggleButton darkToggle = new ToggleButton();
     private final ToggleButton activityToggle = new ToggleButton("Activity");
 
     private final Label serverLabel = new Label("Connecting to VBoxSVC…");
@@ -130,17 +142,23 @@ public final class ManagerView extends BorderPane
         getStyleClass().add("manager-view");
 
         newBtn.setGraphic(Icons.of(Material2OutlinedAL.ADD_CIRCLE_OUTLINE));
-        startBtn.setGraphic(Icons.of(Material2OutlinedMZ.PLAY_ARROW));
+        headlessBtn.setGraphic(Icons.of(Material2OutlinedMZ.VISIBILITY_OFF));
+        detachableBtn.setGraphic(Icons.of(Material2OutlinedMZ.OPEN_IN_NEW));
+        startBtn.getItems().setAll(startItems());
         acpiBtn.setGraphic(Icons.of(Material2OutlinedMZ.POWER_SETTINGS_NEW));
         saveBtn.setGraphic(Icons.of(Material2OutlinedMZ.SAVE));
         powerOffBtn.setGraphic(Icons.of(Material2OutlinedMZ.POWER_OFF));
         removeBtn.setGraphic(Icons.of(Material2OutlinedAL.DELETE));
         settingsBtn.setGraphic(Icons.of(Material2OutlinedMZ.SETTINGS));
         refreshBtn.setGraphic(Icons.of(Material2OutlinedMZ.REFRESH));
+        refreshBtn.setTooltip(new javafx.scene.control.Tooltip("Refresh (F5)"));
+        refreshBtn.setAccessibleText("Refresh");
         toolsBtn.setGraphic(Icons.of(Material2OutlinedAL.BUILD));
         toolsBtn.getItems().setAll(toolItems(false));
         toolsBtn.getStyleClass().addAll(Styles.FLAT, "tools-button");
         darkToggle.setGraphic(Icons.of(Material2OutlinedMZ.NIGHTS_STAY));
+        darkToggle.setTooltip(new javafx.scene.control.Tooltip("Dark theme"));
+        darkToggle.setAccessibleText("Dark theme");
         activityToggle.setGraphic(Icons.of(Material2OutlinedMZ.NOTIFICATIONS));
 
         /* Toolbar buttons are flat in AtlantaFX, so colour the text rather than the fill. */
@@ -228,8 +246,20 @@ public final class ManagerView extends BorderPane
         setBottom(status);
 
         newBtn.setOnAction(e -> newVm());
-        startBtn.setOnAction(e -> withMachine(vm -> run("Starting " + vm.nameProperty().get(), vm,
-                                                         p -> client.start(vm.id(), "gui", p))));
+        startBtn.setOnAction(e -> withMachine(vm ->
+        {
+            if (vm.stateProperty().get().canShow())
+                showWindow(vm);
+            else
+                start(vm, "gui");
+        }));
+        headlessBtn.setOnAction(e -> withMachine(vm -> start(vm, "headless")));
+        detachableBtn.setOnAction(e -> withMachine(vm -> start(vm, "separate")));
+        pauseBtn.setOnAction(e -> withMachine(this::pauseOrResume));
+        resetBtn.setOnAction(e -> withMachine(this::reset));
+        discardBtn.setOnAction(e -> withMachine(this::discardState));
+        moveBtn.setOnAction(e -> withMachine(this::moveVm));
+        folderBtn.setOnAction(e -> withMachine(this::showInFileManager));
         acpiBtn.setOnAction(e -> withMachine(vm -> run("Sending ACPI shutdown to " + vm.nameProperty().get(), vm,
                                                         p -> client.acpiShutdown(vm.id()))));
         saveBtn.setOnAction(e -> withMachine(vm -> run("Saving state of " + vm.nameProperty().get(), vm,
@@ -434,6 +464,140 @@ public final class ManagerView extends BorderPane
             }
             updateActions();
         }));
+    }
+
+    private void start(VmItem vm, String frontend)
+    {
+        run("Starting " + vm.nameProperty().get(), vm, p -> client.start(vm.id(), frontend, p));
+    }
+
+    /** Brings the machine's window to the front; one started headless gets a separate window. */
+    CompletableFuture<Void> showWindow(VmItem vm)
+    {
+        return run("Showing " + vm.nameProperty().get(), vm, p -> client.show(vm.id(), p).thenAcceptAsync(window ->
+        {
+            if (window != 0 && !WindowActivator.activate(window))
+                throw new IllegalStateException("The machine has a window, but this desktop does not let "
+                                                + "VirtualBoxFX bring it to the front.");
+        }));
+    }
+
+    private void pauseOrResume(VmItem vm)
+    {
+        boolean resume = vm.stateProperty().get() == VmState.PAUSED;
+        run((resume ? "Resuming " : "Pausing ") + vm.nameProperty().get(), vm,
+            p -> resume ? client.resume(vm.id()) : client.pause(vm.id()));
+    }
+
+    private void reset(VmItem vm)
+    {
+        if (resetAlert(vm).showAndWait().filter(b -> b != ButtonType.CANCEL).isPresent())
+            run("Resetting " + vm.nameProperty().get(), vm, p -> client.reset(vm.id()));
+    }
+
+    Alert resetAlert(VmItem vm)
+    {
+        return question(Material2OutlinedMZ.REPLAY, "Reset Virtual Machine",
+                        "Reset \"" + vm.nameProperty().get() + "\"?",
+                        "This is like the reset button of a real computer: programs in the guest lose any work "
+                        + "that is not saved.", "Reset", true);
+    }
+
+    private void discardState(VmItem vm)
+    {
+        if (discardAlert(vm).showAndWait().filter(b -> b != ButtonType.CANCEL).isPresent())
+            run("Discarding the saved state of " + vm.nameProperty().get(), vm,
+                p -> client.discardSavedState(vm.id()));
+    }
+
+    Alert discardAlert(VmItem vm)
+    {
+        return question(Material2OutlinedAL.DELETE_FOREVER, "Discard Saved State",
+                        "Discard the saved state of \"" + vm.nameProperty().get() + "\"?",
+                        "The machine will be powered off, as if its power had been cut when it was saved: programs "
+                        + "in the guest lose any work that is not saved. This cannot be undone.", "Discard", true);
+    }
+
+    /** Adds an existing machine from its settings file, starting beside the selected machine as the Qt manager does. */
+    private void addMachine()
+    {
+        if (client == null)
+            return;
+        VmItem vm = tree.selectedMachine();
+        String file = vm == null ? "" : vm.settingsFileProperty().get();
+        CompletableFuture<String> folder = file.isEmpty() ? client.defaultMachineFolder()
+                : CompletableFuture.completedFuture(new File(file).getParentFile().getParent());
+        folder.thenAcceptAsync(f ->
+        {
+            javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
+            chooser.setTitle("Add Machine");
+            setInitialFolder(chooser::setInitialDirectory, f);
+            chooser.getExtensionFilters().addAll(
+                    new javafx.stage.FileChooser.ExtensionFilter("Virtual machines (VBOX, XML)", "*.vbox", "*.xml"),
+                    new javafx.stage.FileChooser.ExtensionFilter("All files", "*"));
+            File chosen = chooser.showOpenDialog(getScene().getWindow());
+            if (chosen != null)
+                addMachine(chosen.getPath());
+        }, Platform::runLater);
+    }
+
+    CompletableFuture<Void> addMachine(String path)
+    {
+        return run("Adding " + new File(path).getName(), null, p -> client.addMachine(path)).thenAccept(this::showNew);
+    }
+
+    private void moveVm(VmItem vm)
+    {
+        client.defaultMachineFolder().thenAcceptAsync(f ->
+        {
+            javafx.stage.DirectoryChooser chooser = new javafx.stage.DirectoryChooser();
+            chooser.setTitle("Move \"" + vm.nameProperty().get() + "\" into a Folder");
+            setInitialFolder(chooser::setInitialDirectory, f);
+            File folder = chooser.showDialog(getScene().getWindow());
+            if (folder != null)
+                moveVm(vm, folder.getPath());
+        }, Platform::runLater);
+    }
+
+    CompletableFuture<Void> moveVm(VmItem vm, String folder)
+    {
+        return run("Moving " + vm.nameProperty().get() + " to " + folder, vm,
+                   p -> client.moveMachine(vm.id(), folder, p))
+                .thenRun(() -> refetch(vm.id()));
+    }
+
+    /** A file chooser fails to open when its first folder does not exist. */
+    private static void setInitialFolder(java.util.function.Consumer<File> chooser, String folder)
+    {
+        if (folder != null && new File(folder).isDirectory())
+            chooser.accept(new File(folder));
+    }
+
+    private void showInFileManager(VmItem vm)
+    {
+        String os = System.getProperty("os.name", "");
+        String file = vm.settingsFileProperty().get();
+        run("Showing the folder of " + vm.nameProperty().get(), null, p ->
+        {
+            try
+            {
+                Process process = new ProcessBuilder(FolderCommand.forFile(os, file))
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD)
+                        .start();
+                /* Some file managers keep the command waiting until their window is closed. */
+                return process.onExit().thenApply(Process::exitValue).completeOnTimeout(0, 5, TimeUnit.SECONDS)
+                              .thenAccept(code ->
+                              {
+                                  if (code != 0 && FolderCommand.hasExitCode(os))
+                                      throw new IllegalStateException("The file manager could not be opened (exit code "
+                                                                      + code + ").");
+                              });
+            }
+            catch (java.io.IOException e)
+            {
+                return CompletableFuture.failedFuture(e);
+            }
+        });
     }
 
     private void newVm()
@@ -1226,6 +1390,43 @@ public final class ManagerView extends BorderPane
         };
     }
 
+    /** For DevCapture: presses the button of one machine action, or runs move:FOLDER or add:FILE. */
+    void machineOpForCapture(String op)
+    {
+        String arg = op.substring(op.indexOf(':') + 1);
+        switch (op.substring(0, op.length() - (arg.equals(op) ? 0 : arg.length() + 1)))
+        {
+            case "start", "show" -> startBtn.fire();
+            case "headless" -> headlessBtn.fire();
+            case "detachable" -> detachableBtn.fire();
+            case "pause", "resume" -> pauseBtn.fire();
+            case "reset" -> resetBtn.fire();
+            case "discard" -> discardBtn.fire();
+            case "save" -> saveBtn.fire();
+            case "poweroff" -> powerOffBtn.fire();
+            case "folder" -> folderBtn.fire();
+            case "move" -> moveVm(tree.selectedMachine(), arg);
+            case "add" -> addMachine(arg);
+            default -> throw new IllegalArgumentException(op);
+        }
+    }
+
+    /** For DevCapture: selects vm and opens its context menu. */
+    void selectForCapture(VmItem vm)
+    {
+        tree.select(GroupDefinitions.itemDefinition(false, vm.id()));
+    }
+
+    void showContextMenuForCapture()
+    {
+        tree.getContextMenu().show(tree, javafx.geometry.Side.BOTTOM, 40, -400);
+    }
+
+    boolean idleForCapture()
+    {
+        return operations.runningCount() == 0;
+    }
+
     /** For DevCapture: moves the machine called name into group "to", at the end, as a drop there would. */
     CompletableFuture<Void> moveForCapture(String name, String to)
     {
@@ -1267,8 +1468,13 @@ public final class ManagerView extends BorderPane
         prefsItem.setAccelerator(KeyCombination.keyCombination("Shortcut+G"));
         prefsItem.setOnAction(e -> openPreferences());
         prefsItem.disableProperty().bind(newBtn.disableProperty());
+        MenuItem addItem = new MenuItem("Add Machine…", Icons.of(Material2OutlinedAL.LIBRARY_ADD));
+        addItem.setAccelerator(KeyCombination.keyCombination("Shortcut+A"));
+        addItem.setOnAction(e -> addMachine());
+        addItem.disableProperty().bind(newBtn.disableProperty());
         Menu file = new Menu("File", null,
                              item("New Machine…", Material2OutlinedAL.ADD_CIRCLE_OUTLINE, "Shortcut+N", newBtn),
+                             addItem,
                              new SeparatorMenuItem(),
                              importItem, exportItem,
                              new SeparatorMenuItem(),
@@ -1289,18 +1495,24 @@ public final class ManagerView extends BorderPane
         Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
         MenuItem record = new MenuItem("Start Recording", Icons.of(Material2OutlinedMZ.VIDEOCAM));
         Menu machine = new Menu("Machine", null,
-                                item("Start", Material2OutlinedMZ.PLAY_ARROW, null, startBtn),
+                                startItem(), startItems().get(0), startItems().get(1),
+                                new SeparatorMenuItem(),
+                                pauseItem(),
+                                item("Reset…", Material2OutlinedMZ.REPLAY, null, resetBtn),
                                 item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, null, acpiBtn),
                                 item("Save State", Material2OutlinedMZ.SAVE, null, saveBtn),
                                 item("Power Off", Material2OutlinedMZ.POWER_OFF, null, powerOffBtn),
+                                item("Discard Saved State…", Material2OutlinedAL.DELETE_SWEEP, null, discardBtn),
                                 new SeparatorMenuItem(),
                                 item("Settings…", Material2OutlinedMZ.SETTINGS, "Shortcut+S", settingsBtn),
                                 clone,
+                                item("Move…", Material2OutlinedMZ.SUBDIRECTORY_ARROW_RIGHT, null, moveBtn),
                                 snapshot,
                                 record,
                                 moveTo,
                                 new SeparatorMenuItem(),
                                 showLog,
+                                item("Show in File Manager", Material2OutlinedAL.FOLDER_OPEN, null, folderBtn),
                                 new SeparatorMenuItem(),
                                 item("Remove…", Material2OutlinedAL.DELETE, null, removeBtn));
         machine.setOnShowing(e ->
@@ -1398,7 +1610,7 @@ public final class ManagerView extends BorderPane
     }
 
     /** A menu item that fires source and is enabled exactly when source is. */
-    private static MenuItem item(String text, Ikon icon, String accelerator, Button source)
+    private static MenuItem item(String text, Ikon icon, String accelerator, ButtonBase source)
     {
         MenuItem item = new MenuItem(text, Icons.of(icon));
         if (accelerator != null)
@@ -1406,6 +1618,32 @@ public final class ManagerView extends BorderPane
         item.setOnAction(e -> source.fire());
         item.disableProperty().bind(source.disableProperty());
         return item;
+    }
+
+    /** The same for a button whose text and icon follow the machine's state. */
+    private static MenuItem liveItem(ButtonBase source, Ikon off, Ikon on, String onText)
+    {
+        MenuItem item = item(source.getText(), off, null, source);
+        item.textProperty().bind(source.textProperty());
+        source.textProperty().subscribe(t -> item.setGraphic(Icons.of(t.equals(onText) ? on : off)));
+        return item;
+    }
+
+    private MenuItem startItem()
+    {
+        return liveItem(startBtn, Material2OutlinedMZ.PLAY_ARROW, Material2OutlinedMZ.OPEN_IN_BROWSER, "Show");
+    }
+
+    private MenuItem pauseItem()
+    {
+        return liveItem(pauseBtn, Material2OutlinedMZ.PAUSE, Material2OutlinedMZ.PLAY_CIRCLE_OUTLINE, "Resume");
+    }
+
+    /** The other ways to start, for the toolbar button and the menus. */
+    private List<MenuItem> startItems()
+    {
+        return List.of(item("Start Headless", Material2OutlinedMZ.VISIBILITY_OFF, null, headlessBtn),
+                       item("Start Detachable", Material2OutlinedMZ.OPEN_IN_NEW, null, detachableBtn));
     }
 
     private void showAbout()
@@ -1438,8 +1676,14 @@ public final class ManagerView extends BorderPane
 
     private ContextMenu buildContextMenu()
     {
-        MenuItem start = new MenuItem("Start", Icons.of(Material2OutlinedMZ.PLAY_ARROW));
-        start.setOnAction(e -> startBtn.fire());
+        MenuItem start = startItem();
+        MenuItem headless = startItems().get(0);
+        MenuItem detachable = startItems().get(1);
+        MenuItem pause = pauseItem();
+        MenuItem reset = item("Reset…", Material2OutlinedMZ.REPLAY, null, resetBtn);
+        MenuItem discard = item("Discard Saved State…", Material2OutlinedAL.DELETE_SWEEP, null, discardBtn);
+        MenuItem move = item("Move…", Material2OutlinedMZ.SUBDIRECTORY_ARROW_RIGHT, null, moveBtn);
+        MenuItem folder = item("Show in File Manager", Material2OutlinedAL.FOLDER_OPEN, null, folderBtn);
         MenuItem snapshot = new MenuItem("Take Snapshot…", Icons.of(Material2OutlinedAL.ADD_A_PHOTO));
         snapshot.setOnAction(e -> withMachine(this::takeSnapshot));
         MenuItem settings = new MenuItem("Settings…", Icons.of(Material2OutlinedMZ.SETTINGS));
@@ -1458,10 +1702,13 @@ public final class ManagerView extends BorderPane
         MenuItem sortItem = new MenuItem("Sort", Icons.of(Material2OutlinedMZ.SORT_BY_ALPHA));
         sortItem.setOnAction(e -> { if (sortTarget() != null) sortGroup(sortTarget()); });
         MenuItem record = new MenuItem("Start Recording", Icons.of(Material2OutlinedMZ.VIDEOCAM));
-        List<MenuItem> machineItems = List.of(start, settings, clone, snapshot, record, moveTo, showLog, remove);
+        List<MenuItem> machineItems = List.of(start, settings, clone, move, snapshot, record, moveTo, showLog, folder,
+                                              remove);
         List<MenuItem> groupItems = List.of(renameItem, ungroupItem);
-        ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, clone, snapshot, record,
-                                          moveTo, new SeparatorMenuItem(), showLog, new SeparatorMenuItem(), remove,
+        ContextMenu menu = new ContextMenu(start, headless, detachable, pause, reset, discard,
+                                          new SeparatorMenuItem(), settings, clone, move, snapshot, record,
+                                          moveTo, new SeparatorMenuItem(), showLog, folder,
+                                          new SeparatorMenuItem(), remove,
                                           renameItem, ungroupItem, new SeparatorMenuItem(), sortItem);
         menu.setOnShowing(e ->
         {
@@ -1475,7 +1722,13 @@ public final class ManagerView extends BorderPane
             updateGroupItems(renameItem, ungroupItem, sortItem);
             VmItem vm = tree.selectedMachine();
             boolean usable = vm != null && client != null && !busy.contains(vm.id());
-            start.setDisable(startBtn.isDisabled());
+            /* Only what applies now, or this menu gets too long; the Machine menu has them all. */
+            VmState state = vm == null ? VmState.OTHER_BUSY : vm.stateProperty().get();
+            headless.setVisible(!group && state.canStart());
+            detachable.setVisible(headless.isVisible());
+            pause.setVisible(!group && state.canShow());
+            reset.setVisible(pause.isVisible());
+            discard.setVisible(!group && state.hasSavedState());
             snapshot.setDisable(!(usable && vm.accessibleProperty().get()));
             clone.setDisable(snapshot.isDisable());
             settings.setDisable(settingsBtn.isDisabled());
@@ -1495,7 +1748,21 @@ public final class ManagerView extends BorderPane
         boolean ok = vm != null && connected && !busy.contains(vm.id());
         boolean accessible = ok && vm.accessibleProperty().get();
         newBtn.setDisable(!connected);
-        startBtn.setDisable(!(accessible && s.canStart()));
+        boolean startable = accessible && s.canStart();
+        boolean show = s != null && s.canShow();
+        startBtn.setText(show ? "Show" : "Start");
+        startBtn.setGraphic(Icons.of(show ? Material2OutlinedMZ.OPEN_IN_BROWSER : Material2OutlinedMZ.PLAY_ARROW));
+        startBtn.setDisable(!(startable || accessible && show));
+        headlessBtn.setDisable(!startable);
+        detachableBtn.setDisable(!startable);
+        boolean paused = s == VmState.PAUSED;
+        pauseBtn.setText(paused ? "Resume" : "Pause");
+        pauseBtn.setGraphic(Icons.of(paused ? Material2OutlinedMZ.PLAY_CIRCLE_OUTLINE : Material2OutlinedMZ.PAUSE));
+        pauseBtn.setDisable(!(accessible && show));
+        resetBtn.setDisable(!(accessible && s == VmState.RUNNING));
+        discardBtn.setDisable(!(accessible && s.hasSavedState()));
+        moveBtn.setDisable(!startable);
+        folderBtn.setDisable(!accessible);
         acpiBtn.setDisable(!(accessible && s == VmState.RUNNING));
         saveBtn.setDisable(!(accessible && (s == VmState.RUNNING || s == VmState.PAUSED)));
         powerOffBtn.setDisable(!(accessible && s.isOnline()));
@@ -1522,13 +1789,20 @@ public final class ManagerView extends BorderPane
 
     private boolean confirm(Ikon icon, String title, String header, String text, String yes)
     {
+        return question(icon, title, header, text, yes, icon == Material2OutlinedAL.DELETE_FOREVER)
+                .showAndWait().filter(b -> b != ButtonType.CANCEL).isPresent();
+    }
+
+    /** A question answered with yes or Cancel; danger colours its icon for something that loses data. */
+    private Alert question(Ikon icon, String title, String header, String text, String yes, boolean danger)
+    {
         ButtonType ok = new ButtonType(yes, ButtonBar.ButtonData.OK_DONE);
         Alert a = new Alert(Alert.AlertType.CONFIRMATION, text, ok, ButtonType.CANCEL);
-        a.setGraphic(dialogIcon(icon, icon == Material2OutlinedAL.DELETE_FOREVER ? Styles.DANGER : Styles.ACCENT));
+        a.setGraphic(dialogIcon(icon, danger ? Styles.DANGER : Styles.ACCENT));
         a.initOwner(getScene().getWindow());
         a.setTitle(title);
         a.setHeaderText(header);
-        return a.showAndWait().filter(b -> b == ok).isPresent();
+        return a;
     }
 
     /** Large coloured icon for a dialog header. */

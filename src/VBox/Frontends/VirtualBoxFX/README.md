@@ -14,6 +14,26 @@ launches the existing Qt `VirtualBoxVM` window via
   understand (cloud providers, …) are kept.
 - **Details** of the selected machine or group, updated live from events.
 - **Start** (Qt VM window), **Shut Down** (ACPI), **Save State**, **Power Off**.
+- **More machine actions** (Phase 16), in the Machine and context menus, with
+  the Qt manager's rules for when each is possible:
+  - *Start* becomes *Show* while the machine runs: it brings the VM window to
+    the front. A machine started headless gets a separate window. Main only
+    reports the window (`showConsoleWindow`); raising it is up to the caller
+    and JavaFX cannot, so `WindowActivator` asks the window manager through
+    libX11 (X11 and XWayland; elsewhere FX says that it could not).
+  - *Start Headless* and *Start Detachable* (a window that can be closed
+    while the machine goes on), also under the arrow of the toolbar's *Start*.
+    A window opens on FX's own X display, as Qt does it, not on the one
+    VBoxSVC was started on.
+  - *Pause* / *Resume*, *Reset…* and *Discard Saved State…*; the last two
+    ask first.
+  - *Move…*: the machine's folder goes into another folder, with its
+    settings, logs, snapshots and the disks in it that only it uses (Main's
+    `basic` move). FX checks the target first: Main refuses a folder that
+    is taken, but with "Rollback scenario: can't delete new destination
+    folder".
+  - *Show in File Manager*, and *File > Add Machine…* (Ctrl+A) for an
+    existing `.vbox` file.
 - **Snapshots** tab: tree with Current State, **Take / Restore / Delete /
   Clone** and the selected snapshot's details (Phase 14, below).
 - **New VM** dialog: name, folder, OS family/type (host architecture only),
@@ -367,6 +387,7 @@ Options (Maven properties passed through to the app):
 | `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB`, `dvd:CTRL`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
 | `vboxfx.snapshotGroups` | *(empty)* | `op;op;…`, each run through the manager's own code and captured as `-groups-N.png`: `search:TEXT`, `sort:/PATH`, `rename:/PATH=NAME`, `ungroup:/PATH`. **All but search change machines or the stored layout**: for test machines only |
 | `vboxfx.snapshotPick` | *(empty)* | select the snapshot of this NAME in the Snapshots tab: capture its details as `-snapshot-details.png` and the Clone dialog from it as `-snapshot-clone.png` (nothing is cloned) |
+| `vboxfx.snapshotActions` | *(empty)* | `MACHINE\|op;op;…`: only presses these machine actions, captures `-action-N.png` after each (questions are captured and answered with yes), then exits: `start`, `show`, `headless`, `detachable`, `pause`, `resume`, `reset`, `save`, `discard`, `poweroff`, `folder`, `move:FOLDER`, `add:FILE`, `menu` and `menubar` (the context and Machine menus). **Starts, stops and moves the machine**: for test machines only |
 | `vboxfx.snapshotInstall` | *(empty)* | with `vboxfx.snapshotIso`: press *Create and Install* for a machine of this NAME, started headless. **This creates and starts a machine**: for testing only |
 
 Scene captures cannot show the title bar buttons or open menus. The capture
@@ -418,10 +439,12 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
                    MachineFilter: the tree's search (unit-tested)
                    StorageCheck: the Storage page's checks, slot and controller names (unit-tested)
+                   FolderCommand: how to open the host's file manager (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
-                   ImportDialog, PreferencesDialog, LogViewer, DevCapture
+                   ImportDialog, PreferencesDialog, LogViewer,
+                   WindowActivator, DevCapture
 ```
 
 Threading: every Main call, including event polling, runs on one
@@ -432,6 +455,32 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 16 (2026-12-19), driven through `VBoxClient` from separate test programs
+on a machine `fxp16a` made by VBoxManage (64 MB, a 512-byte boot floppy, one
+disk in its folder and one elsewhere), with the native API engine, its own
+VBoxSVC and `VBOX_ASSERT=disabled` (see the save-state race under Open
+questions). Windows were tested in a separate headless GNOME 48 Wayland session
+with XWayland. Every new action but the file choosers was also pressed in the
+app; the menus, questions and toolbar were rendered, light and dark:
+
+| Check | Result |
+|---|---|
+| Pause, resume, reset, discard and show on a powered-off machine | Refused with Main's or FX's reason; nothing changes |
+| Pause twice, reset while paused, resume twice | Refused; pause, resume and reset work, with one reset in VBox.log |
+| Move and discard while it runs | Refused; nothing changes |
+| Move a saved machine | Settings, logs, saved state and its own disk move, the other disk stays; the old folder is gone; it restores from the new place |
+| Discard the saved state | Powered off, the state file deleted |
+| Move to where it is, to a folder with a file in it, to an empty folder of its name | Refused, refused, done |
+| Add: a listed machine, a copy of one, a broken file, a missing file, a removed machine | Refused four times; the removed machine is back with the same id and starts |
+| Show: behind another window, minimised, a window that is gone | In front both times; no harm |
+| Show a headless machine, then again | A window opens, then comes to the front |
+| Start detachable | Runs with a window |
+| Show in File Manager | Starts the file manager |
+
+Not tested: closing a detachable window while the machine runs, the two file
+choosers by hand, `WindowActivator` on a plain X11 desktop or with several
+workspaces, and file managers on Windows and macOS.
 
 Phase 15 (2026-12-19), driven through `VBoxClient` from separate test
 programs on a machine `fxp15run` made by VBoxManage (64 MB, NAT, SATA with
@@ -865,6 +914,15 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   than 0 ms. One with a single video packet is not, unless its time stamp
   is 0, so in a debug build stopping it can end the machine's process.
   Release builds leave the assertion out.
+- Main: saving the state of a machine can fail with `E_ACCESSDENIED`, also
+  with VBoxManage alone (1 of 12 times with a tiny headless machine). The VM
+  process ends while VBoxSVC's SaveState thread still writes the settings
+  (`SessionMachine::i_saveStateHandler`), so the settings can miss the saved
+  state. A debug VBoxSVC stops on an assertion then.
+- Machine actions not yet: closing only the window of a detachable machine
+  from the manager (Qt has the item but not the code), a desktop shortcut,
+  starting or showing with a double click, and raising a VM window on
+  Windows.
 - Main: a hard disk attached and detached again before the settings are
   saved keeps its reference to the machine until VBoxSVC restarts
   (`Machine::i_commitMedia` drops only disks attached before), so it can

@@ -86,7 +86,7 @@ public class VBoxFxApp extends Application
         BorderPane root = new BorderPane(view);
         root.setTop(inTitleBar ? titleBar(menuBar) : menuBar);
 
-        Scene scene = new Scene(root, 1120, 700);
+        Scene scene = new Scene(root, 1180, 720);
         scene.getStylesheets().add(Objects.requireNonNull(getClass().getResource("app.css")).toExternalForm());
         next.setTitle(TITLE);
         next.setScene(scene);
