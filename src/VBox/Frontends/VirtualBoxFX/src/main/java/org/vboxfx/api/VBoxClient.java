@@ -145,6 +145,8 @@ public final class VBoxClient implements AutoCloseable
     private static final int VBOX_E_OBJECT_NOT_FOUND = 0x80BB0001;
     /** VBOX_E_INVALID_VM_STATE from VirtualBox.xidl. */
     private static final int VBOX_E_INVALID_VM_STATE = 0x80BB0002;
+    /** VBox/err.h; Main gives it as the result detail when the guest has locked a drive. */
+    private static final int VERR_PDM_MEDIA_LOCKED = -2815;
 
     private static final List<VBoxEventType> EVENT_TYPES = List.of(
             VBoxEventType.OnMachineStateChanged,
@@ -442,18 +444,22 @@ public final class VBoxClient implements AutoCloseable
      * them. A machine that is off or saved is write-locked; a running one is
      * changed through a shared lock on its session, as the Qt GUI does, and
      * Main passes each change on to the running machine. If any change is
-     * refused, none of them is kept: temporary shared folders are put back,
-     * the session's changes are discarded and the error is reported. The one
-     * exception: if a running machine takes the new clipboard mode but
-     * refuses the drag-and-drop one, Main has saved the rest already, so it
-     * is kept and the error says so.
+     * refused, none of them is kept: temporary shared folders and discs are
+     * put back, the session's changes are discarded and the error is
+     * reported. Two exceptions, where the rest is kept and the error says so:
+     * a running machine takes the new execution cap or clipboard mode but
+     * refuses what follows it (Main has saved the rest by then), and the
+     * steps that run after the save (see liveSteps) fail.
      *
      * @param access what the dialog let the user change; if the machine's
      *               state allows something else now (it was started or
      *               stopped meanwhile), nothing is written
+     * @param force  drives whose disc is changed even though the guest has
+     *               locked them, as named by a MediumLockedException, which
+     *               this fails with when a locked drive is not in it
      */
     public CompletableFuture<Void> applySettings(String id, MachineSettings before, MachineSettings after,
-                                                 SettingsOptions.Access access)
+                                                 SettingsOptions.Access access, Set<String> force)
     {
         return call(() ->
         {
@@ -474,6 +480,8 @@ public final class VBoxClient implements AutoCloseable
                 List<Runnable> undo = new ArrayList<>();
                 MachineSettings.General g0 = before.general(), g1 = after.general();
                 boolean savedByMain = false;
+                String last = "";
+                List<String> failed = new ArrayList<>();
                 try
                 {
                     /* Removals first and additions last, so that moving a folder between permanent and
@@ -481,46 +489,55 @@ public final class VBoxClient implements AutoCloseable
                     IConsole console = running ? session.getConsole() : null;
                     if (running)
                         removeTemporaryFolders(console, before.sharedFolders(), after.sharedFolders(), undo);
-                    writeSettings(sm, before, after, created);
+                    writeSettings(sm, before, after, created, running ? undo : null, force);
                     if (running)
                         addTemporaryFolders(console, before.sharedFolders(), after.sharedFolders(), undo);
                     writePortForwards(sm, before.network(), after.network(), running ? undo : null);
-                    writeExecutionCap(sm, before.system(), after.system(), running ? undo : null);
                     writeSecureBoot(sm, before.system(), after.system());
-                    /* On a running machine Main saves the settings as soon as the clipboard or drag-and-drop
-                       mode changes, which commits every change made so far; so these come last, and
-                       anything refused before them can still be rolled back. */
+                    /* On a running machine Main saves the settings as soon as the execution cap, clipboard or
+                       drag-and-drop mode changes, which commits every change made so far; so these come last,
+                       and anything refused before them can still be rolled back. */
+                    if (before.system().executionCap() != after.system().executionCap())
+                    {
+                        sm.setCPUExecutionCap(after.system().executionCap());
+                        savedByMain = running;
+                    }
                     if (!g0.clipboard().equals(g1.clipboard()))
                     {
+                        last = "The shared clipboard";
                         sm.getClipboard().setMode(ClipboardMode.valueOf(g1.clipboard()));
                         savedByMain = running;
                     }
                     if (!g0.dragAndDrop().equals(g1.dragAndDrop()))
+                    {
+                        last = "Drag and drop";
                         sm.setDnDMode(DnDMode.valueOf(g1.dragAndDrop()));
+                    }
+                    last = "The last settings";
                     sm.saveSettings();
                 }
                 catch (RuntimeException e)
                 {
-                    /* Only the drag-and-drop mode can fail after Main saved everything else: keep the rest,
-                       as it is saved and in effect, and say so. */
+                    /* Only these can fail after Main saved everything before them: keep the rest, as it is
+                       saved and in effect, and say so. */
                     if (savedByMain)
+                        failed.add(last + " could not be changed: " + translate(e).getMessage());
+                    else
                     {
-                        Throwable t = translate(e);
-                        throw new VBoxApiException("Drag and drop could not be changed: " + t.getMessage()
-                                                   + " The other changes were saved.",
-                                                   t instanceof VBoxApiException a ? a.resultCode() : 0, e);
+                        for (Runnable u : undo.reversed())
+                            safeRun(u);
+                        safeRun(sm::discardSettings);
+                        /* Disks made for this save would otherwise be left registered and on disk. */
+                        for (IMedium disk : created)
+                        {
+                            safeRun(() -> disk.deleteStorage().waitForCompletion(-1));
+                            safeRun(disk::close);
+                        }
+                        throw e;
                     }
-                    for (Runnable u : undo.reversed())
-                        safeRun(u);
-                    safeRun(sm::discardSettings);
-                    /* Disks made for this save would otherwise be left registered and on disk. */
-                    for (IMedium disk : created)
-                    {
-                        safeRun(() -> disk.deleteStorage().waitForCompletion(-1));
-                        safeRun(disk::close);
-                    }
-                    throw e;
                 }
+                if (running)
+                    liveSteps(sm, before, after, created, failed);
             }
             finally
             {
@@ -528,6 +545,170 @@ public final class VBoxClient implements AutoCloseable
             }
             return null;
         });
+    }
+
+    /**
+     * The changes to a running machine that nothing can take back, made once
+     * everything else is saved: hot-plugging, and starting or stopping the
+     * recording. Detaching a disk that was attached in the same session
+     * leaves Main believing that the machine still uses it (i_commitMedia
+     * only drops disks attached before), so an undo is no option; instead
+     * each step is saved by itself. Main undoes a step it refuses. The others
+     * are still tried, and the error names those that failed, after what
+     * failed already has.
+     */
+    private void liveSteps(IMachine sm, MachineSettings before, MachineSettings after, List<IMedium> created,
+                           List<String> failed)
+    {
+        Map<String, MachineSettings.Controller> old = new HashMap<>();
+        for (MachineSettings.Controller c : before.storage())
+            old.put(c.name(), c);
+        for (MachineSettings.Controller c1 : after.storage())
+            for (MachineSettings.Attachment a0 : old.get(c1.name()).attachments())
+                if (staying(a0, c1) == null)
+                    liveStep(sm, deviceName(a0) + " could not be removed", failed,
+                             () -> sm.detachDevice(c1.name(), a0.port(), a0.device()));
+        for (MachineSettings.Controller c1 : after.storage())
+            for (MachineSettings.Attachment a1 : c1.attachments())
+            {
+                if (old.get(c1.name()).attachments().stream().anyMatch(a0 -> staying(a0, c1) == a1))
+                    continue;
+                DeviceType type = DeviceType.valueOf(a1.type());
+                IMedium disk = created.stream().filter(d -> d.getLocation().equals(a1.mediumLocation()))
+                                      .findFirst().orElse(null);
+                /* Main marks a device attached now as hot-pluggable by itself. */
+                boolean done = liveStep(sm, deviceName(a1) + " could not be added", failed, () ->
+                {
+                    sm.attachDevice(c1.name(), a1.port(), a1.device(), type,
+                                    disk != null ? disk : openMedium(a1, type));
+                    if (type == DeviceType.DVD && a1.tempEject())
+                        sm.temporaryEjectDevice(c1.name(), a1.port(), a1.device(), true);
+                });
+                if (!done && disk != null)
+                {
+                    safeRun(() -> disk.deleteStorage().waitForCompletion(-1));
+                    safeRun(disk::close);
+                }
+            }
+
+        boolean record = after.recording().enabled();
+        if (before.recording().enabled() != record)
+            liveStep(sm, "Recording could not be " + (record ? "started" : "stopped"), failed, () ->
+            {
+                IRecordingSettings rs = sm.getRecordingSettings();
+                /* Either may be so already: recording can be started and stopped without saving it. */
+                if (record == recordsNow(rs))
+                    return;
+                if (!record)
+                {
+                    rs.stop();
+                    return;
+                }
+                try
+                {
+                    rs.start();
+                }
+                catch (VBoxException e)
+                {
+                    /* Saved as on a moment ago; the next start would try, and fail, again. */
+                    safeRun(() -> rs.setEnabled(false));
+                    safeRun(sm::saveSettings);
+                    throw e;
+                }
+            });
+        if (!failed.isEmpty())
+            throw new VBoxApiException(String.join("\n", failed) + "\nThe other changes were saved.", 0, null);
+    }
+
+    /** Runs and saves one of liveSteps' steps; adds what went wrong to failed and returns false if Main refuses it. */
+    private static boolean liveStep(IMachine sm, String failure, List<String> failed, Runnable step)
+    {
+        try
+        {
+            step.run();
+            sm.saveSettings();
+            return true;
+        }
+        catch (RuntimeException e)
+        {
+            failed.add(failure + ": " + translate(e).getMessage());
+            safeRun(sm::discardSettings);
+            return false;
+        }
+    }
+
+    private static String deviceName(MachineSettings.Attachment a)
+    {
+        return !a.mediumName().isEmpty() ? a.mediumName() : a.type().equals("Floppy") ? "The floppy drive"
+                                                            : "The optical drive";
+    }
+
+    /** Whether a running machine records now, and to which files. */
+    public CompletableFuture<RecordingState> recordingState(String id)
+    {
+        return call(() ->
+        {
+            ISession session = mgr.getSessionObject();
+            vbox.findMachine(id).lockMachine(session, LockType.Shared);
+            try
+            {
+                runningConsole(session);
+                IRecordingSettings rs = session.getMachine().getRecordingSettings();
+                return new RecordingState(recordsNow(rs), rs.getScreens().stream()
+                                                            .filter(IRecordingScreenSettings::getEnabled)
+                                                            .map(s -> text(s.getFilename())).toList());
+            }
+            finally
+            {
+                safeRun(session::unlockMachine);
+            }
+        });
+    }
+
+    /**
+     * Starts or stops recording a running machine for now, with the options
+     * of its Recording settings; whether it records when it next starts does
+     * not change. Starting replaces the files of an earlier recording.
+     */
+    public CompletableFuture<Void> record(String id, boolean on)
+    {
+        return withSession(id, LockType.Shared, p -> {}, s ->
+        {
+            runningConsole(s);
+            IRecordingSettings rs = s.getMachine().getRecordingSettings();
+            if (!on)
+            {
+                rs.stop();
+                return null;
+            }
+            /* Main leaves its enabled flag set after this, without saving it; but the next save of any setting
+               would keep it, and the machine would then overwrite the recording when it next starts. */
+            boolean enabled = rs.getEnabled();
+            try
+            {
+                rs.start();
+            }
+            finally
+            {
+                if (!enabled)
+                    safeRun(() -> rs.setEnabled(false));
+            }
+            return null;
+        });
+    }
+
+    /** Main keeps a recording's progress object after it ended, completed or canceled; there is none at first. */
+    private static boolean recordsNow(IRecordingSettings rs)
+    {
+        try
+        {
+            IProgress p = rs.getProgress();
+            return !p.getCompleted() && !p.getCanceled();
+        }
+        catch (VBoxException e)
+        {
+            return false;
+        }
     }
 
     /* ------------------------------------------------------------------ */
@@ -1568,7 +1749,7 @@ public final class VBoxClient implements AutoCloseable
 
         return new MachineSettings(general, system, display, List.copyOf(storage), sound, List.copyOf(network),
                                    usbType(m), List.copyOf(shared), usbFilters(m), List.copyOf(serial), remote,
-                                   recording(m));
+                                   snapshot ? recording(m) : liveRecording(m));
     }
 
     private static String text(String s)
@@ -1610,6 +1791,36 @@ public final class VBoxClient implements AutoCloseable
                                              first.getVideoWidth(), first.getVideoHeight(), first.getVideoFPS(),
                                              first.getVideoRate(),
                                              screens.stream().map(IRecordingScreenSettings::getEnabled).toList());
+    }
+
+    /**
+     * As recording(), but a running machine also counts as enabled if it
+     * records now without that being saved (see record). Only the machine's
+     * session knows. Either way Main takes no other recording options.
+     */
+    private MachineSettings.Recording liveRecording(IMachine m)
+    {
+        MachineSettings.Recording saved = recording(m);
+        if (saved.enabled() || access(m) != SettingsOptions.Access.RUNNING)
+            return saved;
+        ISession session = mgr.getSessionObject();
+        try
+        {
+            m.lockMachine(session, LockType.Shared);
+        }
+        catch (RuntimeException e)
+        {
+            /* It stopped meanwhile. */
+            return saved;
+        }
+        try
+        {
+            return saved.withEnabled(recordsNow(session.getMachine().getRecordingSettings()));
+        }
+        finally
+        {
+            safeRun(session::unlockMachine);
+        }
     }
 
     /** The host's USB devices, each as a filter that matches only it (as the Qt GUI's "add from device"). */
@@ -1798,9 +2009,11 @@ public final class VBoxClient implements AutoCloseable
 
     /**
      * Applies after - before to a write-locked machine. Order matters for
-     * storage: devices are detached before new ones take their slots.
+     * storage: devices are detached before new ones take their slots. With
+     * undo, the machine runs: see writeRunningMedia.
      */
-    private void writeSettings(IMachine sm, MachineSettings before, MachineSettings after, List<IMedium> created)
+    private void writeSettings(IMachine sm, MachineSettings before, MachineSettings after, List<IMedium> created,
+                               List<Runnable> undo, Set<String> force)
     {
         MachineSettings.General g0 = before.general(), g1 = after.general();
         if (!g0.name().equals(g1.name()))
@@ -1841,8 +2054,7 @@ public final class VBoxClient implements AutoCloseable
             sm.setParavirtProvider(ParavirtProvider.valueOf(s1.paravirt()));
         if (!s0.executionEngine().equals(s1.executionEngine()))
             sm.setVMExecutionEngine(VMExecutionEngine.valueOf(s1.executionEngine()));
-        /* The execution cap and secure boot are set by applySettings: see writeExecutionCap and
-           writeSecureBoot. */
+        /* The execution cap and secure boot are set by applySettings. */
 
         MachineSettings.Display d0 = before.display(), d1 = after.display();
         IGraphicsAdapter gfx = sm.getGraphicsAdapter();
@@ -1856,7 +2068,10 @@ public final class VBoxClient implements AutoCloseable
         if (d0.monitors() != d1.monitors())
             gfx.setMonitorCount(d1.monitors());
 
-        writeStorage(sm, before.storage(), after.storage(), created);
+        if (undo != null)
+            writeRunningMedia(sm, before.storage(), after.storage(), created, undo, force);
+        else
+            writeStorage(sm, before.storage(), after.storage(), created);
 
         MachineSettings.Audio a0 = before.audio(), a1 = after.audio();
         IAudioAdapter audio = sm.getAudioSettings().getAdapter();
@@ -1997,7 +2212,8 @@ public final class VBoxClient implements AutoCloseable
      * Writes the recording settings to every screen, as the Qt GUI does.
      * Only what changed is set: an unset file name stands for Main's default,
      * one per screen. Recording itself is switched last, since Main refuses
-     * option changes to a running machine that is recording.
+     * option changes to a running machine while it is enabled. On a running
+     * machine this only saves the setting; liveSteps starts or stops it.
      */
     private static void writeRecording(IMachine sm, MachineSettings.Recording r0, MachineSettings.Recording r1)
     {
@@ -2030,22 +2246,6 @@ public final class VBoxClient implements AutoCloseable
         }
         if (r0.enabled() != r1.enabled())
             rs.setEnabled(r1.enabled());
-    }
-
-    /**
-     * The execution cap, the one System setting Main changes on a running
-     * machine: it reaches the machine at once, which discardSettings cannot
-     * take back, so with undo (a running machine) the old cap is put back if
-     * the save fails.
-     */
-    private static void writeExecutionCap(IMachine sm, MachineSettings.SystemSettings s0,
-                                          MachineSettings.SystemSettings s1, List<Runnable> undo)
-    {
-        if (s0.executionCap() == s1.executionCap())
-            return;
-        sm.setCPUExecutionCap(s1.executionCap());
-        if (undo != null)
-            undo.add(() -> sm.setCPUExecutionCap(s0.executionCap()));
     }
 
     /**
@@ -2279,6 +2479,38 @@ public final class VBoxClient implements AutoCloseable
                 ctrl.setUseHostIOCache(c1.hostIoCache());
         }
 
+        Map<String, IMedium> fresh = createDisks(after, created);
+
+        for (MachineSettings.Controller c1 : after)
+        {
+            MachineSettings.Controller c0 = c1.isNew() ? null : old.get(c1.originalName());
+            boolean usb = c1.type().equals(StorageControllerType.USB.name());
+            for (MachineSettings.Attachment a1 : c1.attachments())
+            {
+                MachineSettings.Attachment a0 = c0 == null ? null
+                        : c0.attachments().stream().filter(a -> a.sameSlot(a1) && staying(a, c1) == a1)
+                            .findFirst().orElse(null);
+                DeviceType type = DeviceType.valueOf(a1.type());
+                if (a0 == null)
+                    sm.attachDevice(c1.name(), a1.port(), a1.device(), type,
+                                    a1.isNewDisk() ? fresh.get(a1.mediumLocation()) : openMedium(a1, type));
+                else if (!a1.mediumLocation().equals(a0.mediumLocation()))
+                    changeMedium(sm, c1.name(), a1, false);
+
+                /* A device attached now starts with every flag off (USB devices are always hot-pluggable). */
+                if (type == DeviceType.HardDisk && a1.nonRotational() != (a0 != null && a0.nonRotational()))
+                    sm.nonRotationalDevice(c1.name(), a1.port(), a1.device(), a1.nonRotational());
+                if (type == DeviceType.DVD && a1.tempEject() != (a0 != null && a0.tempEject()))
+                    sm.temporaryEjectDevice(c1.name(), a1.port(), a1.device(), a1.tempEject());
+                if (!usb && type != DeviceType.Floppy && a1.hotPluggable() != (a0 != null && a0.hotPluggable()))
+                    sm.setHotPluggableForDevice(c1.name(), a1.port(), a1.device(), a1.hotPluggable());
+            }
+        }
+    }
+
+    /** Creates the new disks in after, adding each to created; returns them by location. */
+    private Map<String, IMedium> createDisks(List<MachineSettings.Controller> after, List<IMedium> created)
+    {
         Map<String, IMedium> fresh = new HashMap<>();
         for (MachineSettings.Controller c1 : after)
             for (MachineSettings.Attachment a : c1.attachments())
@@ -2299,37 +2531,73 @@ public final class VBoxClient implements AutoCloseable
                     }
                     fresh.put(a.mediumLocation(), disk);
                 }
+        return fresh;
+    }
 
+    /**
+     * The Storage page's changes to a running machine that can be taken back:
+     * discs and floppies, which Main changes in the machine at once (so each
+     * adds its opposite to undo), and Live CD/DVD. New disks are created here
+     * too; liveSteps attaches them once everything else is saved.
+     */
+    private void writeRunningMedia(IMachine sm, List<MachineSettings.Controller> before,
+                                   List<MachineSettings.Controller> after, List<IMedium> created,
+                                   List<Runnable> undo, Set<String> force)
+    {
+        /* Not reached from the dialog (SettingsCheck.lockedChanges); Main would refuse these as well. */
+        if (!before.stream().map(c -> c.withAttachments(List.of())).toList()
+                   .equals(after.stream().map(c -> c.withAttachments(List.of())).toList()))
+            throw new VBoxApiException("Storage controllers cannot be changed while the machine runs.",
+                                       VBOX_E_INVALID_VM_STATE, null);
         for (MachineSettings.Controller c1 : after)
-        {
-            MachineSettings.Controller c0 = c1.isNew() ? null : old.get(c1.originalName());
-            boolean usb = c1.type().equals(StorageControllerType.USB.name());
-            for (MachineSettings.Attachment a1 : c1.attachments())
+            for (MachineSettings.Controller c0 : before)
             {
-                MachineSettings.Attachment a0 = c0 == null ? null
-                        : c0.attachments().stream().filter(a -> a.sameSlot(a1) && staying(a, c1) == a1)
-                            .findFirst().orElse(null);
-                DeviceType type = DeviceType.valueOf(a1.type());
-                if (a0 == null)
-                    sm.attachDevice(c1.name(), a1.port(), a1.device(), type,
-                                    a1.isNewDisk() ? fresh.get(a1.mediumLocation()) : openMedium(a1, type));
-                else if (!a1.mediumLocation().equals(a0.mediumLocation()))
+                if (!c0.name().equals(c1.name()))
+                    continue;
+                for (MachineSettings.Attachment a0 : c0.attachments())
                 {
-                    if (a1.mediumLocation().isEmpty())
-                        sm.unmountMedium(c1.name(), a1.port(), a1.device(), false);
-                    else
-                        sm.mountMedium(c1.name(), a1.port(), a1.device(), openMedium(a1, type), false);
+                    MachineSettings.Attachment a1 = staying(a0, c1);
+                    if (a1 == null)
+                        continue;
+                    if (!a1.mediumLocation().equals(a0.mediumLocation()))
+                    {
+                        String drive = driveKey(c1.name(), a1);
+                        try
+                        {
+                            changeMedium(sm, c1.name(), a1, force.contains(drive));
+                        }
+                        catch (VBoxException e)
+                        {
+                            IVirtualBoxErrorInfo info = e.getVirtualBoxErrorInfo();
+                            if (info == null || info.getResultDetail() != VERR_PDM_MEDIA_LOCKED)
+                                throw e;
+                            String disc = a0.mediumLocation().isEmpty() ? "the empty drive" : a0.mediumName();
+                            throw new MediumLockedException(drive, "The guest has locked " + disc + " (" + c1.name()
+                                                            + " port " + a1.port() + ", device " + a1.device()
+                                                            + "), so the disc was not changed.", e.getResultCode(), e);
+                        }
+                        /* Forced: the guest may have locked the new disc already. */
+                        undo.add(() -> changeMedium(sm, c1.name(), a0, true));
+                    }
+                    if (a1.type().equals("DVD") && a1.tempEject() != a0.tempEject())
+                        sm.temporaryEjectDevice(c1.name(), a1.port(), a1.device(), a1.tempEject());
                 }
-
-                /* A device attached now starts with every flag off (USB devices are always hot-pluggable). */
-                if (type == DeviceType.HardDisk && a1.nonRotational() != (a0 != null && a0.nonRotational()))
-                    sm.nonRotationalDevice(c1.name(), a1.port(), a1.device(), a1.nonRotational());
-                if (type == DeviceType.DVD && a1.tempEject() != (a0 != null && a0.tempEject()))
-                    sm.temporaryEjectDevice(c1.name(), a1.port(), a1.device(), a1.tempEject());
-                if (!usb && type != DeviceType.Floppy && a1.hotPluggable() != (a0 != null && a0.hotPluggable()))
-                    sm.setHotPluggableForDevice(c1.name(), a1.port(), a1.device(), a1.hotPluggable());
             }
-        }
+        createDisks(after, created);
+    }
+
+    /** Puts a's medium in its drive, or empties the drive. */
+    private void changeMedium(IMachine sm, String controller, MachineSettings.Attachment a, boolean force)
+    {
+        if (a.mediumLocation().isEmpty())
+            sm.unmountMedium(controller, a.port(), a.device(), force);
+        else
+            sm.mountMedium(controller, a.port(), a.device(), openMedium(a, DeviceType.valueOf(a.type())), force);
+    }
+
+    private static String driveKey(String controller, MachineSettings.Attachment a)
+    {
+        return controller + "@" + a.port() + "." + a.device();
     }
 
     /**

@@ -630,7 +630,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
     /** What is wrong with s, and what it changes that cannot change in the machine's state. */
     private List<String> problems(MachineSettings s)
     {
-        List<String> out = new ArrayList<>(SettingsCheck.lockedChanges(original, s, options.access()));
+        List<String> out = new ArrayList<>(SettingsCheck.lockedChanges(original, s, options.access(),
+                                                                        options.buses()));
         List<String> found = new ArrayList<>(SettingsCheck.problems(s, options, otherNames));
         /* When only some settings can change, what was wrong already when the dialog opened may sit on a
            locked page, where it cannot be put right; Main took it, so it must not block saving the rest. */
@@ -907,8 +908,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         displayTabs.getTabs().addAll(
                 new Tab("Screen", padded(lockedUnless(g, full(), "powered off"))),
                 new Tab("Remote Display", padded(remoteDisplayForm())),
-                new Tab("Recording", padded(lockedUnless(recordingForm(), full() || saved(),
-                                                         "powered off or saved"))));
+                new Tab("Recording", padded(recordingForm())));
         return displayTabs;
     }
 
@@ -972,14 +972,17 @@ final class SettingsDialog extends Dialog<MachineSettings>
         Label perScreen = muted("Each screen gets its own file: VirtualBox adds -screen0.webm, -screen1.webm… to "
                                 + "the name.");
         perScreen.setWrapText(true);
+        perScreen.setMinHeight(Region.USE_PREF_SIZE);
         row(g, 2, "File", new VBox(4, fileRow, perScreen));
         row(g, 3, "Frame size", size);
         row(g, 4, "Frame rate", withNote(recordingFps, "frames a second"));
         row(g, 5, "Video bitrate", withNote(recordingKbps, "kbps"));
         row(g, 6, "Screens", screens);
+        /* Main takes no other options from a running machine while recording is on. */
+        boolean fixed = running() && original.recording().enabled();
         Runnable refresh = () ->
         {
-            boolean on = recordingOn.isSelected();
+            boolean on = recordingOn.isSelected() && !fixed;
             boolean video = !"Audio".equals(recordingMode.getValue());
             for (Node child : g.getChildren())
                 if (child != recordingOn)
@@ -995,6 +998,17 @@ final class SettingsDialog extends Dialog<MachineSettings>
         {
             g.setDisable(true);
             return new VBox(14, muted("This build of VirtualBox cannot record."), g);
+        }
+        if (running())
+        {
+            Label note = muted(fixed
+                               ? "Recording is on. Untick it and save to stop recording; the other options can "
+                                 + "change after that."
+                               : "Recording starts when you save and each time the machine starts, and replaces an "
+                                 + "earlier file. To record only now, use the Machine menu.");
+            note.setWrapText(true);
+            note.setMinHeight(Region.USE_PREF_SIZE);
+            return new VBox(10, g, note);
         }
         return g;
     }
@@ -1047,10 +1061,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
         {
             Object sel = selectedStorage();
             StorageController c = controllerOf(sel);
-            addDvd.setDisable(!full() || c == null || freeSlot(c, "DVD") == null);
-            addFloppy.setDisable(!full() || c == null || freeSlot(c, "Floppy") == null);
-            addDisk.setDisable(!full() || c == null || freeSlot(c, "HardDisk") == null);
-            remove.setDisable(!full() || sel == null);
+            addDvd.setDisable(c == null || freeSlot(c, "DVD") == null);
+            addFloppy.setDisable(c == null || freeSlot(c, "Floppy") == null);
+            addDisk.setDisable(c == null || freeSlot(c, "HardDisk") == null);
+            remove.setDisable(!canRemove(sel));
             remove.setTooltip(new Tooltip(sel instanceof StorageController ? "Remove the controller and its devices"
                                                                            : "Remove the device"));
             showStorageDetails(sel);
@@ -1085,8 +1099,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
         Label note = muted(full() ? "Removing a disk or a controller detaches its disks and keeps their files. "
                                     + "New disks and controllers are made when you save."
-                           : running() ? "While the machine runs, you can change the disc or floppy in a drive, and "
-                                         + "Live CD/DVD. Power it off to change controllers, disks and drives."
+                           : running() ? "While the machine runs, you can change discs and floppies, and add or remove "
+                                         + "hot-pluggable disks and drives on SATA and USB controllers with a free "
+                                         + "port. Stop using a disk in the guest before you remove it. Power the "
+                                         + "machine off to change the rest."
                            : "With a saved state, only Live CD/DVD can change. Power the machine off, or discard "
                              + "its saved state, to change the rest.");
         note.setWrapText(true);
@@ -1798,18 +1814,28 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
     /**
      * The first free {port, device} on c for the type, or null if it has none
-     * or cannot take the type. Looks past the current port count, which
-     * place() raises.
+     * or cannot take the type now. Looks past the current port count, which
+     * place() raises, except on a running machine, whose ports are fixed.
      */
     private int[] freeSlot(StorageController c, String type)
     {
         SettingsOptions.Bus bus = options.buses().get(c.base().bus());
         if (bus == null || !bus.deviceTypes().contains(type))
             return null;
+        if (!full() && !(running() && !type.equals("Floppy")
+                         && SettingsCheck.canHotPlugOn(c.base(), options.buses())))
+            return null;
         for (int[] slot : StorageCheck.slots(bus))
-            if (isFree(c, slot[0], slot[1]))
+            if (isFree(c, slot[0], slot[1]) && (full() || slot[0] < c.base().portCount()))
                 return slot;
         return null;
+    }
+
+    /** Anything when off; a hot-pluggable device while the machine runs. */
+    private boolean canRemove(Object selected)
+    {
+        return full() ? selected != null
+                      : running() && selected instanceof Device d && d.attachment().hotPluggable();
     }
 
     private static boolean isFree(StorageController c, int port, int device)
@@ -1848,8 +1874,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
     }
 
     /** Adds a to c, raising c's port count to reach a's port; returns its row. */
-    private Device place(StorageController c, Attachment a)
+    private Device place(StorageController c, Attachment added)
     {
+        /* As Main marks a device attached to a running machine. */
+        Attachment a = running() ? added.withFlags(added.nonRotational(), true, added.tempEject()) : added;
         if (a.port() >= c.base().portCount())
             c.edit(c.base().name(), c.base().type(), a.port() + 1L, c.base().hostIoCache());
         c.devices().add(a);

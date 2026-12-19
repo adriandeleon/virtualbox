@@ -11,11 +11,16 @@ import javax.imageio.ImageIO;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.scene.Scene;
+import javafx.scene.control.Button;
 import javafx.scene.control.CheckMenuItem;
 import javafx.scene.control.Dialog;
+import javafx.scene.control.DialogPane;
 import javafx.scene.control.MenuBar;
 import javafx.scene.image.PixelReader;
 import javafx.scene.image.WritableImage;
+import javafx.stage.PopupWindow;
+import javafx.stage.Stage;
+import javafx.stage.Window;
 import javafx.util.Duration;
 
 import org.vboxfx.api.HostOnlyInfo;
@@ -236,7 +241,13 @@ public final class DevCapture
             if (scene.lookup(".app-menu-bar") instanceof MenuBar bar && bar.getMenus().size() > 1)
                 bar.getMenus().get(1).show();
         }, 800));
-        steps.add(new Step(() -> System.out.println("vboxfx: menu open"), 4000));
+        steps.add(new Step(() ->
+        {
+            System.out.println("vboxfx: menu open");
+            for (Window w : Window.getWindows())
+                if (w instanceof PopupWindow popup && popup.isShowing())
+                    write(popup.getScene().snapshot(null), prefix + "-menu.png");
+        }, 4000));
         steps.add(new Step(() ->
         {
             closeMenus(view);
@@ -299,6 +310,7 @@ public final class DevCapture
             return;
         }
         System.out.println("vboxfx: storage saving " + after.storage());
+        answerLocked(prefix, 20);
         view.saveSettings(vm, before, after, dialog.access()).whenComplete((v, t) -> Platform.runLater(() ->
         {
             System.out.println("vboxfx: storage save " + (t == null ? "done" : "failed: " + t));
@@ -314,6 +326,24 @@ public final class DevCapture
                 });
             }));
         }));
+    }
+
+    /** If the save asks about a disc the guest has locked, captures the question and answers Force. */
+    private static void answerLocked(String prefix, int tries)
+    {
+        pause(300, () ->
+        {
+            for (Window w : List.copyOf(Window.getWindows()))
+                if (w instanceof Stage stage && "Disc Locked".equals(stage.getTitle())
+                    && stage.getScene().getRoot() instanceof DialogPane pane)
+                {
+                    write(stage.getScene().snapshot(null), prefix + "-storage-locked.png");
+                    ((Button) pane.lookupButton(pane.getButtonTypes().getFirst())).fire();
+                    return;
+                }
+            if (tries > 0)
+                answerLocked(prefix, tries - 1);
+        });
     }
 
     /** Sections to capture; "Display/Recording" is a tab of a section. */

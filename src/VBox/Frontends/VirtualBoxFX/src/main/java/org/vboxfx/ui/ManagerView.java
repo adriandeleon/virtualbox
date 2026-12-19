@@ -1,5 +1,6 @@
 package org.vboxfx.ui;
 
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -70,7 +71,9 @@ import org.vboxfx.api.ExportSpec;
 import org.vboxfx.api.GlobalPreferences;
 import org.vboxfx.api.NewVmSpec;
 import org.vboxfx.api.MachineSettings;
+import org.vboxfx.api.MediumLockedException;
 import org.vboxfx.api.OsTypeInfo;
+import org.vboxfx.api.RecordingState;
 import org.vboxfx.api.SettingsOptions;
 import org.vboxfx.api.SnapshotInfo;
 import org.vboxfx.api.VBoxApiException;
@@ -600,8 +603,97 @@ public final class ManagerView extends BorderPane
                                          SettingsOptions.Access access)
     {
         return run("Saving the settings of " + vm.nameProperty().get(), vm,
-                   p -> client.applySettings(vm.id(), before, after, access))
+                   p -> applySettings(vm, before, after, access, Set.of()))
                 .thenRun(() -> refetch(vm.id()));
+    }
+
+    /** Saves the settings; asks whether to force each disc the guest has locked, as the Qt GUI does. */
+    private CompletableFuture<Void> applySettings(VmItem vm, MachineSettings before, MachineSettings after,
+                                                  SettingsOptions.Access access, Set<String> force)
+    {
+        return client.applySettings(vm.id(), before, after, access, force).exceptionallyCompose(t ->
+        {
+            Throwable cause = t instanceof CompletionException && t.getCause() != null ? t.getCause() : t;
+            if (!(cause instanceof MediumLockedException locked) || force.contains(locked.drive()))
+                return CompletableFuture.failedFuture(t);
+            return CompletableFuture.supplyAsync(() -> forceMediumAlert(vm, locked).showAndWait()
+                                                           .filter(b -> b != ButtonType.CANCEL).isPresent(),
+                                                 Platform::runLater)
+                                    .thenCompose(yes ->
+                                    {
+                                        if (!yes)
+                                            return CompletableFuture.failedFuture(t);
+                                        Set<String> more = new HashSet<>(force);
+                                        more.add(locked.drive());
+                                        return applySettings(vm, before, after, access, more);
+                                    });
+        });
+    }
+
+    /** Asks whether to change a disc the guest has locked; package-private for DevCapture. */
+    Alert forceMediumAlert(VmItem vm, MediumLockedException locked)
+    {
+        ButtonType go = new ButtonType("Force", ButtonBar.ButtonData.OK_DONE);
+        Alert ask = new Alert(Alert.AlertType.CONFIRMATION, "", go, ButtonType.CANCEL);
+        ask.initOwner(getScene().getWindow());
+        ask.setTitle("Disc Locked");
+        ask.setHeaderText("Change the disc in \"" + vm.nameProperty().get() + "\" anyway?");
+        ask.setContentText(locked.getMessage() + "\n\nForce takes the disc out as if by hand: programs in the guest "
+                           + "that are reading it may fail. It is safer to eject the disc in the guest first. With "
+                           + "Cancel, none of the settings are saved.");
+        ask.getDialogPane().lookupButton(go).getStyleClass().add(Styles.DANGER);
+        ask.setGraphic(dialogIcon(Material2OutlinedAL.ALBUM, Styles.DANGER));
+        return ask;
+    }
+
+    /**
+     * Keeps a menu's recording item in step with the machine. The manager
+     * gets no event when recording starts or stops (the machine's console
+     * sends it, not VBoxSVC), so this asks each time the menu opens.
+     */
+    private void updateRecordItem(MenuItem item)
+    {
+        VmItem vm = tree.selectedMachine();
+        item.setText("Start Recording");
+        item.setOnAction(null);
+        item.setDisable(true);
+        if (vm == null || client == null || busy.contains(vm.id()) || !vm.accessibleProperty().get())
+            return;
+        VmState state = vm.stateProperty().get();
+        if (state != VmState.RUNNING && state != VmState.PAUSED)
+            return;
+        client.recordingState(vm.id()).thenAcceptAsync(r ->
+        {
+            if (tree.selectedMachine() != vm)
+                return;
+            item.setText(r.recording() ? "Stop Recording" : "Start Recording");
+            item.setOnAction(e -> toggleRecording(vm, r));
+            item.setDisable(busy.contains(vm.id()));
+        }, Platform::runLater);
+    }
+
+    private void toggleRecording(VmItem vm, RecordingState now)
+    {
+        List<String> old = now.recording() ? List.of()
+                                           : now.files().stream().filter(f -> new File(f).exists()).toList();
+        if (!old.isEmpty())
+        {
+            ButtonType replace = new ButtonType("Replace", ButtonBar.ButtonData.OK_DONE);
+            Alert ask = new Alert(Alert.AlertType.CONFIRMATION, "", replace, ButtonType.CANCEL);
+            ask.initOwner(getScene().getWindow());
+            ask.setTitle("Start Recording");
+            ask.setHeaderText("Replace the earlier recording?");
+            ask.setContentText(String.join("\n", old) + "\n\nRecording overwrites this. To keep it, move it away or "
+                               + "choose another file in Settings, Display, Recording.");
+            ask.getDialogPane().lookupButton(replace).getStyleClass().add(Styles.DANGER);
+            ask.setGraphic(dialogIcon(Material2OutlinedMZ.VIDEOCAM, Styles.DANGER));
+            if (ask.showAndWait().filter(b -> b == replace).isEmpty())
+                return;
+        }
+        String name = vm.nameProperty().get();
+        run(now.recording() ? "Stopping the recording of " + name
+                            : "Starting to record " + name + " to " + String.join(", ", now.files()),
+            vm, p -> client.record(vm.id(), !now.recording()));
     }
 
     /** The machine called name, or null; used by DevCapture. */
@@ -1195,6 +1287,7 @@ public final class ManagerView extends BorderPane
         showLog.setAccelerator(KeyCombination.keyCombination("Shortcut+L"));
         showLog.setOnAction(e -> withLogMachine(this::showLog));
         Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
+        MenuItem record = new MenuItem("Start Recording", Icons.of(Material2OutlinedMZ.VIDEOCAM));
         Menu machine = new Menu("Machine", null,
                                 item("Start", Material2OutlinedMZ.PLAY_ARROW, null, startBtn),
                                 item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, null, acpiBtn),
@@ -1204,6 +1297,7 @@ public final class ManagerView extends BorderPane
                                 item("Settings…", Material2OutlinedMZ.SETTINGS, "Shortcut+S", settingsBtn),
                                 clone,
                                 snapshot,
+                                record,
                                 moveTo,
                                 new SeparatorMenuItem(),
                                 showLog,
@@ -1216,6 +1310,7 @@ public final class ManagerView extends BorderPane
                                   && vm.accessibleProperty().get()));
             clone.setDisable(snapshot.isDisable());
             showLog.setDisable(vm == null || client == null || !vm.accessibleProperty().get());
+            updateRecordItem(record);
             fillMoveMenu(moveTo);
         });
 
@@ -1362,10 +1457,11 @@ public final class ManagerView extends BorderPane
         ungroupItem.setOnAction(e -> { if (selectedGroupNode() != null) ungroup(selectedGroupNode().path()); });
         MenuItem sortItem = new MenuItem("Sort", Icons.of(Material2OutlinedMZ.SORT_BY_ALPHA));
         sortItem.setOnAction(e -> { if (sortTarget() != null) sortGroup(sortTarget()); });
-        List<MenuItem> machineItems = List.of(start, settings, clone, snapshot, moveTo, showLog, remove);
+        MenuItem record = new MenuItem("Start Recording", Icons.of(Material2OutlinedMZ.VIDEOCAM));
+        List<MenuItem> machineItems = List.of(start, settings, clone, snapshot, record, moveTo, showLog, remove);
         List<MenuItem> groupItems = List.of(renameItem, ungroupItem);
-        ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, clone, snapshot, moveTo,
-                                          new SeparatorMenuItem(), showLog, new SeparatorMenuItem(), remove,
+        ContextMenu menu = new ContextMenu(start, new SeparatorMenuItem(), settings, clone, snapshot, record,
+                                          moveTo, new SeparatorMenuItem(), showLog, new SeparatorMenuItem(), remove,
                                           renameItem, ungroupItem, new SeparatorMenuItem(), sortItem);
         menu.setOnShowing(e ->
         {
@@ -1385,6 +1481,7 @@ public final class ManagerView extends BorderPane
             settings.setDisable(settingsBtn.isDisabled());
             remove.setDisable(removeBtn.isDisabled());
             showLog.setDisable(vm == null || client == null || !vm.accessibleProperty().get());
+            updateRecordItem(record);
             fillMoveMenu(moveTo);
         });
         return menu;
