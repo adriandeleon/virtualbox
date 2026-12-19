@@ -119,8 +119,9 @@ struct NvramStore::Data
     Console * const         pParent;
     /** Number of references held to this NVRAM store from the various devices/drivers. */
     volatile uint32_t       cRefs;
-    /** Flag whether the NVRAM data was saved during a save state operation
-     * preventing it from getting written to the backing file. */
+    /** Flag whether the NVRAM data was saved during a save state operation after
+     * which the VM doesn't continue, preventing it from getting written to the
+     * backing file. */
     bool                    fSsmSaved;
 #else
     /** The Machine object owning this NVRAM store. */
@@ -1727,7 +1728,9 @@ DECLCALLBACK(int) NvramStore::i_SsmSaveExec(PPDMDRVINS pDrvIns, PSSMHANDLE pSSM)
         RTMemFree(pvData);
     AssertRCReturn(vrc, vrc);
 
-    pThis->pNvramStore->m->fSsmSaved = true;
+    /* Only a VM which goes away after the save must leave the backing file alone. When it continues (online
+       snapshot) the changes made until it is powered off are not part of the state and have to be written. */
+    pThis->pNvramStore->m->fSsmSaved = pHlp->pfnSSMHandleGetAfter(pSSM) != SSMAFTER_CONTINUE;
     return pHlp->pfnSSMPutU32(pSSM, UINT32_MAX); /* sanity/terminator */
 }
 
