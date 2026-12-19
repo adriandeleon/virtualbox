@@ -911,7 +911,7 @@ HRESULT HostUSBDeviceFilter::init(Host *aParent,
     hrc = i_usbFilterFieldSetter(USBFILTERIDX_MANUFACTURER_STR, data.strManufacturer);
     if (FAILED(hrc)) return hrc;
 
-    hrc = i_usbFilterFieldSetter(USBFILTERIDX_PRODUCT_ID, data.strProduct);
+    hrc = i_usbFilterFieldSetter(USBFILTERIDX_PRODUCT_STR, data.strProduct);
     if (FAILED(hrc)) return hrc;
 
     hrc = i_usbFilterFieldSetter(USBFILTERIDX_SERIAL_NUMBER_STR, data.strSerialNumber);
