@@ -1967,6 +1967,27 @@ int vbsfQueryFileInfo(SHFLCLIENTDATA *pClient, SHFLROOT root, SHFLHANDLE Handle,
     return rc;
 }
 
+#ifdef RT_OS_WINDOWS
+/**
+ * Adds the current DOS attributes of a file or directory to a mode change
+ * that carries only UNIX permission bits.
+ *
+ * The read-only attribute is the one DOS attribute the UNIX bits do say
+ * something about, so it is taken from the write bits instead.
+ *
+ * @returns The mode to set.
+ * @param   fMode       The requested mode, UNIX bits only.
+ * @param   fCurMode    The current mode of the file or directory.
+ */
+static RTFMODE vbsfMergeDosAttributes(RTFMODE fMode, RTFMODE fCurMode)
+{
+    fMode |= fCurMode & RTFS_DOS_MASK & ~(RTFS_DOS_READONLY | RTFS_DOS_NT_NORMAL);
+    if (!(fMode & (RTFS_UNIX_IWUSR | RTFS_UNIX_IWGRP | RTFS_UNIX_IWOTH)))
+        fMode |= RTFS_DOS_READONLY;
+    return fMode;
+}
+#endif
+
 static int vbsfSetFileInfo(SHFLCLIENTDATA *pClient, SHFLROOT root, SHFLHANDLE Handle, uint32_t flags,
                            uint32_t *pcbBuffer, uint8_t *pBuffer)
 {
@@ -2046,6 +2067,22 @@ static int vbsfSetFileInfo(SHFLCLIENTDATA *pClient, SHFLROOT root, SHFLHANDLE Ha
         if (pSFDEntry->Attr.fMode)
         {
             RTFMODE fMode = pSFDEntry->Attr.fMode;
+
+#ifdef RT_OS_WINDOWS
+            /* Guests that only know UNIX permissions (e.g. a chmod in a Linux guest)
+               pass no DOS attributes.  Keep the current ones then, as otherwise the
+               archive, hidden, system and other attributes would all get cleared. */
+            if (   (fMode & RTFS_UNIX_MASK)
+                && !(fMode & RTFS_DOS_MASK))
+            {
+                RTFSOBJINFO CurInfo;
+                int rc2 = type == SHFL_HF_TYPE_FILE
+                        ? RTFileQueryInfo(pHandle->file.Handle, &CurInfo, RTFSOBJATTRADD_NOTHING)
+                        : RTDirQueryInfo(pHandle->dir.Handle, &CurInfo, RTFSOBJATTRADD_NOTHING);
+                if (RT_SUCCESS(rc2))
+                    fMode = vbsfMergeDosAttributes(fMode, CurInfo.Attr.fMode);
+            }
+#endif
 
             if (type == SHFL_HF_TYPE_FILE)
             {
