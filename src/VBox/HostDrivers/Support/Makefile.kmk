@@ -553,12 +553,13 @@ if1of ($(KBUILD_TARGET), linux solaris)
  SUPR3HardenedStatic_DEFS.solaris += \
  	SUP_HARDENED_WITH_DLMOPEN
  SUPR3HardenedStatic_DEFS.asan    += SUP_HARDENED_WITHOUT_DLOPEN_PATCHING
+ # The dlopen/dlmopen patching (and its assembly helpers) is x86/AMD64 only.
+ SUPR3HardenedStatic_DEFS.arm64   += SUP_HARDENED_WITHOUT_DLOPEN_PATCHING
 
  SUPR3HardenedStatic_INCS += $(VBOX_PATH_RUNTIME_SRC)/include
 
  SUPR3HardenedStatic_SOURCES += \
  	posix/SUPR3HardenedMain-posix.cpp \
- 	posix/SUPR3HardenedMainA-posix.asm \
  	\
  	$(VBOX_PATH_RUNTIME_SRC)/common/misc/RTAssertMsg1Weak.cpp \
  	$(VBOX_PATH_RUNTIME_SRC)/common/misc/RTAssertMsg2.cpp \
@@ -571,6 +572,8 @@ if1of ($(KBUILD_TARGET), linux solaris)
  	../../Disassembler/DisasmTables-x86-amd64.cpp \
  	../../Disassembler/DisasmTablesX64.cpp \
  	../../Disassembler/DisasmMisc.cpp
+ SUPR3HardenedStatic_SOURCES.x86   += posix/SUPR3HardenedMainA-posix.asm
+ SUPR3HardenedStatic_SOURCES.amd64 += posix/SUPR3HardenedMainA-posix.asm
 endif
 
 SUPR3HardenedMain.cpp_DEFS = VBOX_SVN_REV=$(VBOX_SVN_REV)
