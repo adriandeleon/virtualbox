@@ -166,6 +166,51 @@ void vmsvga3dSurfaceFreeMipLevels(PVMSVGA3DSURFACE pSurface)
 }
 
 
+/**
+ * Allocates system memory for a buffer surface, which has no data on the host yet, and
+ * initializes the memory from the MOB which is bound to the surface.
+ *
+ * The bound MOB holds the content of a guest backed surface until the surface is updated. The guest
+ * does not have to send an update command for the data which it wrote before it bound the surface.
+ * In particular the Linux guest driver does not do this for persistently mapped (coherent) buffers.
+ *
+ * @returns VBox status code.
+ * @param   pThisCC     The VGA/VMSVGA state for ring-3.
+ * @param   pSurface    The surface, must be a SVGA3D_BUFFER without surface data.
+ */
+int vmsvga3dSurfaceInitBufferFromMob(PVGASTATECC pThisCC, PVMSVGA3DSURFACE pSurface)
+{
+    AssertReturn(pSurface->format == SVGA3D_BUFFER, VERR_INVALID_PARAMETER);
+
+    int rc = vmsvga3dSurfaceAllocMipLevels(pSurface);
+    AssertRCReturn(rc, rc);
+
+    /* The buffer stays zeroed if it is not a guest backed surface or if there is no MOB. */
+    PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
+    if (VMSVGA_IS_GBO_CREATED(&pSvgaR3State->aGboOTables[SVGA_OTABLE_SURFACE]))
+    {
+        SVGAOTableSurfaceEntry entrySurface;
+        rc = vmsvgaR3OTableReadSurface(pSvgaR3State, pSurface->id, &entrySurface);
+        if (RT_SUCCESS(rc))
+        {
+            PVMSVGAMOB const pMob = vmsvgaR3MobGet(pSvgaR3State, entrySurface.mobid);
+            if (pMob)
+            {
+                PVMSVGA3DMIPMAPLEVEL const pMipLevel = &pSurface->paMipmapLevels[0];
+                uint32_t const cbData = RT_MIN(pMipLevel->cbSurface, vmsvgaR3MobSize(pMob));
+                if (cbData)
+                {
+                    rc = vmsvgaR3MobRead(pSvgaR3State, pMob, 0, pMipLevel->pSurfaceData, cbData);
+                    AssertRC(rc);
+                }
+                LogFunc(("sid = %u, mobid = %u, %u bytes\n", pSurface->id, entrySurface.mobid, cbData));
+            }
+        }
+    }
+    return VINF_SUCCESS;
+}
+
+
 static void vmsvga3dSurfaceOnMemoryReserved(PVMSVGA3DSTATE p3dState, PVMSVGA3DSURFACE pSurface)
 {
     if (!pSurface->fAccounted)
@@ -1970,7 +2015,13 @@ int vmsvga3dSurfaceMap(PVGASTATECC pThisCC, SVGA3dSurfaceImageId const *pImage, 
 
     if (!pMipLevel->pSurfaceData)
     {
-        rc = vmsvga3dSurfaceAllocMipLevels(pSurface);
+        /* The current data matters unless the caller is going to overwrite the entire buffer. */
+        if (   pSurface->format == SVGA3D_BUFFER
+            && (   enmMapType != VMSVGA3D_SURFACE_MAP_WRITE_DISCARD
+                || !vmsvga3dIsEntireImage(pThisCC, pImage, pBox)))
+            rc = vmsvga3dSurfaceInitBufferFromMob(pThisCC, pSurface);
+        else
+            rc = vmsvga3dSurfaceAllocMipLevels(pSurface);
         AssertRCReturn(rc, rc);
     }
 
