@@ -1752,7 +1752,9 @@ ipcDConnectService::DeserializeInterfaceParamBits(PtrBits bits, PRUint32 peer,
     // make sure we've been sent a valid wrapper
     if (!CheckInstanceAndAddRef(wrapper, peer))
     {
-      NS_NOTREACHED("instance wrapper not found");
+      // the client may have been disconnected meanwhile (see ipcDConnectService::OnRelease())
+      Log(("ipcDConnectService::DeserializeInterfaceParamBits: WARNING: instance wrapper %p for peer %d not found\n",
+           wrapper, peer));
       return NS_ERROR_INVALID_ARG;
     }
     obj = wrapper->RealInstance();
@@ -2203,7 +2205,8 @@ ipcDConnectService::DeserializeException(PIPCMSGREADER pMsgReader,
     }
     else
     {
-      NS_NOTREACHED("instance wrapper not found");
+      // the client may have been disconnected meanwhile (see ipcDConnectService::OnRelease())
+      Log(("ipcDConnectService::DeserializeException: WARNING: instance wrapper %p for peer %d not found\n", wrapper, peer));
       rv = NS_ERROR_INVALID_ARG;
     }
   }
@@ -3499,7 +3502,8 @@ ipcDConnectService::OnSetup(PRUint32 peer, const DConnectSetup *setup, PRUint32 
       // make sure we've been sent a valid wrapper
       if (!CheckInstanceAndAddRef(QIinstance, peer))
       {
-        NS_NOTREACHED("instance wrapper not found");
+        // the client may have been disconnected meanwhile (see ipcDConnectService::OnRelease())
+        Log(("ipcDConnectService::OnSetup: WARNING: instance wrapper %p for peer %d not found\n", QIinstance, peer));
         rv = NS_ERROR_INVALID_ARG;
       }
       else
@@ -3699,7 +3703,8 @@ ipcDConnectService::OnInvoke(PRUint32 peer, const DConnectInvoke *invoke, PRUint
   // make sure we've been sent a valid wrapper
   if (!CheckInstanceAndAddRef(wrapper, peer))
   {
-    NS_NOTREACHED("instance wrapper not found");
+    // the client may have been disconnected meanwhile (see ipcDConnectService::OnRelease())
+    Log(("ipcDConnectService::OnInvoke: WARNING: instance wrapper %p for peer %d not found\n", wrapper, peer));
     wrapper = nsnull;
     rv = NS_ERROR_INVALID_ARG;
     goto end;

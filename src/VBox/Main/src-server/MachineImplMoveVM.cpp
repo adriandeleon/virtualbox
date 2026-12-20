@@ -524,7 +524,7 @@ HRESULT MachineMoveVM::init()
 
     /* save all VM data */
     m_pMachine->i_setModified(Machine::IsModified_MachineData);
-    hrc = m_pMachine->SaveSettings();
+    hrc = m_pMachine->i_saveAllSettings(true /* fMoveTask */);
     if (FAILED(hrc))
         return hrc;
 
@@ -603,6 +603,7 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
         if (FAILED(hrc))
         {
             taskMoveVM->m_result = hrc;
+            machine->i_moveDone();
             if (!taskMoveVM->m_pProgress.isNull())
                 taskMoveVM->m_pProgress->i_notifyComplete(taskMoveVM->m_result);
             return;
@@ -904,7 +905,7 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
         }
 
         /* save all VM data */
-        hrc = machine->SaveSettings();
+        hrc = machine->i_saveAllSettings(true /* fMoveTask */);
         if (FAILED(hrc))
             throw hrc;
 
@@ -1028,7 +1029,7 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
             {
                 AutoWriteLock  srcLock(machine COMMA_LOCKVAL_SRC_POS);
                 srcLock.release();
-                hrc = machine->SaveSettings();
+                hrc = machine->i_saveAllSettings(true /* fMoveTask */);
                 if (FAILED(hrc))
                 {
                     Log2(("Rollback scenario: can't save machine settings.\n"));
@@ -1114,6 +1115,9 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
             && RTDirExists(taskMoveVM->m_vmFolders[VBox_MachineFolder].c_str()))
             RTDirRemove(taskMoveVM->m_vmFolders[VBox_MachineFolder].c_str());
     }
+
+    /* Before completing the progress object, as clients may go on at once then. */
+    machine->i_moveDone();
 
     if (!taskMoveVM->m_pProgress.isNull())
         taskMoveVM->m_pProgress->i_notifyComplete(taskMoveVM->m_result);

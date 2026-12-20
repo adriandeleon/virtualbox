@@ -105,6 +105,9 @@ struct MachineCloneVMPrivate
 
         HRESULT hrc = pTask->q_ptr->run();
 
+        /* Before completing the progress object, as clients may go on at once then. */
+        pTask->p->i_cloneDone();
+
         pTask->pProgress->i_notifyComplete(hrc);
 
         pTask->q_ptr->destroy();
@@ -1056,7 +1059,7 @@ HRESULT MachineCloneVM::start(IProgress **pProgress)
         int vrc = d->startWorker();
 
         if (RT_FAILURE(vrc))
-            p->setErrorBoth(VBOX_E_IPRT_ERROR, vrc, tr("Could not create machine clone thread (%Rrc)"), vrc);
+            throw p->setErrorBoth(VBOX_E_IPRT_ERROR, vrc, tr("Could not create machine clone thread (%Rrc)"), vrc);
     }
     catch (HRESULT hrcXcpt)
     {

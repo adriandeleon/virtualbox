@@ -378,7 +378,8 @@ HRESULT Snapshot::getName(com::Utf8Str &aName)
 }
 
 /**
- *  @note Locks this object for writing, then calls Machine::onSnapshotChange()
+ *  @note Locks the machine for reading, then this object for writing, then calls
+ *  Machine::onSnapshotChange()
  *  (see its lock requirements).
  */
 HRESULT Snapshot::setName(const com::Utf8Str &aName)
@@ -391,6 +392,14 @@ HRESULT Snapshot::setName(const com::Utf8Str &aName)
 
     if (!test.isZero() && test.isValid())
         return setError(E_INVALIDARG, tr("A machine cannot have a UUID as its name"));
+
+    /* The new settings file could end up without the change. */
+    {
+        AutoReadLock mlock(m->pMachine COMMA_LOCKVAL_SRC_POS);
+        hrc = m->pMachine->i_checkNotMoving();
+        if (FAILED(hrc))
+            return hrc;
+    }
 
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
@@ -414,6 +423,14 @@ HRESULT Snapshot::getDescription(com::Utf8Str &aDescription)
 HRESULT Snapshot::setDescription(const com::Utf8Str &aDescription)
 {
     HRESULT hrc = S_OK;
+
+    /* The new settings file could end up without the change. */
+    {
+        AutoReadLock mlock(m->pMachine COMMA_LOCKVAL_SRC_POS);
+        hrc = m->pMachine->i_checkNotMoving();
+        if (FAILED(hrc))
+            return hrc;
+    }
 
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
     if (m->strDescription != aDescription)
