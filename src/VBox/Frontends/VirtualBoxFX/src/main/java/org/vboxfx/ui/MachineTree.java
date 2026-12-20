@@ -19,6 +19,9 @@ import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.DataFormat;
 import javafx.scene.input.DragEvent;
 import javafx.scene.input.Dragboard;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
@@ -67,6 +70,7 @@ final class MachineTree extends TreeView<Object>
     private static final PseudoClass DROP_AFTER = PseudoClass.getPseudoClass("drop-after");
 
     private DropHandler dropHandler;
+    private Runnable activated = () -> {};
     /** The row being dragged, while a drag started in this tree is going on. */
     private TreeItem<Object> dragging;
 
@@ -92,6 +96,19 @@ final class MachineTree extends TreeView<Object>
         setCellFactory(tv -> new MachineTreeCell());
         model.items().addListener((ListChangeListener<VmItem>) c -> onModelChanged());
         setRoot(new TreeItem<>(new GroupNode("/", "", 0)));
+        addEventFilter(KeyEvent.KEY_PRESSED, e ->
+        {
+            if (e.getCode() != KeyCode.ENTER || e.isShortcutDown() || e.isAltDown() || selectedMachine() == null)
+                return;
+            activated.run();
+            e.consume();
+        });
+    }
+
+    /** Runs action when the selected machine is double-clicked, or Enter is pressed on it. */
+    void setOnMachineActivated(Runnable action)
+    {
+        activated = action;
     }
 
     void setDefinitions(GroupDefinitions definitions)
@@ -545,6 +562,11 @@ final class MachineTree extends TreeView<Object>
             groupBox = new HBox(8, folder, groupName, groupCount);
             groupBox.getStyleClass().add("group-cell");
 
+            setOnMouseClicked(e ->
+            {
+                if (e.getButton() == MouseButton.PRIMARY && e.getClickCount() == 2 && getItem() instanceof VmItem)
+                    activated.run();
+            });
             setOnDragDetected(e ->
             {
                 startDrag(this);

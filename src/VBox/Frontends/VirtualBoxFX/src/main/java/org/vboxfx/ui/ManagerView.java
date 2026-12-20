@@ -83,6 +83,7 @@ import org.vboxfx.api.VBoxClient;
 import org.vboxfx.api.VmEvent;
 import org.vboxfx.api.VmState;
 import org.vboxfx.model.FolderCommand;
+import org.vboxfx.model.DetailsLayout;
 import org.vboxfx.model.GroupDefinitions;
 import org.vboxfx.model.GroupDefinitions.Child;
 import org.vboxfx.model.GroupMoves;
@@ -100,7 +101,7 @@ public final class ManagerView extends BorderPane
     private final VmListModel model = new VmListModel();
     private final MachineTree tree = new MachineTree(model);
     private final atlantafx.base.controls.CustomTextField search = new atlantafx.base.controls.CustomTextField();
-    private final DetailsPane details = new DetailsPane();
+    private final DetailsPane details;
     private final SnapshotsPane snapshots;
     private final OperationsPane operations = new OperationsPane();
     private final Set<String> busy = new HashSet<>();
@@ -190,9 +191,20 @@ public final class ManagerView extends BorderPane
             }
         });
 
+        details = new DetailsPane(() -> client, new DetailsPane.Actions()
+        {
+            @Override public void openSettings(VmItem vm, String page)
+            {
+                if (!settingsBtn.isDisabled())
+                    ManagerView.this.openSettings(vm, page);
+            }
+            @Override public void store(String key, String value) { storeDetails(key, value); }
+        });
+
         tree.setMinWidth(250);
         tree.getSelectionModel().selectedItemProperty().subscribe(i -> onSelection());
         tree.setContextMenu(buildContextMenu());
+        tree.setOnMachineActivated(startBtn::fire);
         tree.setDropHandler(new MachineTree.DropHandler()
         {
             @Override public boolean canDrag(Object item) { return canMove(item); }
@@ -221,6 +233,7 @@ public final class ManagerView extends BorderPane
 
         Tab detailsTab = new Tab("Details", details);
         detailsTab.setGraphic(Icons.of(Material2OutlinedAL.INFO));
+        detailsTab.selectedProperty().subscribe(details::setTabSelected);
         Tab snapshotsTab = new Tab("Snapshots", snapshots);
         snapshotsTab.setGraphic(Icons.of(Material2OutlinedMZ.PHOTO_CAMERA));
         TabPane tabs = new TabPane(detailsTab, snapshotsTab);
@@ -293,6 +306,8 @@ public final class ManagerView extends BorderPane
                 {
                     definitionsLoaded = true;
                     tree.setDefinitions(GroupDefinitions.parse(extra));
+                    details.setLayout(DetailsLayout.parse(extra.get(DetailsLayout.KEY)));
+                    details.setInterval(DetailsLayout.interval(extra.get(DetailsLayout.INTERVAL_KEY)));
                     lastItemStored = extra.get(GroupDefinitions.LAST_ITEM_KEY);
                     if (!tree.select(lastItemStored))
                         tree.selectFirstMachine();
@@ -376,6 +391,10 @@ public final class ManagerView extends BorderPane
                 if (x.key().startsWith(GroupDefinitions.KEY_PREFIX) && client != null)
                     client.globalExtraData(GroupDefinitions.KEY_PREFIX)
                           .thenAcceptAsync(m -> tree.setDefinitions(GroupDefinitions.parse(m)), Platform::runLater);
+                if (x.machineId().isEmpty() && x.key().equals(DetailsLayout.KEY))
+                    details.setLayout(DetailsLayout.parse(x.value()));
+                if (x.machineId().isEmpty() && x.key().equals(DetailsLayout.INTERVAL_KEY))
+                    details.setInterval(DetailsLayout.interval(x.value()));
             }
         }
         updateActions();
@@ -393,6 +412,17 @@ public final class ManagerView extends BorderPane
             details.show(null);
         snapshots.show(vm);
         updateActions();
+    }
+
+    /** Keeps how the details are shown, where the Qt manager keeps it too. */
+    private void storeDetails(String key, String value)
+    {
+        if (client != null)
+            client.setGlobalExtraData(Map.of(key, value)).whenComplete((v, t) ->
+            {
+                if (t != null)
+                    Platform.runLater(() -> operations.start("Saving how the details are shown").fail(describe(t)));
+            });
     }
 
     private void refetch(String id)
@@ -744,6 +774,12 @@ public final class ManagerView extends BorderPane
 
     private void openSettings(VmItem vm)
     {
+        openSettings(vm, null);
+    }
+
+    /** Opens the settings, on a page of them if page is not null. */
+    private void openSettings(VmItem vm, String page)
+    {
         String name = vm.nameProperty().get();
         prepareSettingsDialog(vm).whenComplete((dialog, t) -> Platform.runLater(() ->
         {
@@ -753,6 +789,8 @@ public final class ManagerView extends BorderPane
                 activityToggle.setSelected(true);
                 return;
             }
+            if (page != null)
+                dialog.showSection(page);
             MachineSettings before = dialog.original();
             dialog.showAndWait().filter(after -> !after.equals(before))
                   .ifPresent(after -> saveSettings(vm, before, after, dialog.access()));
@@ -1407,6 +1445,8 @@ public final class ManagerView extends BorderPane
             case "folder" -> folderBtn.fire();
             case "move" -> moveVm(tree.selectedMachine(), arg);
             case "add" -> addMachine(arg);
+            case "details" -> System.out.println("vboxfx: layout " + details.opForCapture(arg));
+            case "preview" -> System.out.println("vboxfx: preview " + details.previewForCapture());
             default -> throw new IllegalArgumentException(op);
         }
     }

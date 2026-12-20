@@ -62,6 +62,17 @@ public enum VmState
         return this == RUNNING || this == PAUSED;
     }
 
+    public boolean isPaused()
+    {
+        return this == PAUSED;
+    }
+
+    /** On its way to another state. */
+    public boolean isBusy()
+    {
+        return kind == Kind.BUSY;
+    }
+
     /** Maps the generated enum by name, so new or renamed Main states degrade to "Busy". */
     static VmState fromMain(String name)
     {

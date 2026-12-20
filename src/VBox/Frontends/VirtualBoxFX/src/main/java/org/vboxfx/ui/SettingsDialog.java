@@ -79,6 +79,7 @@ import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.SettingsOptions;
 import org.vboxfx.api.VBoxClient;
 import org.vboxfx.model.SettingsCheck;
+import org.vboxfx.model.SettingLabels;
 import org.vboxfx.model.StorageCheck;
 
 /**
@@ -93,51 +94,21 @@ import org.vboxfx.model.StorageCheck;
  */
 final class SettingsDialog extends Dialog<MachineSettings>
 {
-    private static final Map<String, String> FIRMWARE = labels("BIOS", "BIOS", "EFI", "EFI", "EFI32", "EFI (32-bit)",
-                                                               "EFI64", "EFI (64-bit)", "EFIDUAL", "EFI (dual)");
-    private static final Map<String, String> BOOT = labels("Null", "—", "Floppy", "Floppy", "DVD", "Optical",
-                                                           "HardDisk", "Hard Disk", "Network", "Network");
-    private static final Map<String, String> TPM = labels("None", "None", "v1_2", "TPM 1.2", "v2_0", "TPM 2.0",
-                                                          "Host", "Host TPM", "Swtpm", "Software TPM");
-    private static final Map<String, String> CHIPSET = labels("PIIX3", "PIIX3", "ICH9", "ICH9",
-                                                              "ARMv8Virtual", "ARMv8 Virtual");
     private static final Map<String, String> POINTING = labels(
             "PS2Mouse", "PS/2 Mouse", "USBMouse", "USB Mouse", "USBTablet", "USB Tablet",
             "ComboMouse", "PS/2 and USB Mouse", "USBMultiTouch", "USB Multi-Touch Tablet",
             "USBMultiTouchScreenPlusPad", "USB Multi-Touch Screen and Pad");
-    private static final Map<String, String> PARAVIRT = labels("None", "None", "Default", "Default",
-                                                               "Legacy", "Legacy", "Minimal", "Minimal",
-                                                               "HyperV", "Hyper-V", "KVM", "KVM");
     private static final Map<String, String> ENGINES = labels(
             "Default", "Default", "HwVirt", "Hardware virtualization (VT-x/AMD-V)",
             "NativeApi", "Native API (the host's hypervisor, such as KVM)", "Interpreter", "Interpreter",
             "Recompiler", "Recompiler");
-    private static final Map<String, String> AUDIO = labels("AC97", "ICH AC97", "SB16", "SoundBlaster 16",
-                                                            "HDA", "Intel HD Audio", "VirtioSound", "Virtio Sound");
-    private static final Map<String, String> ATTACH = labels("Null", "Not attached", "NAT", "NAT",
-                                                             "Bridged", "Bridged Adapter",
-                                                             "Internal", "Internal Network",
-                                                             "HostOnly", "Host-only Adapter",
-                                                             "NATNetwork", "NAT Network",
-                                                             "HostOnlyNetwork", "Host-only Network",
-                                                             "Generic", "Generic Driver", "Cloud", "Cloud Network");
-    private static final Map<String, String> NIC = labels(
-            "Am79C970A", "PCnet-PCI II (Am79C970A)", "Am79C973", "PCnet-FAST III (Am79C973)",
-            "I82540EM", "Intel PRO/1000 MT Desktop (82540EM)", "I82543GC", "Intel PRO/1000 T Server (82543GC)",
-            "I82545EM", "Intel PRO/1000 MT Server (82545EM)", "I82583V", "Intel 82583V", "I82574", "Intel 82574L",
-            "Virtio", "Paravirtualized Network (virtio-net)", "UsbNet", "USB Network");
     private static final Map<String, String> SHARING = labels("Disabled", "Disabled", "HostToGuest", "Host to guest",
                                                               "GuestToHost", "Guest to host",
                                                               "Bidirectional", "Bidirectional");
-    private static final Map<String, String> USB = labels("None", "No USB controller", "OHCI", "USB 1.1 (OHCI)",
-                                                          "EHCI", "USB 2.0 (OHCI + EHCI)", "XHCI", "USB 3.0 (xHCI)");
     /** Attachment types the user can pick; Generic and Cloud are shown only if already set. */
     private static final List<String> PROMISC_POLICIES = List.of("Deny", "AllowNetwork", "AllowAll");
     private static final Map<String, String> PROMISC = labels("Deny", "Deny", "AllowNetwork", "Allow VMs",
                                                               "AllowAll", "Allow All");
-    private static final Map<String, String> PORT_MODES = labels("Disconnected", "Disconnected", "HostPipe", "Host pipe",
-                                                                 "HostDevice", "Host device", "RawFile", "Raw file",
-                                                                 "TCP", "TCP");
     private static final Map<String, String> AUTH = labels("Null", "None", "External", "External (host)",
                                                            "Guest", "Guest");
     private static final Map<String, String> RECORDING_MODES = labels("VideoAudio", "Video and audio",
@@ -147,10 +118,6 @@ final class SettingsDialog extends Dialog<MachineSettings>
     /** The standard COM ports (IRQ, I/O port), as the Qt GUI offers them. */
     private static final List<long[]> COM_PORTS = List.of(new long[] { 4, 0x3F8 }, new long[] { 3, 0x2F8 },
                                                           new long[] { 4, 0x3E8 }, new long[] { 3, 0x2E8 });
-    private static final Map<String, String> CONTROLLER_TYPES = labels(
-            "PIIX3", "IDE (PIIX3)", "PIIX4", "IDE (PIIX4)", "ICH6", "IDE (ICH6)", "IntelAhci", "SATA (AHCI)",
-            "LsiLogic", "SCSI (LsiLogic)", "BusLogic", "SCSI (BusLogic)", "LsiLogicSas", "SAS (LsiLogic SAS)",
-            "I82078", "Floppy (I82078)", "USB", "USB", "NVMe", "NVMe", "VirtioSCSI", "virtio-scsi");
     /** The order buses are offered in the Add Controller menu. */
     private static final List<String> BUS_ORDER = List.of("IDE", "SATA", "SCSI", "SAS", "PCIe", "VirtioSCSI", "USB",
                                                           "Floppy");
@@ -295,23 +262,23 @@ final class SettingsDialog extends Dialog<MachineSettings>
         MachineSettings.SystemSettings sys = settings.system();
         memory = intSpinner(options.minMemoryMb(), options.maxMemoryMb(), sys.memoryMb(), 128);
         cpus = intSpinner(options.minCpus(), options.maxCpus(), sys.cpus(), 1);
-        firmware = choice(options.firmwareTypes(), FIRMWARE, sys.firmware());
+        firmware = choice(options.firmwareTypes(), SettingLabels.FIRMWARE, sys.firmware());
         for (String device : sys.bootOrder())
         {
-            ComboBox<String> c = choice(options.bootDevices(), BOOT, device);
+            ComboBox<String> c = choice(options.bootDevices(), SettingLabels.BOOT, device);
             c.setPrefWidth(120);
             boot.add(c);
         }
-        tpm = choice(options.tpmTypes(), TPM, sys.tpm());
+        tpm = choice(options.tpmTypes(), SettingLabels.TPM, sys.tpm());
         utc.setSelected(sys.rtcUseUtc());
-        chipset = choice(options.chipsets(), CHIPSET, sys.chipset());
+        chipset = choice(options.chipsets(), SettingLabels.CHIPSET, sys.chipset());
         pointing = choice(options.pointingDevices(), POINTING, sys.pointingDevice());
         ioApic.setSelected(sys.ioApic());
         secureBoot.setSelected(sys.secureBoot());
         executionCap = intSpinner(1, 100, sys.executionCap(), 10);
         pae.setSelected(sys.pae());
         nestedHwVirt.setSelected(sys.nestedHwVirt());
-        paravirt = choice(options.paravirtProviders(), PARAVIRT, sys.paravirt());
+        paravirt = choice(options.paravirtProviders(), SettingLabels.PARAVIRT, sys.paravirt());
         nestedPaging.setSelected(sys.nestedPaging());
         engine = choice(options.executionEngines(), ENGINES, sys.executionEngine());
 
@@ -323,7 +290,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
         MachineSettings.Audio a = settings.audio();
         audioOn.setSelected(a.enabled());
-        audioController = choice(options.audioControllers(), AUDIO, a.controller());
+        audioController = choice(options.audioControllers(), SettingLabels.AUDIO, a.controller());
         audioOut.setSelected(a.output());
         audioIn.setSelected(a.input());
 
@@ -641,7 +608,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return out;
     }
 
-    /** Shows the named section; used by DevCapture. */
+    /** Shows the named section, or "section/tab". */
     void showSection(String section)
     {
         String[] parts = section.split("/", 2);
@@ -1034,7 +1001,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 continue;
             for (String type : b.controllerTypes())
             {
-                MenuItem item = new MenuItem(CONTROLLER_TYPES.getOrDefault(type, type));
+                MenuItem item = new MenuItem(SettingLabels.CONTROLLER_TYPES.getOrDefault(type, type));
                 item.setUserData(bus);
                 item.setOnAction(e -> addController(bus, type));
                 addController.getItems().add(item);
@@ -1144,10 +1111,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
             List<String> kinds = new ArrayList<>(PICKABLE);
             if (!options.hostOnlyNetworks().isEmpty())
                 kinds.add("HostOnlyNetwork");
-            ComboBox<String> attachment = choice(kinds, ATTACH, a.attachment());
+            ComboBox<String> attachment = choice(kinds, SettingLabels.ATTACH, a.attachment());
             ComboBox<String> network = new ComboBox<>();
             network.setMaxWidth(Double.MAX_VALUE);
-            ComboBox<String> type = choice(options.networkAdapterTypes(), NIC, a.adapterType());
+            ComboBox<String> type = choice(options.networkAdapterTypes(), SettingLabels.NIC, a.adapterType());
             TextField mac = new TextField(a.mac());
             mac.setPrefColumnCount(14);
             Button regenerate = new Button(null, Icons.of(Material2OutlinedAL.AUTORENEW));
@@ -1414,7 +1381,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         VBox controllers = new VBox(10);
         for (String type : options.usbControllers())
         {
-            RadioButton r = new RadioButton(USB.getOrDefault(type, type));
+            RadioButton r = new RadioButton(SettingLabels.USB.getOrDefault(type, type));
             r.setUserData(type);
             r.setToggleGroup(usb);
             r.setSelected(type.equals(current));
@@ -1612,7 +1579,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
             irq.setPrefColumnCount(4);
             TextField io = new TextField(hex(p.ioAddress()));
             io.setPrefColumnCount(7);
-            ComboBox<String> mode = choice(options.portModes(), PORT_MODES, p.hostMode());
+            ComboBox<String> mode = choice(options.portModes(), SettingLabels.PORT_MODES, p.hostMode());
             CheckBox connect = new CheckBox("Connect to an existing pipe or socket");
             connect.setSelected(!p.server());
             TextField path = new TextField(p.path());
@@ -1964,7 +1931,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         Controller base = c.base();
         SettingsOptions.Bus bus = options.buses().get(base.bus());
         TextField ctrlName = new TextField(base.name());
-        ComboBox<String> type = choice(bus == null ? List.of() : bus.controllerTypes(), CONTROLLER_TYPES, base.type());
+        ComboBox<String> type = choice(bus == null ? List.of() : bus.controllerTypes(), SettingLabels.CONTROLLER_TYPES, base.type());
         type.setMaxWidth(Double.MAX_VALUE);
         Spinner<Integer> ports = intSpinner(bus == null ? base.portCount() : bus.minPorts(),
                                             bus == null ? base.portCount() : bus.maxPorts(), base.portCount(), 1);
@@ -2193,7 +2160,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
             {
                 Label n = new Label("Controller: " + c.base().name());
                 n.getStyleClass().add(Styles.TEXT_BOLD);
-                String type = CONTROLLER_TYPES.getOrDefault(c.base().type(), c.base().type());
+                String type = SettingLabels.CONTROLLER_TYPES.getOrDefault(c.base().type(), c.base().type());
                 HBox box = new HBox(8, Icons.of(Material2OutlinedMZ.STORAGE), n,
                                     muted(type + (c.base().isNew() ? " · new" : "")));
                 box.setAlignment(Pos.CENTER_LEFT);

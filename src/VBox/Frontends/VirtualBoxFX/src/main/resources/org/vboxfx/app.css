@@ -82,6 +82,17 @@
 .group-icon { -fx-icon-color: -color-accent-fg; }
 .snapshot-icon.current { -fx-icon-color: -color-accent-fg; }
 .details-title .ikonli-font-icon { -fx-icon-color: -color-accent-fg; }
+.details-scroll, .details-scroll > .viewport { -fx-background-color: transparent; }
+.details-section { -fx-spacing: 6px; }
+.details-section-bar { -fx-border-color: transparent transparent -color-border-muted transparent; }
+.details-section-title { -fx-font-weight: bold; -fx-padding: 4px 8px 4px 0; }
+.details-rows { -fx-padding: 0 0 0 24px; }
+.details-rows .danger { -fx-text-fill: -color-danger-fg; }
+.screen-preview {
+    -fx-background-color: black;
+    -fx-border-color: -color-border-default;
+}
+.screen-preview .label { -fx-text-fill: #b0b0b0; -fx-text-alignment: center; }
 .empty-state .ikonli-font-icon { -fx-icon-color: -color-fg-subtle; }
 
 .dialog-icon         { -fx-icon-size: 40px; }

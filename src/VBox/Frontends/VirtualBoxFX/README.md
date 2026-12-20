@@ -12,7 +12,23 @@ launches the existing Qt `VirtualBoxVM` window via
   extradata as the Qt manager (`GUI/GroupDefinitions*`, `GUI/LastItemSelected`),
   on exit like Qt does, so both managers agree. Entries it does not
   understand (cloud providers, …) are kept.
-- **Details** of the selected machine or group, updated live from events.
+- **Details** of the selected machine (Phase 17), as the Qt manager shows
+  them, read again after every change:
+  - Sections for General, System, Display, Storage, Audio, Network, Serial
+    Ports, USB, Shared Folders and the Description. Usual values are left
+    out, as Qt does. A disk is shown by its base image, in red if its file or
+    that of an image below it is missing.
+  - A click on a title folds the section, its gear opens Settings on that
+    page, and the context menu shows and hides sections. This is kept in
+    `GUI/Details/Elements`, which the Qt manager uses too; FX keeps the
+    entries it does not know.
+  - A **preview** of the first screen: live while the machine runs, dimmed
+    while it is paused or saved. Its menu sets how often it is renewed
+    (`GUI/Details/Elements/Preview/UpdateInterval`). Nothing is asked for
+    while it cannot be seen: another tab, folded, or the window minimised.
+  - Reading the details takes no lock on the machine. The preview of a
+    running or paused one takes a shared lock for each picture.
+- A **double click** or Enter on a machine starts it, or shows its window.
 - **Start** (Qt VM window), **Shut Down** (ACPI), **Save State**, **Power Off**.
 - **More machine actions** (Phase 16), in the Machine and context menus, with
   the Qt manager's rules for when each is possible:
@@ -425,6 +441,7 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
                    CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
                    RecordingState / MediumLockedException /
+                   MachineDetails / ScreenImage /
                    GlobalPreferences / LogFile / LogText / IsoInfo /
                    UnattendedSpec
                    are plain values for the UI.
@@ -440,7 +457,10 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    MachineFilter: the tree's search (unit-tested)
                    StorageCheck: the Storage page's checks, slot and controller names (unit-tested)
                    FolderCommand: how to open the host's file manager (unit-tested)
-org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
+                   DetailsLayout: the Qt format of the shown and folded sections (unit-tested)
+                   DetailsSummary: the lines of the Details sections (unit-tested)
+                   SettingLabels: names of Main's values, for Settings and Details
+org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, ScreenPreview, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
                    ImportDialog, PreferencesDialog, LogViewer,
@@ -455,6 +475,36 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 17 (2026-12-19), on three machines made by VBoxManage, with their own
+VBoxSVC: one that boots a 512-byte program which keeps changing the screen,
+one with many settings and a snapshot, and one with a broken settings file.
+They ran with the interpreter engine in driverless mode, in a sandbox without
+`/dev/vboxdrv`. The calls were tested through `VBoxClient`; the app was driven
+with real mouse and keyboard input in a separate headless GNOME 48 session
+(XWayland):
+
+| Check | Result |
+|---|---|
+| Details of the machine with many settings | As set with VBoxManage; no lock and no event from reading |
+| Preview: running, paused, saved, powered off | A changing picture; one that stays, dimmed; the saved one, dimmed; a hint |
+| Time on this host, debug build | Details 30 to 60 ms, about 90 ms for the first read; a 256 × 160 picture 14 ms, 512 × 320 32 ms |
+| Pictures asked for at 1 s and at 0.5 s | 4 and 8 in 4 s |
+| Another tab, section folded, window minimised, preview off, machine off | None; they go on when the preview is back |
+| Fold, hide and show a section; layout and interval changed with VBoxManage | Stored in Qt's format; followed at once; `userInterfaceClosed` kept |
+| Description changed with VBoxManage | Shown |
+| A missing disk under a snapshot | Marked *Inaccessible*; the first version looked only at the snapshot's own file |
+| A machine with a broken settings file | Only its error, settings file and UUID |
+| The gear of System | Opens Settings on that page |
+| Double click on a powered-off machine, on a running one; Enter | Starts; its window comes to the front; same |
+| Enter on a group | Starts nothing |
+| Window 960 pixels wide | The preview goes under the header |
+| `mvn test` | 80 tests pass (11 new) |
+
+Not tested: a guest OS on the screen, guests with several screens (only the
+first is shown), fractional or double display scaling, a machine locked by
+the Qt manager's own settings dialog, and whether the Qt manager itself
+follows the layout stored here.
 
 Phase 16 (2026-12-19), driven through `VBoxClient` from separate test programs
 on a machine `fxp16a` made by VBoxManage (64 MB, a 512-byte boot floppy, one
@@ -913,16 +963,20 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Main: `WebMWriter::writeSeekHeader` asserts that a recording is longer
   than 0 ms. One with a single video packet is not, unless its time stamp
   is 0, so in a debug build stopping it can end the machine's process.
-  Release builds leave the assertion out.
+  Release builds leave the assertion out. Fixed in fork PR #79 (merged into
+  `main`, not yet into this branch).
 - Main: saving the state of a machine can fail with `E_ACCESSDENIED`, also
   with VBoxManage alone (1 of 12 times with a tiny headless machine). The VM
   process ends while VBoxSVC's SaveState thread still writes the settings
   (`SessionMachine::i_saveStateHandler`), so the settings can miss the saved
-  state. A debug VBoxSVC stops on an assertion then.
+  state. A debug VBoxSVC stops on an assertion then. Fixed in fork PR #82
+  (merged into `main`, not yet into this branch).
 - Machine actions not yet: closing only the window of a detachable machine
   from the manager (Qt has the item but not the code), a desktop shortcut,
-  starting or showing with a double click, and raising a VM window on
-  Windows.
+  and raising a VM window on Windows.
+- Details not yet: values to click on, as in Qt (mount a disc, change the
+  memory), the User Interface section, secure boot (reading it takes a
+  lock), and the details of several machines or a whole group.
 - Main: a hard disk attached and detached again before the settings are
   saved keeps its reference to the machine until VBoxSVC restarts
   (`Machine::i_commitMedia` drops only disks attached before), so it can
