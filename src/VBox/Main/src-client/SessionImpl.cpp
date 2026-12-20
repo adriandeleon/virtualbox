@@ -300,6 +300,12 @@ HRESULT Session::getRemoteConsole(ComPtr<IConsole> &aConsole)
 HRESULT Session::getNominalState(MachineState_T *aNominalState)
 {
     AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+    /* The VM may have powered off and the session is being closed while the
+     * server is ending a snapshot operation. */
+    if (mState == SessionState_Unlocking)
+        return VBOX_E_INVALID_VM_STATE;
+
     AssertReturn(mState == SessionState_Locked, VBOX_E_INVALID_VM_STATE);
     AssertReturn(mType == SessionType_WriteLock, VBOX_E_INVALID_OBJECT_STATE);
 #ifndef VBOX_COM_INPROC_API_CLIENT
@@ -1523,11 +1529,17 @@ HRESULT Session::i_unlockMachine(bool aFinalRelease, bool aFromServer, AutoWrite
 
     if (mType == SessionType_WriteLock)
     {
-        if (mClientTokenHolder)
-        {
-            delete mClientTokenHolder;
-            mClientTokenHolder = NULL;
-        }
+        /*
+         *  Giving up the token makes the server uninitialize the session machine,
+         *  which waits for a running snapshot task first.  That task may call us,
+         *  so release the lock here for the same reason as above.
+         */
+        ClientTokenHolder *pClientTokenHolder = mClientTokenHolder;
+        mClientTokenHolder = NULL;
+        aLockW.release();
+
+        if (pClientTokenHolder)
+            delete pClientTokenHolder;
 
         if (!aFinalRelease && !aFromServer)
         {
@@ -1540,6 +1552,8 @@ HRESULT Session::i_unlockMachine(bool aFinalRelease, bool aFromServer, AutoWrite
             if (progress)
                 progress->WaitForCompletion(-1);
         }
+
+        aLockW.acquire();
     }
 
     mState = SessionState_Unlocked;

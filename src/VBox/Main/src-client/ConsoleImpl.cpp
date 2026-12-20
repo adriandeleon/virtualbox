@@ -2447,6 +2447,11 @@ HRESULT Console::powerDown(ComPtr<IProgress> &aProgress)
                                    Bstr("PowerOff").raw(), Bstr("RDONLYGUEST").raw());
         mMachine->SaveSettings();
         alock.acquire();
+
+        /* The VM may have powered itself off while we weren't owning the lock. */
+        if (   mMachineState == MachineState_Stopping
+            || !Global::IsOnline(mMachineState))
+            return setError(VBOX_E_INVALID_VM_STATE, tr("The virtual machine is being powered down"));
     }
 #endif
 
@@ -7894,6 +7899,12 @@ HRESULT Console::i_updateMachineState(MachineState_T aMachineState)
     AssertComRCReturnRC(autoCaller.hrc());
 
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+    /* Powering down may have started (or finished) while the server was ending a
+     * snapshot operation, see SessionMachine::i_takeSnapshotHandler(). */
+    if (   mMachineState == MachineState_Stopping
+        || mMachineState == MachineState_PoweredOff)
+        return S_OK;
 
     AssertReturn(   mMachineState == MachineState_Saving
                  || mMachineState == MachineState_OnlineSnapshotting

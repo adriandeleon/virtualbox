@@ -160,6 +160,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed the VM process and VBoxSVC hanging when the guest shuts
+          itself down just as a snapshot of the running machine is being
+          completed</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed global USB device filters losing their Product ID, or
           failing to load, when VirtualBox starts if a Product name is set</para>
       </listitem>
