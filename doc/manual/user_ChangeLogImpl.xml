@@ -132,6 +132,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed VBoxSVC hanging when an API client unlocks a VM or
+          terminates while the VM's settings are being accessed</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed an unexpected error, or an assertion in debug builds, when
           a numeric USB device filter field is set to an expression without digits
           where a number is expected, such as '0-ff'</para>

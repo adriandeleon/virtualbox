@@ -7855,6 +7855,13 @@ HRESULT Machine::i_prepareRegister()
  * is not allowed to rely on any particular machine state or registration state
  * value and may return the failed result code to the upper level.
  *
+ * A successfully added dependency also counts as a caller of this object until
+ * it is released. This makes uninit() wait for the dependents before doing
+ * anything else. Otherwise a SessionMachine could be uninitialized while another
+ * client still holds a dependency, which then could not be released any more.
+ * As the counter is shared with the peer machine, the next
+ * #i_ensureNoStateDependencies() call would wait forever.
+ *
  * @param aDepType      Dependency type to add.
  * @param aState        Current machine state (NULL if not interested).
  * @param aRegistered   Current registered state (NULL if not interested).
@@ -7865,16 +7872,29 @@ HRESULT Machine::i_addStateDependency(StateDependency aDepType /* = AnyStateDep 
                                       MachineState_T *aState /* = NULL */,
                                       BOOL *aRegistered /* = NULL */)
 {
-    AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* Not using AutoCaller since the caller is kept on success, see
+     * i_releaseStateDependency(). Not asserting either, as a session machine
+     * can go away at any time when the client owning the write lock unlocks it
+     * or terminates. */
+    HRESULT hrc = getObjectState().addCaller();
+    if (FAILED(hrc)) return hrc;
 
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
-    HRESULT hrc = i_checkStateDependency(aDepType);
-    if (FAILED(hrc)) return hrc;
-
+    hrc = i_checkStateDependency(aDepType);
+    if (SUCCEEDED(hrc))
     {
-        if (mData->mMachineStateChangePending != 0)
+        if (mData->mMachineStateChangePending == 0)
+        {
+            ++mData->mMachineStateDeps;
+            Assert(mData->mMachineStateDeps != 0 /* overflow */);
+
+            if (aState)
+                *aState = mData->mMachineState;
+            if (aRegistered)
+                *aRegistered = mData->mRegistered;
+        }
+        else
         {
             /* i_ensureNoStateDependencies() is waiting for state dependencies to
              * drop to zero so don't add more. It may make sense to wait a bit
@@ -7884,20 +7904,16 @@ HRESULT Machine::i_addStateDependency(StateDependency aDepType /* = AnyStateDep 
 
             AssertFailed();
 
-            return setError(E_ACCESSDENIED,
-                            tr("Machine state change is in progress. Please retry the operation later."));
+            hrc = setError(E_ACCESSDENIED,
+                           tr("Machine state change is in progress. Please retry the operation later."));
         }
-
-        ++mData->mMachineStateDeps;
-        Assert(mData->mMachineStateDeps != 0 /* overflow */);
     }
 
-    if (aState)
-        *aState = mData->mMachineState;
-    if (aRegistered)
-        *aRegistered = mData->mRegistered;
+    alock.release();
 
-    return S_OK;
+    if (FAILED(hrc))
+        getObjectState().releaseCaller();
+    return hrc;
 }
 
 /**
@@ -7907,9 +7923,8 @@ HRESULT Machine::i_addStateDependency(StateDependency aDepType /* = AnyStateDep 
  */
 void Machine::i_releaseStateDependency()
 {
-    AutoCaller autoCaller(this);
-    AssertComRCReturnVoid(autoCaller.hrc());
-
+    /* No AutoCaller here: i_addStateDependency() left us a caller, and adding
+     * another one fails if uninit() is already waiting for us to finish. */
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
     /* releaseStateDependency() w/o addStateDependency()? */
@@ -7925,6 +7940,11 @@ void Machine::i_releaseStateDependency()
             RTSemEventMultiSignal (mData->mMachineStateDepsSem);
         }
     }
+
+    alock.release();
+
+    /* Must come last, uninit() may proceed from here on. */
+    getObjectState().releaseCaller();
 }
 
 Utf8Str Machine::i_getExtraData(const Utf8Str &strKey)
