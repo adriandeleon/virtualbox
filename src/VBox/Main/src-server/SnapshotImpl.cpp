@@ -2082,14 +2082,18 @@ void SessionMachine::i_takeSnapshotHandler(TakeSnapshotTask &task)
             }
         }
 
-        /* check the remote state to see that we got it right. */
+        /* check the remote state to see that we got it right.  Must be done without
+         * owning the lock, as the VM process updates our state while owning the
+         * console lock (e.g. powering off after canceling the snapshot). */
         MachineState_T enmMachineState = MachineState_Null;
         if (!task.m_pDirectControl.isNull())
         {
+            alock.release();
             ComPtr<IConsole> pConsole;
             task.m_pDirectControl->COMGETTER(RemoteConsole)(pConsole.asOutParam());
             if (!pConsole.isNull())
                 pConsole->COMGETTER(State)(&enmMachineState);
+            alock.acquire();
         }
         LogFlowThisFunc(("local mMachineState=%s remote mMachineState=%s\n",
                          ::stringifyMachineState(mData->mMachineState), ::stringifyMachineState(enmMachineState)));
