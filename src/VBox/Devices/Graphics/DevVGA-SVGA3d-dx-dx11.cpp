@@ -12074,13 +12074,86 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetCOTable(PVGASTATECC pThisCC, PVMSVGA3D
 }
 
 
-static DECLCALLBACK(int) vmsvga3dBackDXBufferCopy(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
+/**
+ * Copies a range of one buffer to another on the GPU.
+ *
+ * @returns VBox status code.
+ * @retval  VERR_NOT_SUPPORTED if the copy should not be done on the GPU. The caller copies the data
+ *          by mapping the buffers in this case.
+ * @param   pThisCC     The VGA/VMSVGA state for ring-3.
+ * @param   pDXContext  The guest context which issued the command.
+ * @param   dest        The destination surface.
+ * @param   destX       Offset of the first written byte in the destination.
+ * @param   src         The source surface.
+ * @param   srcX        Offset of the first copied byte in the source.
+ * @param   width       How many bytes to copy.
+ */
+static DECLCALLBACK(int) vmsvga3dBackDXBufferCopy(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext,
+                                                  SVGA3dSurfaceId dest, uint32_t destX, SVGA3dSurfaceId src, uint32_t srcX, uint32_t width)
 {
-    PVMSVGA3DBACKEND pBackend = pThisCC->svga.p3dState->pBackend;
+    RT_NOREF(pDXContext);
 
-    RT_NOREF(pBackend, pDXContext);
-    AssertFailed(); /** @todo Implement */
-    return VERR_NOT_IMPLEMENTED;
+    PVMSVGA3DSTATE const pState = pThisCC->svga.p3dState;
+    DXDEVICE *pDevice = dxDeviceGet(pState);
+    AssertReturn(pDevice->pDevice, VERR_INVALID_STATE);
+
+    PVMSVGA3DSURFACE pSrcSurface;
+    int rc = vmsvga3dSurfaceFromSid(pState, src, &pSrcSurface);
+    AssertRCReturn(rc, rc);
+    PVMSVGA3DSURFACE pDstSurface;
+    rc = vmsvga3dSurfaceFromSid(pState, dest, &pDstSurface);
+    AssertRCReturn(rc, rc);
+    ASSERT_GUEST_RETURN(pSrcSurface->format == SVGA3D_BUFFER && pDstSurface->format == SVGA3D_BUFFER, VERR_INVALID_PARAMETER);
+
+    uint32_t const cbSrc = pSrcSurface->paMipmapLevels[0].cbSurface;
+    uint32_t const cbDst = pDstSurface->paMipmapLevels[0].cbSurface;
+    ASSERT_GUEST_RETURN(   width > 0
+                        && width <= cbSrc
+                        && srcX  <= cbSrc - width
+                        && width <= cbDst
+                        && destX <= cbDst - width,
+                        VERR_INVALID_PARAMETER);
+    RT_UNTRUSTED_VALIDATED_FENCE();
+
+    /* The data of a buffer without a hardware resource is in system memory. */
+    if (pSrcSurface->pBackendSurface == NULL)
+        return VERR_NOT_SUPPORTED;
+
+    if (pDstSurface->pBackendSurface == NULL)
+    {
+        /* Create the destination only if it will be used by the GPU. Constant buffers must stay in system memory
+         * because the data is copied to an upload buffer each time when such a buffer is set. */
+        SVGA3dSurfaceAllFlags const fGpuBinds = SVGA3D_SURFACE_BIND_VERTEX_BUFFER
+                                              | SVGA3D_SURFACE_BIND_INDEX_BUFFER
+                                              | SVGA3D_SURFACE_BIND_SHADER_RESOURCE
+                                              | SVGA3D_SURFACE_BIND_STREAM_OUTPUT
+                                              | SVGA3D_SURFACE_BIND_UAVIEW;
+        if (   !(pDstSurface->f.surfaceFlags & fGpuBinds)
+            || (pDstSurface->f.surfaceFlags & SVGA3D_SURFACE_BIND_CONSTANT_BUFFER))
+            return VERR_NOT_SUPPORTED;
+    }
+
+    /* CopySubresourceRegion requires that the regions do not overlap. The guest drivers do not copy within one buffer. */
+    ASSERT_GUEST_RETURN(src != dest || srcX >= destX + width || destX >= srcX + width, VERR_INVALID_PARAMETER);
+
+    ID3D11Resource *pSrcResource;
+    rc = dxEnsureResource(pThisCC, src, &pSrcSurface, &pSrcResource);
+    AssertRCReturn(rc, rc);
+    ID3D11Resource *pDstResource;
+    rc = dxEnsureResource(pThisCC, dest, &pDstSurface, &pDstResource);
+    AssertRCReturn(rc, rc);
+
+    LogFunc(("src sid = %u @%u -> dst sid = %u @%u, %u bytes\n", src, srcX, dest, destX, width));
+
+    D3D11_BOX SrcBox;
+    SrcBox.left   = srcX;
+    SrcBox.top    = 0;
+    SrcBox.front  = 0;
+    SrcBox.right  = srcX + width;
+    SrcBox.bottom = 1;
+    SrcBox.back   = 1;
+    pDevice->pImmediateContext->CopySubresourceRegion(pDstResource, 0, destX, 0, 0, pSrcResource, 0, &SrcBox);
+    return VINF_SUCCESS;
 }
 
 
