@@ -1467,7 +1467,22 @@ static DECLCALLBACK(VBOXSTRICTRC) vmR3LiveDoSuspend(PVM pVM, PVMCPU pVCpu, void 
         }
     }
 
+    /*
+     * If the VM is already suspended, there is nothing more to do here and
+     * vmR3LiveDoStep2 takes it on from the current state.  A VM suspended
+     * by VMR3Suspend (SuspendedExtLS) stays suspended afterwards, so
+     * *pfSuspended is left alone.  A reset during the live save suspends
+     * the VM on our behalf (SuspendedLS), so report that like
+     * vmR3LiveDoStep1Cleanup does.
+     */
     VMSTATE enmVMState = VMR3GetState(pVM);
+    if (   enmVMState == VMSTATE_SUSPENDED_EXT_LS
+        || enmVMState == VMSTATE_SUSPENDED_LS)
+    {
+        if (enmVMState == VMSTATE_SUSPENDED_LS && pVCpu->idCpu == 0)
+            *pfSuspended = true;
+        return VINF_EM_SUSPEND;
+    }
     AssertMsgReturn(enmVMState == VMSTATE_SUSPENDING_LS,
                     ("%s\n", VMR3GetStateName(enmVMState)),
                     VERR_VM_UNEXPECTED_UNSTABLE_STATE);
