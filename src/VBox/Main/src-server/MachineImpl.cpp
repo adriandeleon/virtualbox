@@ -6916,12 +6916,12 @@ HRESULT Machine::moveTo(const com::Utf8Str &aTargetPath,
 
         if (SUCCEEDED(hrc))
         {
-            hrc = pTask->createThread();
-            pTask = NULL; /* Consumed by createThread(). */
+            /* pTask->init() saves the settings, which needs a session. */
+            AssertReturnStmt(i_isSessionMachine(), delete pTask, E_FAIL);
+            hrc = static_cast<SessionMachine *>(this)->i_startMoveTask(pTask, ptrProgress);
+            pTask = NULL; /* Consumed by i_startMoveTask(). */
             if (SUCCEEDED(hrc))
                 ptrProgress.queryInterfaceTo(aProgress.asOutParam());
-            else
-                setError(hrc, tr("Failed to create a worker thread for the MachineMoveVM task"));
         }
         else
             delete pTask;
@@ -12693,6 +12693,7 @@ HRESULT SessionMachine::init(Machine *aMachine)
 
     /* default is to delete saved state on Saved -> PoweredOff transition */
     mRemoveSavedState = true;
+    mfUninitPending = false;
 
     /* Confirm a successful initialization when it's the case */
     autoInitSpan.setSucceeded();
@@ -12729,34 +12730,57 @@ void SessionMachine::uninit(Uninit::Reason aReason)
         selfRef = this;
 
     /*
-     *  Let a pending save state or snapshot task finish first. The VM process
-     *  closes its session as soon as the VM has been saved, while the task still
-     *  has to store the path of the saved state file in the machine settings.
+     *  Let pending save state, snapshot or move tasks finish first. The VM
+     *  process closes its session as soon as the VM has been saved, while the
+     *  task still has to store the path of the saved state file in the settings.
      *  Likewise a client can close its session or die while a snapshot is being
-     *  taken, restored or deleted. The caller held by the task doesn't prevent
-     *  trouble, because AutoUninitSpan makes all new (nested) callers fail while
-     *  it waits for the existing ones, and both saving the settings and rolling
-     *  back the changes need new ones. The task also finishes if the client
-     *  process has died, as then its calls to the client fail.
+     *  taken, restored or deleted, or while the machine is being moved. The
+     *  caller held by the task doesn't prevent trouble, because AutoUninitSpan
+     *  makes all new (nested) callers fail while it waits for the existing ones,
+     *  and both saving the settings and rolling back the changes need new ones.
+     *  The task also finishes if the client process has died, as then its calls
+     *  to the client fail.
      *
      *  The state check avoids replacing the error info if init() has failed.
      */
     if (getObjectState().getState() == ObjectState::Ready)
     {
-        ComObjPtr<Progress> pTaskProgress;
+        for (;;)
         {
-            AutoCaller autoCaller(this);
-            if (autoCaller.isOk())
+            ComObjPtr<Progress> pTaskProgress;
             {
-                AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
-                pTaskProgress = mSaveSettingsTaskProgress;
+                AutoCaller autoCaller(this);
+                if (!autoCaller.isOk())
+                    break;
+                AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+                if (mSaveSettingsTaskProgress.isNotNull())
+                    pTaskProgress = mSaveSettingsTaskProgress;
+                else if (!mMoveTaskProgresses.empty())
+                    pTaskProgress = mMoveTaskProgresses.front();
+                else
+                {
+                    mfUninitPending = true;
+                    break;
+                }
             }
-        }
-        if (pTaskProgress.isNotNull())
-        {
-            LogFlowThisFunc(("Waiting for the save state or snapshot task...\n"));
+
+            LogFlowThisFunc(("Waiting for a save state, snapshot or move task...\n"));
             pTaskProgress->WaitForCompletion(-1);
-            LogFlowThisFunc(("The save state or snapshot task is done\n"));
+            LogFlowThisFunc(("The save state, snapshot or move task is done\n"));
+
+            /* Forget the task only now, so that a concurrent uninit() call waits
+             * for it too. */
+            {
+                AutoCaller autoCaller(this);
+                if (!autoCaller.isOk())
+                    break;
+                AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+                Progress * const pDone = pTaskProgress;
+                if (mSaveSettingsTaskProgress == pDone)
+                    mSaveSettingsTaskProgress.setNull();
+                else if (!mMoveTaskProgresses.empty() && mMoveTaskProgresses.front() == pDone)
+                    mMoveTaskProgresses.pop_front();
+            }
         }
     }
 
@@ -12993,8 +13017,9 @@ void SessionMachine::uninit(Uninit::Reason aReason)
         mConsoleTaskData.mProgress.setNull();
     }
 
-    /* the progress object references us as its initiator, so break the cycle */
+    /* the progress objects reference us as their initiator, so break the cycle */
     mSaveSettingsTaskProgress.setNull();
+    mMoveTaskProgresses.clear();
 
     /* remove the association between the peer machine and this session machine */
     Assert(   (SessionMachine*)mData->mSession.mMachine == this
@@ -13201,6 +13226,50 @@ void SessionMachine::i_saveStateHandler(SaveStateTask &task)
     task.m_pProgress->i_notifyComplete(hrc);
 
     LogFlowThisFuncLeave();
+}
+
+/**
+ * Starts a task moving the machine and makes #uninit() wait for it.
+ *
+ * @returns COM status code, error info set on failure.
+ * @param   aTask       The initialized task. Always consumed.
+ * @param   aProgress   The initialized progress object of the task.
+ *
+ * @note Locks this object for writing.
+ */
+HRESULT SessionMachine::i_startMoveTask(MachineMoveVM *aTask, const ComObjPtr<Progress> &aProgress)
+{
+    /* the task can't complete before it is in the list, as it needs the lock too */
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+    if (mfUninitPending)
+    {
+        delete aTask;
+        return setError(VBOX_E_INVALID_OBJECT_STATE,
+                        tr("Cannot move the virtual machine because its session is being closed"));
+    }
+
+    /* drop the tasks which are done */
+    for (std::list<ComObjPtr<Progress> >::iterator it = mMoveTaskProgresses.begin();
+         it != mMoveTaskProgresses.end();)
+    {
+        BOOL fCompleted = TRUE;
+        (*it)->COMGETTER(Completed)(&fCompleted);
+        if (fCompleted)
+            it = mMoveTaskProgresses.erase(it);
+        else
+            ++it;
+    }
+
+    /* add it before starting the thread, as this may throw */
+    mMoveTaskProgresses.push_back(aProgress);
+    HRESULT hrc = aTask->createThread(); /* always consumes the task */
+    if (FAILED(hrc))
+    {
+        mMoveTaskProgresses.pop_back();
+        return setError(hrc, tr("Failed to create a worker thread for the MachineMoveVM task"));
+    }
+    return S_OK;
 }
 
 /**

@@ -98,6 +98,7 @@ class USBDeviceFilters;
 class Snapshot;
 class SharedFolder;
 class HostUSBDevice;
+class MachineMoveVM;
 class StorageController;
 class SessionMachine;
 #ifdef VBOX_WITH_UNATTENDED
@@ -1417,6 +1418,8 @@ public:
 #else /* VBOX_WITH_GENERIC_SESSION_WATCHER */
     IToken *i_getToken();
 #endif /* VBOX_WITH_GENERIC_SESSION_WATCHER */
+    HRESULT i_startMoveTask(MachineMoveVM *aTask, const ComObjPtr<Progress> &aProgress);
+
     // getClientToken must be only used by callers who can guarantee that
     // the object cannot be deleted in the mean time, i.e. have a caller/lock.
     ClientToken *i_getClientToken();
@@ -1623,6 +1626,16 @@ private:
      * #uninit() waits for its completion, see there for the reason. One is
      * enough, as the machine state allows only one such task at a time. */
     ComObjPtr<Progress> mSaveSettingsTaskProgress;
+
+    /** Progress objects of the tasks moving the machine, see #i_startMoveTask().
+     * #uninit() waits for these as well. They need a list of their own, because
+     * moving doesn't change the machine state and thus doesn't keep any of the
+     * above tasks or another move from being started. */
+    std::list<ComObjPtr<Progress> > mMoveTaskProgresses;
+
+    /** Set by #uninit() once it has waited for all tasks, to prevent new move
+     * tasks from being started. */
+    bool mfUninitPending;
 
     /** client token for this machine */
     ClientToken *mClientToken;
