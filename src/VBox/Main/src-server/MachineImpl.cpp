@@ -207,6 +207,9 @@ Machine::Data::Data()
     mMachineStateDepsSem       = NIL_RTSEMEVENTMULTI;
     mMachineStateChangePending = 0;
 
+    mfMoving                   = false;
+    mcCloneTasks               = 0;
+
     mCurrentStateModified      = TRUE;
     mGuestPropertiesModified   = FALSE;
 
@@ -4573,6 +4576,9 @@ HRESULT Machine::setExtraData(const com::Utf8Str &aKey, const com::Utf8Str &aVal
         // data is changing and change not vetoed: then write it out under the lock
         AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
+        HRESULT hrc = i_checkNotMoving();
+        if (FAILED(hrc)) return hrc;
+
         if (aValue.isEmpty())
             mData->pMachineConfigFile->mapExtraDataItems.erase(aKey);
         else
@@ -4610,9 +4616,23 @@ HRESULT Machine::setSettingsFilePath(const com::Utf8Str &aSettingsFilePath, ComP
 
 HRESULT Machine::saveSettings()
 {
+    return i_saveAllSettings(false /* fMoveTask */);
+}
+
+/**
+ * Saves the machine settings and, if necessary, the global settings.
+ *
+ * @returns COM status code, error info set on failure.
+ * @param   fMoveTask   Set if called for moving the machine, which is the only
+ *                      one allowed to save the settings while that is going on.
+ *
+ * @note Locks this object for writing, then the VirtualBox object for writing.
+ */
+HRESULT Machine::i_saveAllSettings(bool fMoveTask)
+{
     AutoWriteLock mlock(this COMMA_LOCKVAL_SRC_POS);
 
-    HRESULT hrc = i_checkStateDependency(MutableOrSavedOrRunningStateDep);
+    HRESULT hrc = i_checkStateDependency(MutableOrSavedOrRunningStateDep, fMoveTask);
     if (FAILED(hrc)) return hrc;
 
     /* the settings file path may never be null */
@@ -6878,7 +6898,22 @@ HRESULT Machine::cloneTo(const ComPtr<IMachine> &aTarget, CloneMode_T aMode, con
 
     MachineCloneVM *pWorker = new MachineCloneVM(this, static_cast<Machine*>(pTarget), aMode, optList);
 
+    /* Moving and cloning the machine at the same time doesn't work. */
+    {
+        AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+        HRESULT hrc = i_checkNotMoving();
+        if (FAILED(hrc))
+        {
+            alock.release();
+            delete pWorker;
+            return hrc;
+        }
+        ++mData->mcCloneTasks;
+    }
+
     HRESULT hrc = pWorker->start(pProgress);
+    if (FAILED(hrc))
+        i_cloneDone(); /* Otherwise the task calls it. */
 
     pP = static_cast<Progress *>(*pProgress);
     pP.queryInterfaceTo(aProgress.asOutParam());
@@ -6895,41 +6930,71 @@ HRESULT Machine::moveTo(const com::Utf8Str &aTargetPath,
 
     ComObjPtr<Progress> ptrProgress;
     HRESULT hrc = ptrProgress.createObject();
-    if (SUCCEEDED(hrc))
+    if (FAILED(hrc))
+        return hrc;
+
+    /* Refuse all conflicting operations from now on, as the task depends on the
+     * files and settings which its init() method finds. */
+    {
+        AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+        if (Global::IsTransient(mData->mMachineState))
+            return setError(VBOX_E_INVALID_VM_STATE,
+                            tr("Cannot move the virtual machine while it is changing state (machine state: %s)"),
+                            Global::stringifyMachineState(mData->mMachineState));
+
+        hrc = i_checkStateDependency(MutableOrSavedOrRunningStateDep);
+        if (FAILED(hrc))
+            return hrc;
+
+        if (mData->mcCloneTasks != 0)
+            return setError(VBOX_E_INVALID_VM_STATE,
+                            tr("Cannot move the machine '%s' while it is being cloned"),
+                            mUserData->s.strName.c_str());
+
+        mData->mfMoving = true;
+    }
+
+    /* Initialize our worker task */
+    MachineMoveVM *pTask = NULL;
+    try
     {
         com::Utf8Str strDefaultPath;
         if (aTargetPath.isEmpty())
             i_calculateFullPath(".", strDefaultPath);
 
-        /* Initialize our worker task */
-        MachineMoveVM *pTask = NULL;
-        try
-        {
-            pTask = new MachineMoveVM(this, aTargetPath.isEmpty() ? strDefaultPath : aTargetPath, aType, ptrProgress);
-        }
-        catch (std::bad_alloc &)
-        {
-            return E_OUTOFMEMORY;
-        }
+        pTask = new MachineMoveVM(this, aTargetPath.isEmpty() ? strDefaultPath : aTargetPath, aType, ptrProgress);
+        hrc = pTask->init();
+    }
+    catch (std::bad_alloc &)
+    {
+        hrc = E_OUTOFMEMORY;
+    }
 
-        hrc = pTask->init();//no exceptions are thrown
-
-        if (SUCCEEDED(hrc))
+    if (SUCCEEDED(hrc))
+    {
+        if (i_isSessionMachine())
+            hrc = static_cast<SessionMachine *>(this)->i_startMoveTask(pTask, ptrProgress);
+        else
         {
+            /* Not registered yet, so there is no session which could go away. */
             hrc = pTask->createThread();
-            pTask = NULL; /* Consumed by createThread(). */
-            if (SUCCEEDED(hrc))
-                ptrProgress.queryInterfaceTo(aProgress.asOutParam());
-            else
+            if (FAILED(hrc))
                 setError(hrc, tr("Failed to create a worker thread for the MachineMoveVM task"));
         }
-        else
-            delete pTask;
+        pTask = NULL; /* Always consumed. */
+    }
+
+    if (SUCCEEDED(hrc))
+        ptrProgress.queryInterfaceTo(aProgress.asOutParam()); /* The task calls i_moveDone(). */
+    else
+    {
+        delete pTask;
+        i_moveDone();
     }
 
     LogFlowThisFuncLeave();
     return hrc;
-
 }
 
 HRESULT Machine::saveState(ComPtr<IProgress> &aProgress)
@@ -8001,7 +8066,13 @@ FirmwareType_T Machine::i_getFirmwareType() const
  *  saved, S_OK is also returned. This is useful in setters which allow
  *  changing runtime and saved state changeable machine properties.
  *
+ *  All types except AnyStateDep also require that the machine isn't being moved,
+ *  because the task doing that works with the files and settings it found when it
+ *  was started, see #i_checkNotMoving().
+ *
  *  @param aDepType     Dependency type to check.
+ *  @param fMoveTask    Set if called for moving the machine, to skip the check
+ *                      for exactly that.
  *
  *  @note Non Machine based classes should use #i_addStateDependency() and
  *  #i_releaseStateDependency() methods or the smart AutoStateDependency
@@ -8010,8 +8081,14 @@ FirmwareType_T Machine::i_getFirmwareType() const
  *  @note This method must be called from under this object's read or write
  *        lock.
  */
-HRESULT Machine::i_checkStateDependency(StateDependency aDepType)
+HRESULT Machine::i_checkStateDependency(StateDependency aDepType, bool fMoveTask /* = false */)
 {
+    if (aDepType != AnyStateDep && !fMoveTask)
+    {
+        HRESULT hrc = i_checkNotMoving();
+        if (FAILED(hrc)) return hrc;
+    }
+
     switch (aDepType)
     {
         case AnyStateDep:
@@ -8087,6 +8164,62 @@ HRESULT Machine::i_checkStateDependency(StateDependency aDepType)
     }
 
     return S_OK;
+}
+
+/**
+ * Checks that the machine isn't being moved.
+ *
+ * Needed by everything which changes or copies the files or the settings of the
+ * machine and doesn't call #i_checkStateDependency().
+ *
+ * @returns S_OK or VBOX_E_INVALID_VM_STATE with error info set.
+ *
+ * @note This method must be called from under this object's read or write lock.
+ */
+HRESULT Machine::i_checkNotMoving()
+{
+    if (mData->mfMoving)
+        return setError(VBOX_E_INVALID_VM_STATE,
+                        tr("The machine '%s' is being moved to another folder. Please retry the operation when this has finished"),
+                        mUserData->s.strName.c_str());
+    return S_OK;
+}
+
+/**
+ * Allows the operations again which are refused while the machine is moved.
+ *
+ * Called when a move has finished, right before signalling that to the client,
+ * or when it couldn't be started.
+ *
+ * @note Locks this object for writing.
+ */
+void Machine::i_moveDone()
+{
+    AutoCaller autoCaller(this);
+    if (FAILED(autoCaller.hrc())) return;
+
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+    Assert(mData->mfMoving);
+    mData->mfMoving = false;
+}
+
+/**
+ * Counterpart of incrementing Data::mcCloneTasks in #cloneTo().
+ *
+ * Called when a clone task has finished, right before signalling that to the
+ * client, or when it couldn't be started.
+ *
+ * @note Locks this object for writing.
+ */
+void Machine::i_cloneDone()
+{
+    /* The machine could have been unregistered meanwhile. */
+    AutoCaller autoCaller(this);
+    if (FAILED(autoCaller.hrc())) return;
+
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+    AssertReturnVoid(mData->mcCloneTasks != 0);
+    --mData->mcCloneTasks;
 }
 
 /**
@@ -12693,6 +12826,7 @@ HRESULT SessionMachine::init(Machine *aMachine)
 
     /* default is to delete saved state on Saved -> PoweredOff transition */
     mRemoveSavedState = true;
+    mfUninitPending = false;
 
     /* Confirm a successful initialization when it's the case */
     autoInitSpan.setSucceeded();
@@ -12729,34 +12863,57 @@ void SessionMachine::uninit(Uninit::Reason aReason)
         selfRef = this;
 
     /*
-     *  Let a pending save state or snapshot task finish first. The VM process
-     *  closes its session as soon as the VM has been saved, while the task still
-     *  has to store the path of the saved state file in the machine settings.
+     *  Let pending save state, snapshot or move tasks finish first. The VM
+     *  process closes its session as soon as the VM has been saved, while the
+     *  task still has to store the path of the saved state file in the settings.
      *  Likewise a client can close its session or die while a snapshot is being
-     *  taken, restored or deleted. The caller held by the task doesn't prevent
-     *  trouble, because AutoUninitSpan makes all new (nested) callers fail while
-     *  it waits for the existing ones, and both saving the settings and rolling
-     *  back the changes need new ones. The task also finishes if the client
-     *  process has died, as then its calls to the client fail.
+     *  taken, restored or deleted, or while the machine is being moved. The
+     *  caller held by the task doesn't prevent trouble, because AutoUninitSpan
+     *  makes all new (nested) callers fail while it waits for the existing ones,
+     *  and both saving the settings and rolling back the changes need new ones.
+     *  The task also finishes if the client process has died, as then its calls
+     *  to the client fail.
      *
      *  The state check avoids replacing the error info if init() has failed.
      */
     if (getObjectState().getState() == ObjectState::Ready)
     {
-        ComObjPtr<Progress> pTaskProgress;
+        for (;;)
         {
-            AutoCaller autoCaller(this);
-            if (autoCaller.isOk())
+            ComObjPtr<Progress> pTaskProgress;
             {
-                AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
-                pTaskProgress = mSaveSettingsTaskProgress;
+                AutoCaller autoCaller(this);
+                if (!autoCaller.isOk())
+                    break;
+                AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+                if (mSaveSettingsTaskProgress.isNotNull())
+                    pTaskProgress = mSaveSettingsTaskProgress;
+                else if (!mMoveTaskProgresses.empty())
+                    pTaskProgress = mMoveTaskProgresses.front();
+                else
+                {
+                    mfUninitPending = true;
+                    break;
+                }
             }
-        }
-        if (pTaskProgress.isNotNull())
-        {
-            LogFlowThisFunc(("Waiting for the save state or snapshot task...\n"));
+
+            LogFlowThisFunc(("Waiting for a save state, snapshot or move task...\n"));
             pTaskProgress->WaitForCompletion(-1);
-            LogFlowThisFunc(("The save state or snapshot task is done\n"));
+            LogFlowThisFunc(("The save state, snapshot or move task is done\n"));
+
+            /* Forget the task only now, so that a concurrent uninit() call waits
+             * for it too. */
+            {
+                AutoCaller autoCaller(this);
+                if (!autoCaller.isOk())
+                    break;
+                AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+                Progress * const pDone = pTaskProgress;
+                if (mSaveSettingsTaskProgress == pDone)
+                    mSaveSettingsTaskProgress.setNull();
+                else if (!mMoveTaskProgresses.empty() && mMoveTaskProgresses.front() == pDone)
+                    mMoveTaskProgresses.pop_front();
+            }
         }
     }
 
@@ -12993,8 +13150,9 @@ void SessionMachine::uninit(Uninit::Reason aReason)
         mConsoleTaskData.mProgress.setNull();
     }
 
-    /* the progress object references us as its initiator, so break the cycle */
+    /* the progress objects reference us as their initiator, so break the cycle */
     mSaveSettingsTaskProgress.setNull();
+    mMoveTaskProgresses.clear();
 
     /* remove the association between the peer machine and this session machine */
     Assert(   (SessionMachine*)mData->mSession.mMachine == this
@@ -13201,6 +13359,50 @@ void SessionMachine::i_saveStateHandler(SaveStateTask &task)
     task.m_pProgress->i_notifyComplete(hrc);
 
     LogFlowThisFuncLeave();
+}
+
+/**
+ * Starts a task moving the machine and makes #uninit() wait for it.
+ *
+ * @returns COM status code, error info set on failure.
+ * @param   aTask       The initialized task. Always consumed.
+ * @param   aProgress   The initialized progress object of the task.
+ *
+ * @note Locks this object for writing.
+ */
+HRESULT SessionMachine::i_startMoveTask(MachineMoveVM *aTask, const ComObjPtr<Progress> &aProgress)
+{
+    /* the task can't complete before it is in the list, as it needs the lock too */
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+    if (mfUninitPending)
+    {
+        delete aTask;
+        return setError(VBOX_E_INVALID_OBJECT_STATE,
+                        tr("Cannot move the virtual machine because its session is being closed"));
+    }
+
+    /* drop the tasks which are done */
+    for (std::list<ComObjPtr<Progress> >::iterator it = mMoveTaskProgresses.begin();
+         it != mMoveTaskProgresses.end();)
+    {
+        BOOL fCompleted = TRUE;
+        (*it)->COMGETTER(Completed)(&fCompleted);
+        if (fCompleted)
+            it = mMoveTaskProgresses.erase(it);
+        else
+            ++it;
+    }
+
+    /* add it before starting the thread, as this may throw */
+    mMoveTaskProgresses.push_back(aProgress);
+    HRESULT hrc = aTask->createThread(); /* always consumes the task */
+    if (FAILED(hrc))
+    {
+        mMoveTaskProgresses.pop_back();
+        return setError(hrc, tr("Failed to create a worker thread for the MachineMoveVM task"));
+    }
+    return S_OK;
 }
 
 /**

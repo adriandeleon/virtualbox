@@ -135,15 +135,46 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed virtual machines being moved only partly, and losing
+          their saved state, when a client closed its session or terminated
+          while moving a virtual machine</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed virtual machines losing disks or becoming inaccessible
+          when a snapshot was taken, restored or deleted, or another move was
+          started, while a virtual machine was being moved. These operations,
+          cloning the virtual machine and changing its settings are now refused
+          until the move has finished</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed the VM process and VBoxSVC hanging when a virtual machine
           is powered off while a snapshot of the running machine is being
           taken</para>
       </listitem>
 
       <listitem>
+        <para>Main: Fixed virtual machines being left partly moved when moving a
+          virtual machine was canceled or failed</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed the VM process and VBoxSVC hanging when the guest shuts
           itself down just as a snapshot of the running machine is being
           completed</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed the VM process and VBoxSVC hanging when the guest shuts
+          itself down, or the virtual machine is paused or powered off, just as
+          taking or deleting a snapshot of the running machine is started</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed a virtual machine being shown as running although it is
+          powered off when the guest shuts itself down while a snapshot is being
+          deleted</para>
       </listitem>
 
       <listitem>
