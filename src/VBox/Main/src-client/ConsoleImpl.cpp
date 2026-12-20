@@ -7733,6 +7733,16 @@ HRESULT Console::i_saveState(Reason_T aReason, const ComPtr<IProgress> &aProgres
                     ptrVM.vtable()->pfnVMR3Resume(ptrVM.rawUVM(), VMRESUMEREASON_STATE_RESTORED);
                     alock.acquire();
                 }
+                else if (   aLeftPaused
+                         && mMachineState != MachineState_Stopping)
+                {
+                    /* VMR3Save() itself suspended the VM for the final phase of a live
+                     * snapshot.  Resume it here, as the caller won't know about it:
+                     * Output parameters aren't returned to VBoxSVC if the call fails. */
+                    if (SUCCEEDED(i_resume(Reason_Snapshot, alock)))
+                        aLeftPaused = false;
+                    alock.acquire();
+                }
                 hrc = setErrorBoth(E_FAIL, vrc, tr("Failed to save the machine state to '%s' (%Rrc)"),
                                    aStateFilePath.c_str(), vrc);
             }

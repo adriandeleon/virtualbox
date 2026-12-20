@@ -2046,8 +2046,10 @@ void SessionMachine::i_takeSnapshotHandler(TakeSnapshotTask &task)
                 {
                     if (enmMachineState == MachineState_Paused)
                     {
-                        if (   !fSuspendedBySave
-                            || SUCCEEDED(task.m_pDirectControl->ResumeWithReason(Reason_Snapshot)))
+                        /* If the VM wasn't suspended by us, the user paused it before or while
+                         * taking the snapshot, and it has to stay that way. */
+                        if (   fSuspendedBySave
+                            && SUCCEEDED(task.m_pDirectControl->ResumeWithReason(Reason_Snapshot)))
                             enmMachineState = task.m_machineStateBackup;
                     }
                     /* The VM process does the state change itself when the VM is powering off. */

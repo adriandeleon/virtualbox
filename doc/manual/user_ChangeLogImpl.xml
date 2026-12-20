@@ -147,6 +147,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed the guest being left frozen, with the VM still shown
+          as running, when canceling a live snapshot in its final phase</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed global USB device filters losing their Product ID, or
           failing to load, when VirtualBox starts if a Product name is set</para>
       </listitem>
