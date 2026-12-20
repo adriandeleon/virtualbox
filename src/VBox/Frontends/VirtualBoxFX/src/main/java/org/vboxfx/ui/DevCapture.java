@@ -500,7 +500,7 @@ public final class DevCapture
     }
 
     private static final List<String> PREFERENCES_SECTIONS = List.of("General", "Update", "Language", "Display",
-                                                                     "Input", "Proxy");
+                                                                     "Input", "Shortcuts", "Proxy");
 
     private static void capturePreferences(PreferencesDialog dialog, String prefix, List<String> sections, int i)
     {
@@ -518,7 +518,7 @@ public final class DevCapture
         });
     }
 
-    /** The log as opened, then searched for "VMM" with only matching lines shown; then closed. */
+    /** The log as opened, searched for "VMM", with only those lines, then filtered; then closed. */
     private static void captureLog(LogViewer v, String prefix)
     {
         pause(800, () ->
@@ -533,7 +533,16 @@ public final class DevCapture
                 pause(600, () ->
                 {
                     write(v.getScene().snapshot(null), prefix + "-log-only.png");
-                    v.close();
+                    v.setOnlyMatching(false);
+                    v.findText("");
+                    v.addTerm("PGM");
+                    v.addTerm("NAT");
+                    v.toggleBookmark(3);
+                    pause(600, () ->
+                    {
+                        write(v.getScene().snapshot(null), prefix + "-log-filter.png");
+                        v.close();
+                    });
                 });
             });
         });

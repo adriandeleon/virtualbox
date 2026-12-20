@@ -1720,7 +1720,12 @@ public final class VBoxClient implements AutoCloseable
                                          nonNull(vbox.getExtraData(GlobalPreferences.KEY_SCALE)),
                                          nonNull(vbox.getExtraData(GlobalPreferences.KEY_HOVER)),
                                          nonNull(vbox.getExtraData(GlobalPreferences.KEY_SCREEN_SAVER)),
-                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_AUTO_CAPTURE)));
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_AUTO_CAPTURE)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_HOST_KEY)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_MANAGER_SHORTCUTS)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_MACHINE_SHORTCUTS)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_COLOR_THEME)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_FONT_SCALE)));
         });
     }
 
@@ -1764,6 +1769,13 @@ public final class VBoxClient implements AutoCloseable
             extra.put(GlobalPreferences.KEY_SCREEN_SAVER,
                       new String[] { before.disableHostScreenSaver(), after.disableHostScreenSaver() });
             extra.put(GlobalPreferences.KEY_AUTO_CAPTURE, new String[] { before.autoCapture(), after.autoCapture() });
+            extra.put(GlobalPreferences.KEY_HOST_KEY, new String[] { before.hostKey(), after.hostKey() });
+            extra.put(GlobalPreferences.KEY_MANAGER_SHORTCUTS,
+                      new String[] { before.managerShortcuts(), after.managerShortcuts() });
+            extra.put(GlobalPreferences.KEY_MACHINE_SHORTCUTS,
+                      new String[] { before.machineShortcuts(), after.machineShortcuts() });
+            extra.put(GlobalPreferences.KEY_COLOR_THEME, new String[] { before.colorTheme(), after.colorTheme() });
+            extra.put(GlobalPreferences.KEY_FONT_SCALE, new String[] { before.fontScale(), after.fontScale() });
             for (Map.Entry<String, String[]> e : extra.entrySet())
                 if (!e.getValue()[0].equals(e.getValue()[1]))
                     vbox.setExtraData(e.getKey(), e.getValue()[1]);
@@ -1818,6 +1830,48 @@ public final class VBoxClient implements AutoCloseable
             }
             /* Decoded once, so a character split between chunks stays whole; bad bytes become U+FFFD. */
             return new LogText(file, buf.toString(StandardCharsets.UTF_8), offset, Math.max(total, offset), truncated);
+        });
+    }
+
+    /**
+     * The log files of VBoxSVC, the service behind every VirtualBox program,
+     * newest first. Main has no call for them: they are VBoxSVC.log and its
+     * older copies in the VirtualBox home folder.
+     */
+    public CompletableFuture<List<LogFile>> serviceLogFiles()
+    {
+        return call(vbox::getHomeFolder).thenApplyAsync(home ->
+        {
+            List<LogFile> out = new ArrayList<>();
+            String[] names = new File(home).list((dir, n) -> n.matches("VBoxSVC\\.log(\\.\\d{1,4})?"));
+            for (String n : names == null ? new String[0] : names)
+            {
+                String number = n.substring("VBoxSVC.log".length());
+                out.add(new LogFile(number.isEmpty() ? 0 : Integer.parseInt(number.substring(1)), n,
+                                    new File(home, n).getPath()));
+            }
+            out.sort(java.util.Comparator.comparingInt(LogFile::index));
+            return out;
+        });
+    }
+
+    /** Reads up to limit bytes of a file from serviceLogFiles, straight from the disk. */
+    public CompletableFuture<LogText> readServiceLog(LogFile file, long limit)
+    {
+        return CompletableFuture.supplyAsync(() ->
+        {
+            File f = new File(file.path());
+            try (java.io.InputStream in = new java.io.FileInputStream(f))
+            {
+                byte[] bytes = in.readNBytes((int) Math.min(limit, Integer.MAX_VALUE - 8));
+                long total = Math.max(f.length(), bytes.length);
+                return new LogText(file, new String(bytes, StandardCharsets.UTF_8), bytes.length, total,
+                                   total > bytes.length);
+            }
+            catch (java.io.IOException e)
+            {
+                throw new java.io.UncheckedIOException(e);
+            }
         });
     }
 

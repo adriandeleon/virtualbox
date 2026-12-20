@@ -23,7 +23,9 @@ import java.util.stream.Collectors;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
+import javafx.beans.property.SimpleObjectProperty;
 import javafx.collections.ListChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
@@ -95,7 +97,9 @@ import org.vboxfx.model.GroupMoves;
 import org.vboxfx.model.MachineAction;
 import org.vboxfx.model.Operation;
 import org.vboxfx.model.PreferencesCheck;
+import org.vboxfx.model.QtKeys;
 import org.vboxfx.model.QuickEdit;
+import org.vboxfx.model.Shortcuts;
 import org.vboxfx.model.SnapshotSummary;
 import org.vboxfx.model.VmItem;
 import org.vboxfx.model.VmListModel;
@@ -135,6 +139,10 @@ public final class ManagerView extends BorderPane
     private final MenuButton toolsBtn = new MenuButton("Tools");
     private ToolsWindow tools;
     private final Map<String, LogViewer> logViewers = new HashMap<>();
+    private LogViewer serviceLog;
+    /** The Qt manager's shortcuts, by action ID; the menus and the log windows follow them. */
+    private final ObjectProperty<Map<String, String>> shortcuts =
+            new SimpleObjectProperty<>(Shortcuts.read(Shortcuts.Pool.MANAGER, ""));
     private String vboxHome = "";
     private final ToggleButton darkToggle = new ToggleButton();
     private final ToggleButton activityToggle = new ToggleButton("Activity");
@@ -345,6 +353,8 @@ public final class ManagerView extends BorderPane
                     details.setLayout(DetailsLayout.parse(extra.get(DetailsLayout.KEY)));
                     details.setInterval(DetailsLayout.interval(extra.get(DetailsLayout.INTERVAL_KEY)));
                     vmActivity.setShowExits(ActivityColumn.isOn(extra.get(ActivityColumn.SHOW_EXITS_KEY)));
+                    shortcuts.set(Shortcuts.read(Shortcuts.Pool.MANAGER,
+                                                 extra.get(GlobalPreferences.KEY_MANAGER_SHORTCUTS)));
                     lastItemStored = extra.get(GroupDefinitions.LAST_ITEM_KEY);
                     if (!tree.select(lastItemStored))
                         tree.selectFirstMachine();
@@ -438,6 +448,8 @@ public final class ManagerView extends BorderPane
                     details.windowSettingsChanged(x.machineId());
                 if (x.machineId().isEmpty() && x.key().equals(ActivityColumn.SHOW_EXITS_KEY))
                     vmActivity.setShowExits(ActivityColumn.isOn(x.value()));
+                if (x.machineId().isEmpty() && x.key().equals(GlobalPreferences.KEY_MANAGER_SHORTCUTS))
+                    shortcuts.set(Shortcuts.read(Shortcuts.Pool.MANAGER, x.value()));
             }
         }
         updateActions();
@@ -1298,10 +1310,30 @@ public final class ManagerView extends BorderPane
         {
             if (v != null)
                 v.close();
-            v = new LogViewer(owner, client, vm.id(), vm.nameProperty().get(), darkProperty());
+            v = new LogViewer(owner, LogViewer.Source.ofMachine(client, vm.id(), vm.nameProperty().get()), this::keysFor,
+                              darkProperty());
             logViewers.put(vm.id(), v);
         }
-        LogViewer viewer = v;
+        return show(v);
+    }
+
+    /** Help > VBoxSVC Log: the service's own logs, in the same kind of window. */
+    CompletableFuture<LogViewer> openServiceLog()
+    {
+        if (client == null)
+            return CompletableFuture.failedFuture(new IllegalStateException("Not connected"));
+        javafx.stage.Window owner = getScene().getWindow();
+        if (serviceLog == null || serviceLog.getOwner() != owner)
+        {
+            if (serviceLog != null)
+                serviceLog.close();
+            serviceLog = new LogViewer(owner, LogViewer.Source.ofService(client), this::keysFor, darkProperty());
+        }
+        return show(serviceLog);
+    }
+
+    private static CompletableFuture<LogViewer> show(LogViewer viewer)
+    {
         viewer.show();
         viewer.toFront();
         return viewer.reload().thenApply(x -> viewer);
@@ -1709,68 +1741,71 @@ public final class ManagerView extends BorderPane
     public MenuBar createMenuBar(BooleanProperty titleBarMenus, Runnable quit)
     {
         MenuItem quitItem = new MenuItem("Quit");
-        quitItem.setAccelerator(KeyCombination.keyCombination("Shortcut+Q"));
+        withKeys(quitItem, "Exit");
         quitItem.setOnAction(e -> quit.run());
-        /* The Qt manager's shortcuts. */
+        /* The Qt manager's shortcuts, by its action IDs. */
         MenuItem importItem = new MenuItem("Import Appliance…", Icons.of(Material2OutlinedMZ.UNARCHIVE));
-        importItem.setAccelerator(KeyCombination.keyCombination("Shortcut+I"));
+        withKeys(importItem, "ImportAppliance");
         importItem.setOnAction(e -> importAppliance());
         importItem.disableProperty().bind(newBtn.disableProperty());
         MenuItem exportItem = new MenuItem("Export Appliance…", Icons.of(Material2OutlinedAL.FILE_UPLOAD));
-        exportItem.setAccelerator(KeyCombination.keyCombination("Shortcut+E"));
+        withKeys(exportItem, "ExportAppliance");
         exportItem.setOnAction(e -> exportAppliance());
         exportItem.disableProperty().bind(newBtn.disableProperty());
         MenuItem prefsItem = new MenuItem("Preferences…", Icons.of(Material2OutlinedMZ.TUNE));
-        prefsItem.setAccelerator(KeyCombination.keyCombination("Shortcut+G"));
+        withKeys(prefsItem, "Preferences");
         prefsItem.setOnAction(e -> openPreferences());
         prefsItem.disableProperty().bind(newBtn.disableProperty());
         MenuItem addItem = new MenuItem("Add Machine…", Icons.of(Material2OutlinedAL.LIBRARY_ADD));
-        addItem.setAccelerator(KeyCombination.keyCombination("Shortcut+A"));
+        withKeys(addItem, "AddVM");
         addItem.setOnAction(e -> addMachine());
         addItem.disableProperty().bind(newBtn.disableProperty());
         Menu file = new Menu("File", null,
-                             item("New Machine…", Material2OutlinedAL.ADD_CIRCLE_OUTLINE, "Shortcut+N", newBtn),
+                             item("New Machine…", Material2OutlinedAL.ADD_CIRCLE_OUTLINE, "NewVM", newBtn),
                              addItem,
                              new SeparatorMenuItem(),
                              importItem, exportItem,
                              new SeparatorMenuItem(),
                              prefsItem,
                              new SeparatorMenuItem(),
-                             item("Refresh", Material2OutlinedMZ.REFRESH, "F5", refreshBtn),
+                             withKeys(item("Refresh", Material2OutlinedMZ.REFRESH, null, refreshBtn), "", "F5"),
                              new SeparatorMenuItem(),
                              quitItem);
 
         MenuItem snapshot = new MenuItem("Take Snapshot…", Icons.of(Material2OutlinedAL.ADD_A_PHOTO));
         snapshot.setOnAction(e -> withMachine(this::takeSnapshot));
         MenuItem clone = new MenuItem("Clone…", Icons.of(Material2OutlinedAL.CONTENT_COPY));
-        clone.setAccelerator(KeyCombination.keyCombination("Shortcut+O"));
+        withKeys(clone, "CloneVM");
         clone.setOnAction(e -> withMachine(this::cloneVm));
         MenuItem showLog = new MenuItem("Show Log…", Icons.of(Material2OutlinedAL.ARTICLE));
-        showLog.setAccelerator(KeyCombination.keyCombination("Shortcut+L"));
+        withKeys(showLog, "ToolsMachineLogViewer");
         showLog.setOnAction(e -> withLogMachine(this::showLog));
         Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
         MenuItem record = new MenuItem("Start Recording", Icons.of(Material2OutlinedMZ.VIDEOCAM));
         Menu machine = new Menu("Machine", null,
-                                startItem(), startItems().get(0), startItems().get(1),
+                                withKeys(startItem(), "StartVMNormal"),
+                                withKeys(startItems().get(0), "StartVMHeadless"),
+                                withKeys(startItems().get(1), "StartVMDetachable"),
                                 new SeparatorMenuItem(),
-                                pauseItem(),
-                                item("Reset…", Material2OutlinedMZ.REPLAY, null, resetBtn),
-                                item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, null, acpiBtn),
-                                item("Save State", Material2OutlinedMZ.SAVE, null, saveBtn),
-                                item("Power Off", Material2OutlinedMZ.POWER_OFF, null, powerOffBtn),
-                                item("Discard Saved State…", Material2OutlinedAL.DELETE_SWEEP, null, discardBtn),
+                                withKeys(pauseItem(), "PauseVM"),
+                                item("Reset…", Material2OutlinedMZ.REPLAY, "ResetVM", resetBtn),
+                                item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, "ACPIShutdownVM", acpiBtn),
+                                item("Save State", Material2OutlinedMZ.SAVE, "SaveVM", saveBtn),
+                                item("Power Off", Material2OutlinedMZ.POWER_OFF, "PowerOffVM", powerOffBtn),
+                                item("Discard Saved State…", Material2OutlinedAL.DELETE_SWEEP, "DiscardVM", discardBtn),
                                 new SeparatorMenuItem(),
-                                item("Settings…", Material2OutlinedMZ.SETTINGS, "Shortcut+S", settingsBtn),
+                                item("Settings…", Material2OutlinedMZ.SETTINGS, "SettingsVM", settingsBtn),
                                 clone,
-                                item("Move…", Material2OutlinedMZ.SUBDIRECTORY_ARROW_RIGHT, null, moveBtn),
+                                item("Move…", Material2OutlinedMZ.SUBDIRECTORY_ARROW_RIGHT, "MoveVM", moveBtn),
                                 snapshot,
                                 record,
                                 moveTo,
                                 new SeparatorMenuItem(),
                                 showLog,
-                                item("Show in File Manager", Material2OutlinedAL.FOLDER_OPEN, null, folderBtn),
+                                item("Show in File Manager", Material2OutlinedAL.FOLDER_OPEN, "ShowVMInFileManager",
+                                     folderBtn),
                                 new SeparatorMenuItem(),
-                                item("Remove…", Material2OutlinedAL.DELETE, null, removeBtn));
+                                item("Remove…", Material2OutlinedAL.DELETE, "RemoveVM", removeBtn));
         machine.setOnShowing(e ->
         {
             VmItem vm = tree.selectedMachine();
@@ -1783,14 +1818,14 @@ public final class ManagerView extends BorderPane
         });
 
         MenuItem renameItem = new MenuItem("Rename Group…", Icons.of(Material2OutlinedAL.EDIT));
-        renameItem.setAccelerator(KeyCombination.keyCombination("F2"));
+        withKeys(renameItem, "RenameVMGroup", "F2");
         renameItem.setOnAction(e -> { if (selectedGroupNode() != null) renameGroup(selectedGroupNode()); });
         MenuItem ungroupItem = new MenuItem("Ungroup", Icons.of(Material2OutlinedAL.FOLDER_OPEN));
         ungroupItem.setOnAction(e -> { if (selectedGroupNode() != null) ungroup(selectedGroupNode().path()); });
         MenuItem sortItem = new MenuItem("Sort", Icons.of(Material2OutlinedMZ.SORT_BY_ALPHA));
         sortItem.setOnAction(e -> { if (sortTarget() != null) sortGroup(sortTarget()); });
         MenuItem searchItem = new MenuItem("Search", Icons.of(Material2OutlinedMZ.SEARCH));
-        searchItem.setAccelerator(KeyCombination.keyCombination("Shortcut+F"));
+        withKeys(searchItem, "SearchVM");
         searchItem.setOnAction(e -> focusSearch());
         Menu groupMenu = new Menu("Group", null, renameItem, ungroupItem, new SeparatorMenuItem(), sortItem,
                                   searchItem);
@@ -1811,7 +1846,10 @@ public final class ManagerView extends BorderPane
 
         MenuItem about = new MenuItem("About VirtualBoxFX", Icons.of(Material2OutlinedAL.INFO));
         about.setOnAction(e -> showAbout());
-        Menu help = new Menu("Help", null, about);
+        MenuItem service = new MenuItem("VBoxSVC Log…", Icons.of(Material2OutlinedAL.ARTICLE));
+        service.setOnAction(e -> openServiceLog());
+        service.disableProperty().bind(newBtn.disableProperty());
+        Menu help = new Menu("Help", null, service, new SeparatorMenuItem(), withKeys(about, "About"));
 
         MenuBar bar = new MenuBar(file, machine, groupMenu, toolsMenu, view, help);
         bar.getStyleClass().add("app-menu-bar");
@@ -1821,21 +1859,22 @@ public final class ManagerView extends BorderPane
     /** The Tools entries, for the toolbar button and the menu (an item can be in one place only). */
     private List<MenuItem> toolItems(boolean accelerators)
     {
-        record Entry(String text, Ikon icon, String accelerator, String tab) {}
-        /* The Qt manager's shortcuts for the same tools. */
-        List<Entry> entries = List.of(new Entry("Media…", Material2OutlinedMZ.STORAGE, "Shortcut+D", ToolsWindow.MEDIA),
-                                      new Entry("Networks…", Material2OutlinedAL.DEVICE_HUB, "Shortcut+H",
+        /* shortcut: the Qt manager's action ID for the same tool. */
+        record Entry(String text, Ikon icon, String shortcut, String tab) {}
+        List<Entry> entries = List.of(new Entry("Media…", Material2OutlinedMZ.STORAGE, "VirtualMediaManager",
+                                                ToolsWindow.MEDIA),
+                                      new Entry("Networks…", Material2OutlinedAL.DEVICE_HUB, "HostNetworkManager",
                                                 ToolsWindow.NETWORKS),
-                                      new Entry("Extension Packs…", Material2OutlinedAL.EXTENSION, "Shortcut+T",
+                                      new Entry("Extension Packs…", Material2OutlinedAL.EXTENSION, "ExtensionPackManager",
                                                 ToolsWindow.EXTENSION_PACKS),
-                                      /* The Qt manager has no shortcut for this one. */
-                                      new Entry("VM Activity Overview…", Material2OutlinedMZ.SHOW_CHART, null,
+                                      new Entry("VM Activity Overview…", Material2OutlinedMZ.SHOW_CHART,
+                                                "ToolsGlobalVMActivityOverview",
                                                 ToolsWindow.ACTIVITY));
         return entries.stream().map(e ->
         {
             MenuItem item = new MenuItem(e.text(), Icons.of(e.icon()));
-            if (accelerators && e.accelerator() != null)
-                item.setAccelerator(KeyCombination.keyCombination(e.accelerator()));
+            if (accelerators)
+                withKeys(item, e.shortcut());
             item.setOnAction(x -> openTools(e.tab()));
             item.disableProperty().bind(toolsBtn.disableProperty());
             return item;
@@ -1867,19 +1906,58 @@ public final class ManagerView extends BorderPane
         return run(title, null, work);
     }
 
-    /** A menu item that fires source and is enabled exactly when source is. */
-    private static MenuItem item(String text, Ikon icon, String accelerator, ButtonBase source)
+    /** Gives a menu item the keys set for a Qt manager action, now and whenever they change. */
+    private MenuItem withKeys(MenuItem item, String shortcut)
+    {
+        return withKeys(item, shortcut, "");
+    }
+
+    /** The same, with keys of this manager's own for when none are set and no other action uses them. */
+    private MenuItem withKeys(MenuItem item, String shortcut, String own)
+    {
+        item.acceleratorProperty().bind(shortcuts.map(keys ->
+        {
+            String k = keys.getOrDefault(shortcut, "");
+            return keyCombination(!k.isEmpty() || isUsed(keys, own) ? k : own);
+        }));
+        return item;
+    }
+
+    private static boolean isUsed(Map<String, String> shortcuts, String keys)
+    {
+        return Shortcuts.actions(Shortcuts.Pool.MANAGER).stream()
+                        .anyMatch(a -> a.scope().isEmpty() && keys.equals(shortcuts.get(a.id())));
+    }
+
+    /** The keys for a Qt manager action, or null; for the log windows. */
+    private KeyCombination keysFor(String shortcut)
+    {
+        return keyCombination(shortcuts.get().getOrDefault(shortcut, ""));
+    }
+
+    /** Keys that are typed as text are left out: a menu would take them from the search field. */
+    private static KeyCombination keyCombination(String keys)
+    {
+        return QtKeys.isTyping(keys) ? null : QtKeys.combination(keys);
+    }
+
+    /**
+     * A menu item that fires source and is enabled exactly when source is.
+     *
+     * @param shortcut the Qt manager's action ID to take the keys from, or null
+     */
+    private MenuItem item(String text, Ikon icon, String shortcut, ButtonBase source)
     {
         MenuItem item = new MenuItem(text, Icons.of(icon));
-        if (accelerator != null)
-            item.setAccelerator(KeyCombination.keyCombination(accelerator));
+        if (shortcut != null)
+            withKeys(item, shortcut);
         item.setOnAction(e -> source.fire());
         item.disableProperty().bind(source.disableProperty());
         return item;
     }
 
     /** The same for a button whose text and icon follow the machine's state. */
-    private static MenuItem liveItem(ButtonBase source, Ikon off, Ikon on, String onText)
+    private MenuItem liveItem(ButtonBase source, Ikon off, Ikon on, String onText)
     {
         MenuItem item = item(source.getText(), off, null, source);
         item.textProperty().bind(source.textProperty());

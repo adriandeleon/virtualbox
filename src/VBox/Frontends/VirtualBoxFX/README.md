@@ -389,10 +389,35 @@ launches the existing Qt `VirtualBoxVM` window via
   the mouse, the host screen saver and keyboard capture. Settings live where
   the Qt manager keeps them (system properties, the host update agent, global
   extradata), so both managers show the same; only what changed is written.
+  - *Input* (Phase 21): the host key combination, up to three keys. They are
+    picked from a menu, not pressed as in Qt, because JavaFX does not tell the
+    left Ctrl, Alt or Shift from the right one.
+  - *Shortcuts* (Phase 21): the keyboard shortcuts of machine windows and of
+    the Qt manager, in a table that can be searched. Click the field and press
+    the keys. Changed ones are bold; keys used twice in the same window are
+    red and stop *Save*, as in Qt. Only what differs from Qt's defaults is
+    stored.
+  - This manager's menus and log windows use the same manager shortcuts and
+    follow a change at once. Its own F5 (*Refresh*) and F2 (*Rename Group*)
+    give way to a shortcut with those keys. Keys that can be typed, such as a
+    plain letter, are refused: they would run while you search.
+  - *Display* also has the font size of VirtualBox's own windows (40 to 200 %)
+    and their colour theme (Phase 21). As in Qt, the theme can only be chosen
+    on Windows; on Linux and macOS those windows follow the desktop.
 - **Logs** (Phase 5, *Machine > Show Log…*, Ctrl+L): VBox.log, its older
   copies and VBoxHardening.log, read through Main, with line numbers; find
   (Enter / Shift+Enter, F3) with a match count, only matching lines, copy
   (Ctrl+C), reload, save a copy. Up to 64 MB of a log is shown.
+  - *Filter* (Phase 21) shows only the lines with any, or all, of some terms.
+    A term is a word or a regular expression, and capitals do not matter; one
+    that is not a valid expression is looked for as plain text. Qt's
+    suggestions (`NAT`, `PGM` and so on) are in a menu. Find then looks in the
+    lines that are left.
+  - *Bookmarks* (Phase 21): click a line's number, or Ctrl+B; F2 and Shift+F2
+    go through them, the menu lists them. They last until the manager exits
+    and go away when the file becomes another run's log.
+  - *Help > VBoxSVC Log…* (Phase 21) shows VBoxSVC.log and its older copies
+    from the VirtualBox home folder in the same kind of window.
 - **Remove**: Remove Only, or Delete All Files (settings, logs, snapshots, hard
   disks, and ISO or floppy images inside the machine's own folder; images
   elsewhere are kept, as in the Qt GUI). Running machines cannot be removed.
@@ -510,6 +535,10 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    PreferencesCheck: the Qt preference formats and checks (unit-tested)
                    GroupMoves: new group lists for a drop; Main's group name rules (unit-tested)
                    LogSearch: log lines and find (unit-tested)
+                   LogFilter / LogBookmarks: the log window's filter and marks (unit-tested)
+                   HostKey: the host key combination, on each host (unit-tested)
+                   Shortcuts: the Qt GUI's actions (shortcuts.txt) and stored keys (unit-tested)
+                   QtKeys: Qt key sequences to and from JavaFX (unit-tested)
                    UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
                    MachineFilter: the tree's search (unit-tested)
                    MachineAction: what can be done in which state, and the questions (unit-tested)
@@ -525,7 +554,7 @@ org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SelectionPane, ScreenP
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    WindowPage, QuickEditor,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
-                   ImportDialog, PreferencesDialog, LogViewer,
+                   ImportDialog, PreferencesDialog, HostKeyField, ShortcutsEditor, LogViewer,
                    ActivityPane, ActivityChart, ActivityOverviewPane,
                    WindowActivator, DevCapture
 ```
@@ -538,6 +567,32 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 21 (2026-12-20), on two machines made by VBoxManage (64 MB each), one
+run three times and one never started. Same sandbox as Phase 20, the app driven
+with real mouse and keyboard input. The stored values were read back with
+`VBoxManage getextradata global`, the filter's counts compared with `grep`:
+
+| Check | Result |
+|---|---|
+| Host key: none, two and three keys, *Default* | Stored as `0`, `65507,65513`, `65507,65508,65513` and `65508`; a fourth key cannot be added |
+| Shortcuts of both windows: new keys, *None*, *Restore Defaults* | Stored in Qt's format, only what differs (`Pause=None,Reset=Z`); nothing left after restoring |
+| The same key twice; a plain letter in the manager | Both red, named below, Save is off; refused with the reason |
+| Preferences saved without a change | Nothing written |
+| Manager shortcuts changed here or with VBoxManage | The menus show and use them at once; *Refresh* gives up F5 when another action has it; a stored plain letter is ignored |
+| Font size | Stored; the colour theme is off on this host, as in Qt |
+| Log filter: any or all terms, a suggestion, an invalid expression, find within it | Same counts as `grep`; the expression is taken as text |
+| Bookmarks: by click, Ctrl+B, F2, Shift+F2, the menu, all removed | Work; those the filter hides are marked in the menu |
+| Reload; a reload after another run | Bookmarks stay; they go when the file is a new one |
+| A 60 MB log with 783,870 lines | Read in 2.8 s, filtered in 0.7 s; its saved copy is identical |
+| Help > VBoxSVC Log… | The log and its older copies |
+| Escape in a log window | Closes a menu, clears the find field, then closes the window |
+| Light, dark | Nothing cut off |
+| `mvn test` | 125 tests pass (12 new) |
+
+Not tested: whether the Qt windows follow the host key, shortcuts and font size
+written here, the colour theme (it applies on Windows only), keyboard layouts
+other than US, Windows and macOS hosts.
 
 Phase 20 (2026-12-20), on two machines made by VBoxManage (64 MB each), one
 kept off and one started, saved and resumed. Same sandbox as Phase 19, so
@@ -1154,10 +1209,14 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   layout until the Qt manager saves it; both managers ignore it.
 - Drag and drop: whether Ctrl is held counts when the drag starts. Qt also
   follows it during the drag, but JavaFX does not report keys then.
-- Preferences not yet: the host key and keyboard shortcuts, the Qt windows'
-  colour theme and font size, checking for updates now.
-- Logs not yet: other logs (VBoxSVC, the installer), filters and bookmarks as
-  in the Qt log viewer, several machines in one window.
+- Preferences not yet: checking for updates now.
+- Shortcuts: the list in `shortcuts.txt` was taken from the Qt sources
+  (`globals/UIActionPool*.cpp`) and has to follow them by hand. The debugger's
+  and the macOS Dock's actions are not in it; keys stored for them are kept.
+  Qt's *Snapshot Pane* and *Media Manager* shortcuts and the like can be set,
+  but this manager has no keys for those pages yet.
+- Logs not yet: the installer's log, several machines in one window, line
+  wrapping and the font size.
 - The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and
   `glue-java.xsl` (fork PR #22, merged into `main`, not yet into this branch); the
   workaround here stays correct with or without it.

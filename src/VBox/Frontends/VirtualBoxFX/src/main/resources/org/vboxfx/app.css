@@ -186,14 +186,24 @@
     -fx-font-family: "monospace";
     -fx-font-size: 12px;
     -fx-padding: 1px 8px;
+    -fx-cell-size: 22px;
 }
 .log-view .list-cell:match { -fx-background-color: -color-warning-subtle; }
 .log-view .list-cell:match:selected { -fx-background-color: -color-accent-subtle; }
 .log-line-number {
     -fx-text-fill: -color-fg-subtle;
-    -fx-min-width: 52px;
+    -fx-min-width: 68px;
     -fx-alignment: center-right;
+    -fx-cursor: hand;
 }
+.log-line-number .ikonli-font-icon { -fx-icon-color: -color-accent-fg; }
+
+/* Keys of the host key combination and terms of the log filter: click to remove. */
+.chip { -fx-padding: 4 8 4 10; -fx-background-radius: 12; -fx-border-radius: 12; }
+
+/* Preferences > Shortcuts. */
+.shortcuts-table .shortcut-keys:changed { -fx-font-weight: bold; }
+.shortcuts-table .shortcut-keys:clash   { -fx-text-fill: -color-danger-fg; }
 
 /* Drag and drop in the machine tree: into a group, or between rows. */
 .machine-tree .tree-cell:drop-into { -fx-background-color: -color-accent-subtle; }
