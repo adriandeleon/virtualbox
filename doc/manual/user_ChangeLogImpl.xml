@@ -166,6 +166,18 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed the VM process and VBoxSVC hanging when the guest shuts
+          itself down, or the virtual machine is paused or powered off, just as
+          taking or deleting a snapshot of the running machine is started</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed a virtual machine being shown as running although it is
+          powered off when the guest shuts itself down while a snapshot is being
+          deleted</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed global USB device filters losing their Product ID, or
           failing to load, when VirtualBox starts if a Product name is set</para>
       </listitem>
