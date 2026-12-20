@@ -27,6 +27,7 @@ import org.vboxfx.api.HostOnlyInfo;
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.NatNetworkInfo;
 import org.vboxfx.api.NewVmSpec;
+import org.vboxfx.api.VmState;
 import org.vboxfx.model.VmItem;
 
 /**
@@ -50,6 +51,27 @@ public final class DevCapture
     public static void run(ManagerView view, String prefix, long firstDelayMs)
     {
         Scene scene = view.getScene();
+        /*
+         * -Dvboxfx.snapshotActions="MACHINE|op;op;…" presses only those machine
+         * actions, as the user would, writes -action-N.png after each, then
+         * exits. It starts, stops and moves the machine: use it only with test
+         * machines.
+         */
+        String actions = System.getProperty("vboxfx.snapshotActions", "");
+        if (!actions.isEmpty())
+        {
+            String[] parts = actions.split("\\|", 2);
+            VmItem vm = view.machineNamed(parts[0]);
+            if (vm == null)
+            {
+                System.out.println("vboxfx: actions: no machine " + parts[0]);
+                Platform.exit();
+                return;
+            }
+            view.selectForCapture(vm);
+            pause(firstDelayMs, () -> machineOps(view, prefix, vm, List.of(parts[1].split(";")), 0));
+            return;
+        }
         List<Step> steps = new ArrayList<>();
         steps.add(new Step(() -> write(scene.snapshot(null), prefix + "-main.png"), 1200));
         steps.add(new Step(() -> view.selectTab(1), 1200));
@@ -331,18 +353,78 @@ public final class DevCapture
     /** If the save asks about a disc the guest has locked, captures the question and answers Force. */
     private static void answerLocked(String prefix, int tries)
     {
+        answer("Disc Locked", prefix + "-storage-locked.png", tries);
+    }
+
+    /** Waits for the question with this title, writes it to file and presses its first button. */
+    private static void answer(String title, String file, int tries)
+    {
         pause(300, () ->
         {
             for (Window w : List.copyOf(Window.getWindows()))
-                if (w instanceof Stage stage && "Disc Locked".equals(stage.getTitle())
+                if (w instanceof Stage stage && title.equals(stage.getTitle())
                     && stage.getScene().getRoot() instanceof DialogPane pane)
                 {
-                    write(stage.getScene().snapshot(null), prefix + "-storage-locked.png");
+                    write(stage.getScene().snapshot(null), file);
                     ((Button) pane.lookupButton(pane.getButtonTypes().getFirst())).fire();
                     return;
                 }
             if (tries > 0)
-                answerLocked(prefix, tries - 1);
+                answer(title, file, tries - 1);
+        });
+    }
+
+    /** Runs ops[i…] on vm (see ManagerView.machineOpForCapture), each once the one before has settled, then exits. */
+    private static void machineOps(ManagerView view, String prefix, VmItem vm, List<String> ops, int i)
+    {
+        if (i == ops.size())
+        {
+            Platform.exit();
+            return;
+        }
+        String op = ops.get(i);
+        String file = prefix + "-action-" + (i + 1);
+        if (op.equals("menu") || op.equals("menubar"))
+        {
+            if (op.equals("menu"))
+                view.showContextMenuForCapture();
+            else if (view.getScene().lookup(".app-menu-bar") instanceof MenuBar bar)
+                bar.getMenus().get(1).show();
+            pause(700, () ->
+            {
+                for (Window w : List.copyOf(Window.getWindows()))
+                    if (w instanceof PopupWindow popup && popup.isShowing())
+                    {
+                        write(popup.getScene().snapshot(null), file + "-menu.png");
+                        popup.hide();
+                    }
+                machineOps(view, prefix, vm, ops, i + 1);
+            });
+            return;
+        }
+        if (op.equals("reset"))
+            answer("Reset Virtual Machine", file + "-question.png", 20);
+        if (op.equals("discard"))
+            answer("Discard Saved State", file + "-question.png", 20);
+        /* Not from the timer itself: a question cannot open there. */
+        Platform.runLater(() -> view.machineOpForCapture(op));
+        settle(view, vm, 100, () ->
+        {
+            System.out.println("vboxfx: " + op + " -> " + vm.stateProperty().get().label() + ", "
+                               + vm.settingsFileProperty().get());
+            write(view.getScene().snapshot(null), file + ".png");
+            machineOps(view, prefix, vm, ops, i + 1);
+        });
+    }
+
+    private static void settle(ManagerView view, VmItem vm, int tries, Runnable then)
+    {
+        pause(300, () ->
+        {
+            if (tries > 0 && !(view.idleForCapture() && vm.stateProperty().get().kind() != VmState.Kind.BUSY))
+                settle(view, vm, tries - 1, then);
+            else
+                then.run();
         });
     }
 

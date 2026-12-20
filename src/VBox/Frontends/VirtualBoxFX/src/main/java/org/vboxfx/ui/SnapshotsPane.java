@@ -344,6 +344,8 @@ final class SnapshotsPane extends BorderPane
             current.revisionProperty().addListener(reload);
             current.stateProperty().addListener(actions);
         }
+        noDetails.setText(vm != null ? "Select a snapshot to see its details."
+                                     : "Select a single machine to see its snapshots.");
         reload();
     }
 

@@ -5,6 +5,7 @@ import java.io.File;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -23,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
+import java.util.stream.Stream;
 
 import org.virtualbox_7_3.AccessMode;
 import org.virtualbox_7_3.AudioControllerType;
@@ -38,6 +40,7 @@ import org.virtualbox_7_3.DnDMode;
 import org.virtualbox_7_3.FirmwareType;
 import org.virtualbox_7_3.GraphicsControllerType;
 import org.virtualbox_7_3.GraphicsFeature;
+import org.virtualbox_7_3.GuestMonitorStatus;
 import org.virtualbox_7_3.Holder;
 import org.virtualbox_7_3.CloneMode;
 import org.virtualbox_7_3.CloneOptions;
@@ -45,6 +48,7 @@ import org.virtualbox_7_3.ExportOptions;
 import org.virtualbox_7_3.HWVirtExPropertyType;
 import org.virtualbox_7_3.IAppliance;
 import org.virtualbox_7_3.IConsole;
+import org.virtualbox_7_3.IDisplay;
 import org.virtualbox_7_3.IDHCPServer;
 import org.virtualbox_7_3.IEvent;
 import org.virtualbox_7_3.IEventListener;
@@ -291,16 +295,126 @@ public final class VBoxClient implements AutoCloseable
     /**
      * Starts the machine. With frontend "gui" VBoxSVC launches the existing Qt VM
      * window (VirtualBoxVM), exactly as the Qt manager does; "headless" runs it
-     * without a window.
+     * without a window, and "separate" runs it headless with a Qt window that
+     * can be closed while the machine goes on.
      */
     public CompletableFuture<Void> start(String id, String frontend, DoubleConsumer percent)
     {
         return call(() ->
         {
             ISession session = mgr.getSessionObject();
-            IProgress progress = vbox.findMachine(id).launchVMProcess(session, frontend, List.of());
+            IProgress progress = vbox.findMachine(id).launchVMProcess(session, frontend, displayEnvironment());
             return track(progress, percent, session::unlockMachine);
         }).thenCompose(f -> f);
+    }
+
+    /** The X display to open a VM window on: this app's, not the one VBoxSVC was started on. As the Qt manager. */
+    private static List<String> displayEnvironment()
+    {
+        return Stream.of("DISPLAY", "XAUTHORITY").filter(v -> System.getenv(v) != null)
+                     .map(v -> v + "=" + System.getenv(v)).toList();
+    }
+
+    /**
+     * Shows a running machine's window. A machine without one, started
+     * headless, gets a separate window that can be closed again.
+     *
+     * @return the native window still to be brought to the front, or 0 if
+     *         there is nothing left to do (IMachine::showConsoleWindow)
+     */
+    public CompletableFuture<Long> show(String id, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            if (m.getSessionState() == SessionState.Locked && m.canShowConsoleWindow())
+                return CompletableFuture.completedFuture(m.showConsoleWindow());
+            if (!"headless".equals(m.getSessionName()))
+                throw new VBoxApiException("The virtual machine has no window to show.", VBOX_E_INVALID_VM_STATE, null);
+            ISession session = mgr.getSessionObject();
+            IProgress progress = m.launchVMProcess(session, "separate", displayEnvironment());
+            return track(progress, percent, session::unlockMachine).thenApply(v -> 0L);
+        }).thenCompose(f -> f);
+    }
+
+    public CompletableFuture<Void> pause(String id)
+    {
+        return withSession(id, LockType.Shared, p -> {}, s ->
+        {
+            runningConsole(s).pause();
+            return null;
+        });
+    }
+
+    public CompletableFuture<Void> resume(String id)
+    {
+        return withSession(id, LockType.Shared, p -> {}, s ->
+        {
+            runningConsole(s).resume();
+            return null;
+        });
+    }
+
+    /** Resets the machine like its reset button: the guest gets no chance to save anything. */
+    public CompletableFuture<Void> reset(String id)
+    {
+        return withSession(id, LockType.Shared, p -> {}, s ->
+        {
+            runningConsole(s).reset();
+            return null;
+        });
+    }
+
+    /** Drops the saved state and its file; the machine is then powered off. */
+    public CompletableFuture<Void> discardSavedState(String id)
+    {
+        return withSession(id, LockType.Write, p -> {}, s ->
+        {
+            s.getMachine().discardSavedState(true);
+            return null;
+        });
+    }
+
+    /**
+     * Adds an existing machine, from its .vbox file, to the list.
+     *
+     * @return its id
+     */
+    public CompletableFuture<String> addMachine(String settingsFile)
+    {
+        return call(() ->
+        {
+            /* Main refuses a machine it knows, but names only the file. */
+            for (IMachine other : vbox.getMachines())
+                if (other.getSettingsFilePath().equals(settingsFile))
+                    throw new VBoxApiException("This machine is already in the list"
+                                               + (other.getAccessible() ? ", as \"" + other.getName() + "\"." : "."),
+                                               0, null);
+            IMachine m = vbox.openMachine(settingsFile, "");
+            vbox.registerMachine(m);
+            return m.getId();
+        });
+    }
+
+    /**
+     * Moves the machine's folder into folder: settings, logs, snapshots and
+     * the disks in it that no other machine uses. Disks elsewhere stay where
+     * they are. This is the Qt manager's "basic" move.
+     */
+    public CompletableFuture<Void> moveMachine(String id, String folder, DoubleConsumer percent)
+    {
+        return withSession(id, LockType.Write, percent, s ->
+        {
+            IMachine m = s.getMachine();
+            Path target = Path.of(folder, m.getName());
+            /* Main refuses this too, but with an error about its own clean-up. */
+            if (target.equals(Path.of(m.getSettingsFilePath()).getParent()))
+                throw new VBoxApiException("The virtual machine is already in " + folder + ".", 0, null);
+            String[] there = target.toFile().list();
+            if (there != null && there.length > 0)
+                throw new VBoxApiException("The folder " + target + " already exists and is not empty.", 0, null);
+            return m.moveTo(folder, "basic");
+        });
     }
 
     /** Presses the virtual ACPI power button; the guest decides whether to shut down. */
@@ -388,9 +502,116 @@ public final class VBoxClient implements AutoCloseable
                     /* Saved without a screenshot. */
                 }
             }
-            return new SnapshotDetails(readSettings(then, true), readSettings(m, false), Map.copyOf(bases),
-                                       png == null || png.length == 0 ? null : png);
+            return new SnapshotDetails(readSettings(then, Reading.SNAPSHOT), readSettings(m, Reading.FULL),
+                                       Map.copyOf(bases), png == null || png.length == 0 ? null : png);
         });
+    }
+
+    /** What the Details tab shows of a machine. Does not lock it. */
+    public CompletableFuture<MachineDetails> details(String id)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            Map<String, MachineDetails.Medium> media = new HashMap<>();
+            for (IMediumAttachment a : m.getMediumAttachments())
+            {
+                IMedium medium = a.getMedium();
+                if (medium != null)
+                    media.put(medium.getLocation(), detailsMedium(medium));
+            }
+            return new MachineDetails(readSettings(m, Reading.OVERVIEW), osTypeName(m.getOSTypeId()),
+                                      m.getEffectiveParavirtProvider().name(),
+                                      m.getAudioSettings().getAdapter().getAudioDriver().name(), Map.copyOf(media));
+        });
+    }
+
+    /** A disk by its base image, as the Qt GUI shows it: after a snapshot the machine uses a differencing one. */
+    private static MachineDetails.Medium detailsMedium(IMedium medium)
+    {
+        IMedium base = medium.getBase();
+        boolean missing = isMissing(medium); /* First, as the size is not known until the medium has been checked. */
+        return new MachineDetails.Medium(base.getName(), base.getType().name(), medium.getLogicalSize(),
+                                         medium.getHostDrive(), missing);
+    }
+
+    /** Whether the medium, or one that it needs since a snapshot or a linked clone was made of it, cannot be read. */
+    private static boolean isMissing(IMedium medium)
+    {
+        for (IMedium m = medium; m != null; m = m.getParent())
+            /* Inaccessible: not checked since VBoxSVC started, or missing then; see mediumInfo. */
+            if (m.getState() == org.virtualbox_7_3.MediumState.Inaccessible
+                && m.refreshState() == org.virtualbox_7_3.MediumState.Inaccessible)
+                return true;
+        return false;
+    }
+
+    private String osTypeName(String osTypeId)
+    {
+        try
+        {
+            return vbox.getGuestOSType(osTypeId).getDescription();
+        }
+        catch (VBoxException e)
+        {
+            /* A type this version does not know. */
+            return osTypeId;
+        }
+    }
+
+    /**
+     * The machine's first screen: as it is now while it runs, scaled to fit
+     * into maxWidth x maxHeight; as it was when the state was saved, for a
+     * saved one, in its own size. Null if there is nothing to show.
+     */
+    public CompletableFuture<ScreenImage> screen(String id, int maxWidth, int maxHeight)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            VmState state = VmState.fromMain(m.getState().name());
+            if (state.hasSavedState())
+                return savedScreen(m);
+            if (!state.canShow())
+                return null;
+            ISession session = mgr.getSessionObject();
+            m.lockMachine(session, LockType.Shared);
+            try
+            {
+                IDisplay display = runningConsole(session).getDisplay();
+                Holder<Long> w = new Holder<>(), h = new Holder<>();
+                display.getScreenResolution(0L, w, h, new Holder<>(), new Holder<>(), new Holder<>(),
+                                            new Holder<GuestMonitorStatus>());
+                if (w.value == 0 || h.value == 0)
+                    return null;
+                ScreenImage.Size size = ScreenImage.fit(w.value, h.value, maxWidth, maxHeight);
+                byte[] pixels = display.takeScreenShotToArray(0L, (long) size.width(), (long) size.height(),
+                                                              BitmapFormat.BGRA);
+                return pixels.length != size.width() * size.height() * 4 ? null
+                       : new ScreenImage(size.width(), size.height(), pixels, null);
+            }
+            finally
+            {
+                safeRun(session::unlockMachine);
+            }
+        });
+    }
+
+    private static ScreenImage savedScreen(IMachine m)
+    {
+        Holder<Long> w = new Holder<>(), h = new Holder<>();
+        byte[] png;
+        try
+        {
+            png = m.readSavedScreenshotToArray(0L, BitmapFormat.PNG, w, h);
+        }
+        catch (VBoxException e)
+        {
+            /* Saved without a screenshot. */
+            return null;
+        }
+        return png == null || png.length == 0 ? null
+               : new ScreenImage(w.value.intValue(), h.value.intValue(), null, png);
     }
 
     /** Each hard disk's location and the name of its base image. */
@@ -411,7 +632,7 @@ public final class VBoxClient implements AutoCloseable
     /** The machine's editable settings, with its temporary shared folders while it runs. */
     public CompletableFuture<MachineSettings> machineSettings(String id)
     {
-        return call(() -> readSettings(vbox.findMachine(id), false));
+        return call(() -> readSettings(vbox.findMachine(id), Reading.FULL));
     }
 
     /**
@@ -1659,10 +1880,15 @@ public final class VBoxClient implements AutoCloseable
     }
 
     /**
-     * The machine's settings; with snapshot, those of a snapshot's machine,
-     * which cannot be locked and has no temporary shared folders of its own.
+     * FULL asks the machine's session as well, where it knows more than
+     * VBoxSVC: secure boot, recording now, temporary shared folders. A
+     * SNAPSHOT's machine has no session. OVERVIEW is read whenever a machine
+     * is selected, so it leaves the machine unlocked for others, and secure
+     * boot out: that is only right when read through a session.
      */
-    private MachineSettings readSettings(IMachine m, boolean snapshot)
+    private enum Reading { FULL, SNAPSHOT, OVERVIEW }
+
+    private MachineSettings readSettings(IMachine m, Reading how)
     {
         IPlatformProperties pp = vbox.getPlatformProperties(m.getPlatform().getArchitecture());
 
@@ -1681,7 +1907,8 @@ public final class VBoxClient implements AutoCloseable
                 m.getMemorySize(), m.getCPUCount(), m.getFirmwareSettings().getFirmwareType().name(), boot,
                 m.getTrustedPlatformModule().getType().name(), m.getPlatform().getRTCUseUTC(),
                 m.getPlatform().getChipsetType().name(), m.getPointingHIDType().name(),
-                m.getFirmwareSettings().getIOAPICEnabled(), snapshot ? secureBootOf(m) : secureBoot(m),
+                m.getFirmwareSettings().getIOAPICEnabled(),
+                how == Reading.FULL ? secureBoot(m) : how == Reading.SNAPSHOT && secureBootOf(m),
                 m.getCPUExecutionCap(),
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.PAE),
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.HWVirt), m.getParavirtProvider().name(),
@@ -1731,7 +1958,7 @@ public final class VBoxClient implements AutoCloseable
         for (ISharedFolder f : m.getSharedFolders())
             shared.add(new MachineSettings.SharedFolder(f.getName(), f.getHostPath(), f.getWritable(),
                                                         f.getAutoMount(), f.getAutoMountPoint()));
-        if (!snapshot && access(m) == SettingsOptions.Access.RUNNING)
+        if (how == Reading.FULL && access(m) == SettingsOptions.Access.RUNNING)
             shared.addAll(temporaryFolders(m));
 
         List<MachineSettings.SerialPort> serial = new ArrayList<>();
@@ -1749,7 +1976,7 @@ public final class VBoxClient implements AutoCloseable
 
         return new MachineSettings(general, system, display, List.copyOf(storage), sound, List.copyOf(network),
                                    usbType(m), List.copyOf(shared), usbFilters(m), List.copyOf(serial), remote,
-                                   snapshot ? recording(m) : liveRecording(m));
+                                   how == Reading.FULL ? liveRecording(m) : recording(m));
     }
 
     private static String text(String s)
@@ -2907,7 +3134,9 @@ public final class VBoxClient implements AutoCloseable
             {
                 IExtraDataChangedEvent e = IExtraDataChangedEvent.queryInterface(ev);
                 String machineId = e.getMachineId();
-                return new VmEvent.ExtraDataChanged(machineId == null ? "" : machineId, e.getKey(), e.getValue());
+                /* For global extra data Main gives the zero UUID. */
+                boolean global = machineId == null || machineId.replaceAll("[0-]", "").isEmpty();
+                return new VmEvent.ExtraDataChanged(global ? "" : machineId, e.getKey(), e.getValue());
             }
             case OnMachineDataChanged:
             case OnMachineGroupsChanged:

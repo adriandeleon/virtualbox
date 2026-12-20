@@ -12,8 +12,44 @@ launches the existing Qt `VirtualBoxVM` window via
   extradata as the Qt manager (`GUI/GroupDefinitions*`, `GUI/LastItemSelected`),
   on exit like Qt does, so both managers agree. Entries it does not
   understand (cloud providers, …) are kept.
-- **Details** of the selected machine or group, updated live from events.
+- **Details** of the selected machine (Phase 17), as the Qt manager shows
+  them, read again after every change:
+  - Sections for General, System, Display, Storage, Audio, Network, Serial
+    Ports, USB, Shared Folders and the Description. Usual values are left
+    out, as Qt does. A disk is shown by its base image, in red if its file or
+    that of an image below it is missing.
+  - A click on a title folds the section, its gear opens Settings on that
+    page, and the context menu shows and hides sections. This is kept in
+    `GUI/Details/Elements`, which the Qt manager uses too; FX keeps the
+    entries it does not know.
+  - A **preview** of the first screen: live while the machine runs, dimmed
+    while it is paused or saved. Its menu sets how often it is renewed
+    (`GUI/Details/Elements/Preview/UpdateInterval`). Nothing is asked for
+    while it cannot be seen: another tab, folded, or the window minimised.
+  - Reading the details takes no lock on the machine. The preview of a
+    running or paused one takes a shared lock for each picture.
+- A **double click** or Enter on a machine starts it, or shows its window.
 - **Start** (Qt VM window), **Shut Down** (ACPI), **Save State**, **Power Off**.
+- **More machine actions** (Phase 16), in the Machine and context menus, with
+  the Qt manager's rules for when each is possible:
+  - *Start* becomes *Show* while the machine runs: it brings the VM window to
+    the front. A machine started headless gets a separate window. Main only
+    reports the window (`showConsoleWindow`); raising it is up to the caller
+    and JavaFX cannot, so `WindowActivator` asks the window manager through
+    libX11 (X11 and XWayland; elsewhere FX says that it could not).
+  - *Start Headless* and *Start Detachable* (a window that can be closed
+    while the machine goes on), also under the arrow of the toolbar's *Start*.
+    A window opens on FX's own X display, as Qt does it, not on the one
+    VBoxSVC was started on.
+  - *Pause* / *Resume*, *Reset…* and *Discard Saved State…*; the last two
+    ask first.
+  - *Move…*: the machine's folder goes into another folder, with its
+    settings, logs, snapshots and the disks in it that only it uses (Main's
+    `basic` move). FX checks the target first: Main refuses a folder that
+    is taken, but with "Rollback scenario: can't delete new destination
+    folder".
+  - *Show in File Manager*, and *File > Add Machine…* (Ctrl+A) for an
+    existing `.vbox` file.
 - **Snapshots** tab: tree with Current State, **Take / Restore / Delete /
   Clone** and the selected snapshot's details (Phase 14, below).
 - **New VM** dialog: name, folder, OS family/type (host architecture only),
@@ -84,9 +120,29 @@ launches the existing Qt `VirtualBoxVM` window via
     folder, MAC policy and conversion to VDI apply to all. A license, if
     the appliance has one, must be accepted. Each machine's settings file
     follows its new name and the base folder.
-- **Groups** (Phase 5): drag a machine, or a whole group, to another group
-  or to another place in the tree; hold Ctrl to add a machine to a group and
-  keep it where it was. *Machine > Move to Group* (also in the context menu)
+- **Several machines** (Phase 18): Ctrl+click and Shift+click select several
+  machines; a group stands for all machines in it and its subgroups.
+  - *Start*, *Pause* / *Resume*, *Reset…*, *Shut Down*, *Save State*, *Power
+    Off* and *Discard Saved State…* apply to every selected machine that can
+    take them and leave the others alone, as in the Qt manager. Each machine
+    is an operation of its own, so one that fails does not stop the rest.
+  - FX asks before it resets, shuts down, powers off or discards several,
+    and before it starts more than one. The question names the machines and
+    says how many selected ones stay as they are. What can be done is
+    checked again once it is answered. A single machine is asked about only
+    for Reset and Discard, as before.
+  - *Remove…* and *Move to Group* work for several machines, but not for a
+    group row; *Export Appliance…* ticks all selected ones. Settings, clone,
+    move, snapshots, recording and logs need a single machine.
+  - *Details* shows a card for each machine: its state, memory and CPUs, and
+    a small live preview. A click on the name selects that machine.
+  - *Ctrl+A* adds a machine to the list, as in the Qt manager; it does not
+    select all.
+- **Groups** (Phase 5): drag a machine, all selected ones (Phase 18) or a
+  whole group to another group or to another place in the tree. Drop machines
+  on the middle of another machine's row to put them in a new group with it,
+  "New Group N" (Phase 18). Hold Ctrl when the drag starts to add a machine
+  to a group and keep it where it was. *Machine > Move to Group* (also in the context menu)
   does the same from a menu, with *New Group…*. The new order is saved at
   once in the Qt layout keys; each machine's new groups are saved in the
   Activity panel. Running machines stay where they are, as in the Qt manager
@@ -367,6 +423,7 @@ Options (Maven properties passed through to the app):
 | `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB`, `dvd:CTRL`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
 | `vboxfx.snapshotGroups` | *(empty)* | `op;op;…`, each run through the manager's own code and captured as `-groups-N.png`: `search:TEXT`, `sort:/PATH`, `rename:/PATH=NAME`, `ungroup:/PATH`. **All but search change machines or the stored layout**: for test machines only |
 | `vboxfx.snapshotPick` | *(empty)* | select the snapshot of this NAME in the Snapshots tab: capture its details as `-snapshot-details.png` and the Clone dialog from it as `-snapshot-clone.png` (nothing is cloned) |
+| `vboxfx.snapshotActions` | *(empty)* | `MACHINE\|op;op;…`: only presses these machine actions, captures `-action-N.png` after each (questions are captured and answered with yes), then exits: `start`, `show`, `headless`, `detachable`, `pause`, `resume`, `reset`, `save`, `discard`, `poweroff`, `folder`, `move:FOLDER`, `add:FILE`, `menu` and `menubar` (the context and Machine menus). **Starts, stops and moves the machine**: for test machines only |
 | `vboxfx.snapshotInstall` | *(empty)* | with `vboxfx.snapshotIso`: press *Create and Install* for a machine of this NAME, started headless. **This creates and starts a machine**: for testing only |
 
 Scene captures cannot show the title bar buttons or open menus. The capture
@@ -404,6 +461,7 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
                    CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
                    RecordingState / MediumLockedException /
+                   MachineDetails / ScreenImage /
                    GlobalPreferences / LogFile / LogText / IsoInfo /
                    UnattendedSpec
                    are plain values for the UI.
@@ -417,11 +475,17 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    LogSearch: log lines and find (unit-tested)
                    UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
                    MachineFilter: the tree's search (unit-tested)
+                   MachineAction: what can be done in which state, and the questions (unit-tested)
                    StorageCheck: the Storage page's checks, slot and controller names (unit-tested)
-org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SnapshotsPane,
+                   FolderCommand: how to open the host's file manager (unit-tested)
+                   DetailsLayout: the Qt format of the shown and folded sections (unit-tested)
+                   DetailsSummary: the lines of the Details sections (unit-tested)
+                   SettingLabels: names of Main's values, for Settings and Details
+org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SelectionPane, ScreenPreview, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
-                   ImportDialog, PreferencesDialog, LogViewer, DevCapture
+                   ImportDialog, PreferencesDialog, LogViewer,
+                   WindowActivator, DevCapture
 ```
 
 Threading: every Main call, including event polling, runs on one
@@ -432,6 +496,92 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 18 (2026-12-19), on seven machines made by VBoxManage (64 MB, a boot
+floppy that keeps changing the screen; one with a broken settings file), in
+the same sandbox and headless GNOME session as Phase 17, with real mouse and
+keyboard input. States, groups and the stored layout were read back from Main:
+
+| Check | Result |
+|---|---|
+| Group of three: Start Headless, cancelled, then confirmed | Nothing; then all three run |
+| One machine that cannot start (its floppy locked by another) | Its error in the Activity panel; the others are not held up |
+| One running and one off: Start | Starts the one that is off, without a question |
+| One paused and one running: Pause, then Resume | Both paused; both running |
+| Save State and Discard for a group with one machine off | That one is left alone, and the question to discard says so |
+| Reset and Power Off with a saved machine selected, too | Only the running one |
+| Shut Down | Asks, names both machines (cancelled: this guest has no ACPI) |
+| Cards | State and picture of each, light and dark; 9 pictures of 3 machines in 3 s |
+| F5, then a machine started with VBoxManage | Selection kept, the new state shown; before, the tree could keep showing old states after F5 |
+| A machine dropped on another, three on one, two on one in a group | "New Group 1", "New Group 2", "/Lab/New Group 1", the target first, selected; stored in Qt's format |
+| Drop between two rows, and just above itself | In that place; no change |
+| Plain drag, and with Ctrl | Moves; copies. Before, every drag of a machine copied it on Linux |
+| A selection with a running machine | Cannot be dragged; *Move to Group* is off |
+| *Move to Group*, *New Group…* for two machines | Both move |
+| Remove Only and Delete All Files for two | Settings files kept; folders gone, floppy images elsewhere kept |
+| What was selected is gone | The row in its place is selected, a closed group stays closed |
+| Remove for a group row; Ctrl+A; export of a group | Off; opens Add Machine; its machines are ticked |
+| `mvn test` | 85 tests pass (5 new) |
+
+Not tested: Shut Down with a guest that has ACPI, more than three running
+machines at once, dragging on Windows and macOS, and whether the Qt manager
+itself shows the layout stored here.
+
+Phase 17 (2026-12-19), on three machines made by VBoxManage, with their own
+VBoxSVC: one that boots a 512-byte program which keeps changing the screen,
+one with many settings and a snapshot, and one with a broken settings file.
+They ran with the interpreter engine in driverless mode, in a sandbox without
+`/dev/vboxdrv`. The calls were tested through `VBoxClient`; the app was driven
+with real mouse and keyboard input in a separate headless GNOME 48 session
+(XWayland):
+
+| Check | Result |
+|---|---|
+| Details of the machine with many settings | As set with VBoxManage; no lock and no event from reading |
+| Preview: running, paused, saved, powered off | A changing picture; one that stays, dimmed; the saved one, dimmed; a hint |
+| Time on this host, debug build | Details 30 to 60 ms, about 90 ms for the first read; a 256 × 160 picture 14 ms, 512 × 320 32 ms |
+| Pictures asked for at 1 s and at 0.5 s | 4 and 8 in 4 s |
+| Another tab, section folded, window minimised, preview off, machine off | None; they go on when the preview is back |
+| Fold, hide and show a section; layout and interval changed with VBoxManage | Stored in Qt's format; followed at once; `userInterfaceClosed` kept |
+| Description changed with VBoxManage | Shown |
+| A missing disk under a snapshot | Marked *Inaccessible*; the first version looked only at the snapshot's own file |
+| A machine with a broken settings file | Only its error, settings file and UUID |
+| The gear of System | Opens Settings on that page |
+| Double click on a powered-off machine, on a running one; Enter | Starts; its window comes to the front; same |
+| Enter on a group | Starts nothing |
+| Window 960 pixels wide | The preview goes under the header |
+| `mvn test` | 80 tests pass (11 new) |
+
+Not tested: a guest OS on the screen, guests with several screens (only the
+first is shown), fractional or double display scaling, a machine locked by
+the Qt manager's own settings dialog, and whether the Qt manager itself
+follows the layout stored here.
+
+Phase 16 (2026-12-19), driven through `VBoxClient` from separate test programs
+on a machine `fxp16a` made by VBoxManage (64 MB, a 512-byte boot floppy, one
+disk in its folder and one elsewhere), with the native API engine, its own
+VBoxSVC and `VBOX_ASSERT=disabled` (see the save-state race under Open
+questions). Windows were tested in a separate headless GNOME 48 Wayland session
+with XWayland. Every new action but the file choosers was also pressed in the
+app; the menus, questions and toolbar were rendered, light and dark:
+
+| Check | Result |
+|---|---|
+| Pause, resume, reset, discard and show on a powered-off machine | Refused with Main's or FX's reason; nothing changes |
+| Pause twice, reset while paused, resume twice | Refused; pause, resume and reset work, with one reset in VBox.log |
+| Move and discard while it runs | Refused; nothing changes |
+| Move a saved machine | Settings, logs, saved state and its own disk move, the other disk stays; the old folder is gone; it restores from the new place |
+| Discard the saved state | Powered off, the state file deleted |
+| Move to where it is, to a folder with a file in it, to an empty folder of its name | Refused, refused, done |
+| Add: a listed machine, a copy of one, a broken file, a missing file, a removed machine | Refused four times; the removed machine is back with the same id and starts |
+| Show: behind another window, minimised, a window that is gone | In front both times; no harm |
+| Show a headless machine, then again | A window opens, then comes to the front |
+| Start detachable | Runs with a window |
+| Show in File Manager | Starts the file manager |
+
+Not tested: closing a detachable window while the machine runs, the two file
+choosers by hand, `WindowActivator` on a plain X11 desktop or with several
+workspaces, and file managers on Windows and macOS.
 
 Phase 15 (2026-12-19), driven through `VBoxClient` from separate test
 programs on a machine `fxp15run` made by VBoxManage (64 MB, NAT, SATA with
@@ -864,7 +1014,20 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Main: `WebMWriter::writeSeekHeader` asserts that a recording is longer
   than 0 ms. One with a single video packet is not, unless its time stamp
   is 0, so in a debug build stopping it can end the machine's process.
-  Release builds leave the assertion out.
+  Release builds leave the assertion out. Fixed in fork PR #79 (merged into
+  `main`, not yet into this branch).
+- Main: saving the state of a machine can fail with `E_ACCESSDENIED`, also
+  with VBoxManage alone (1 of 12 times with a tiny headless machine). The VM
+  process ends while VBoxSVC's SaveState thread still writes the settings
+  (`SessionMachine::i_saveStateHandler`), so the settings can miss the saved
+  state. A debug VBoxSVC stops on an assertion then. Fixed in fork PR #82
+  (merged into `main`, not yet into this branch).
+- Machine actions not yet: closing only the window of a detachable machine
+  from the manager (Qt has the item but not the code), a desktop shortcut,
+  and raising a VM window on Windows.
+- Details not yet: values to click on, as in Qt (mount a disc, change the
+  memory), the User Interface section, and secure boot (reading it takes a
+  lock).
 - Main: a hard disk attached and detached again before the settings are
   saved keeps its reference to the machine until VBoxSVC restarts
   (`Machine::i_commitMedia` drops only disks attached before), so it can
@@ -886,9 +1049,11 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Clone, export, import not yet: appliance metadata on export (product, vendor, version,
   license), editing controllers or disk paths on import, cloud
   import/export, signed appliances and their certificate.
-- Groups not yet: dropping a machine on another to make a new group (the
-  Qt manager does), selecting several machines at once. Qt's Sort orders
-  names exactly as typed (upper case first); this one ignores case.
+- Groups: Qt's Sort orders names exactly as typed (upper case first); this
+  one ignores case. A group that is gone keeps its entry in the stored
+  layout until the Qt manager saves it; both managers ignore it.
+- Drag and drop: whether Ctrl is held counts when the drag starts. Qt also
+  follows it during the drag, but JavaFX does not report keys then.
 - Preferences not yet: the host key and keyboard shortcuts, the Qt windows'
   colour theme and font size, checking for updates now.
 - Logs not yet: other logs (VBoxSVC, the installer), filters and bookmarks as

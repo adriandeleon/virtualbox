@@ -4,21 +4,32 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 
+import javafx.application.Platform;
+import javafx.beans.property.ReadOnlyIntegerProperty;
+import javafx.beans.property.ReadOnlyIntegerWrapper;
 import javafx.collections.ListChangeListener;
 import javafx.css.PseudoClass;
+import javafx.scene.Group;
+import javafx.scene.Scene;
 import javafx.scene.control.Label;
+import javafx.scene.control.SelectionMode;
 import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
+import javafx.scene.image.Image;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.DataFormat;
 import javafx.scene.input.DragEvent;
 import javafx.scene.input.Dragboard;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.scene.input.MouseButton;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
@@ -29,6 +40,7 @@ import org.kordamp.ikonli.material2.Material2OutlinedAL;
 
 import atlantafx.base.theme.Styles;
 
+import org.vboxfx.VBoxFxApp;
 import org.vboxfx.model.GroupDefinitions;
 import org.vboxfx.model.GroupDefinitions.Child;
 import org.vboxfx.model.MachineFilter;
@@ -45,12 +57,16 @@ final class MachineTree extends TreeView<Object>
     /** A group row. */
     record GroupNode(String path, String name, int machineCount) {}
 
+    /** A row to move: a machine or group, the group it is shown in, and whether a group is open. */
+    record Row(Object item, String from, boolean expanded) {}
+
     /**
-     * A drop the user made: put the dragged machine or group into group "to",
-     * just before "before" (at the end when null). "from" is the group the
-     * dragged row was in; a copy keeps it there too (machines only).
+     * A drop the user made: put the dragged group, or machines, into group
+     * "to", just before "before" (at the end when null). With "with", a machine
+     * in "to", they and it go into a new group there instead. A copy keeps the
+     * dragged machines where they were too.
      */
-    record Drop(Object dragged, String from, String to, Child before, boolean copy, boolean expanded) {}
+    record Drop(List<Row> rows, String to, Child before, VmItem with, boolean copy) {}
 
     /** What the manager decides and does about drags. */
     interface DropHandler
@@ -67,8 +83,13 @@ final class MachineTree extends TreeView<Object>
     private static final PseudoClass DROP_AFTER = PseudoClass.getPseudoClass("drop-after");
 
     private DropHandler dropHandler;
-    /** The row being dragged, while a drag started in this tree is going on. */
-    private TreeItem<Object> dragging;
+    private Runnable activated = () -> {};
+    private Runnable addMachine = () -> {};
+    /** The rows being dragged, while a drag started in this tree is going on: one, or several machines. */
+    private List<TreeItem<Object>> dragging = List.of();
+    /** Counts changes of the selection, and of what the selected rows stand for. */
+    private final ReadOnlyIntegerWrapper selectionVersion = new ReadOnlyIntegerWrapper();
+    private boolean selectionChanging;
 
     private final VmListModel model;
     private GroupDefinitions defs = GroupDefinitions.empty();
@@ -92,6 +113,52 @@ final class MachineTree extends TreeView<Object>
         setCellFactory(tv -> new MachineTreeCell());
         model.items().addListener((ListChangeListener<VmItem>) c -> onModelChanged());
         setRoot(new TreeItem<>(new GroupNode("/", "", 0)));
+        getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
+        getSelectionModel().getSelectedItems().addListener((ListChangeListener<TreeItem<Object>>) c -> selectionChanged());
+        addEventFilter(KeyEvent.KEY_PRESSED, e ->
+        {
+            /* The tree would take Ctrl+A to select all rows; in the Qt manager and the File menu it adds a machine. */
+            if (e.getCode() == KeyCode.A && e.isShortcutDown() && !e.isShiftDown() && !e.isAltDown())
+            {
+                addMachine.run();
+                e.consume();
+                return;
+            }
+            if (e.getCode() != KeyCode.ENTER || e.isShortcutDown() || e.isAltDown() || selectedMachine() == null)
+                return;
+            activated.run();
+            e.consume();
+        });
+    }
+
+    /** Runs action when the selected machine is double-clicked, or Enter is pressed on it. */
+    void setOnMachineActivated(Runnable action)
+    {
+        activated = action;
+    }
+
+    /** Runs action for Ctrl+A. */
+    void setOnAddMachine(Runnable action)
+    {
+        addMachine = action;
+    }
+
+    /** Changes after the selection did, once for a whole step such as reading a new list of machines. */
+    ReadOnlyIntegerProperty selectionVersionProperty()
+    {
+        return selectionVersion.getReadOnlyProperty();
+    }
+
+    private void selectionChanged()
+    {
+        if (selectionChanging)
+            return;
+        selectionChanging = true;
+        Platform.runLater(() ->
+        {
+            selectionChanging = false;
+            selectionVersion.set(selectionVersion.get() + 1);
+        });
     }
 
     void setDefinitions(GroupDefinitions definitions)
@@ -110,9 +177,7 @@ final class MachineTree extends TreeView<Object>
         TreeItem<Object> found = find(getRoot(), group, key);
         if (found == null)
             return false;
-        for (TreeItem<Object> p = found.getParent(); p != null; p = p.getParent())
-            p.setExpanded(true);
-        getSelectionModel().select(found);
+        selectRows(List.of(found));
         return true;
     }
 
@@ -120,30 +185,100 @@ final class MachineTree extends TreeView<Object>
     {
         TreeItem<Object> first = firstMachine(getRoot());
         if (first != null)
-            getSelectionModel().select(first);
+            selectRows(List.of(first));
     }
 
-    /** The selection in Qt LastItemSelected form, or null. */
+    private void selectRows(List<TreeItem<Object>> rows)
+    {
+        for (TreeItem<Object> row : rows)
+            for (TreeItem<Object> p = row.getParent(); p != null; p = p.getParent())
+                p.setExpanded(true);
+        getSelectionModel().clearSelection();
+        for (TreeItem<Object> row : rows)
+            getSelectionModel().select(row);
+    }
+
+    /** For DevCapture: selects several items by their definitions, see select. */
+    void selectAll(List<String> definitions)
+    {
+        selectRows(definitions.stream().map(d -> find(getRoot(), d.startsWith("g="), d.substring(2)))
+                              .filter(java.util.Objects::nonNull).toList());
+    }
+
+    /** The selected rows from top to bottom. */
+    private List<TreeItem<Object>> selectedRows()
+    {
+        return getSelectionModel().getSelectedItems().stream().filter(java.util.Objects::nonNull)
+                                  .sorted(Comparator.comparingInt(this::getRow)).toList();
+    }
+
+    /** The selection in Qt LastItemSelected form (the first one of several, as Qt does), or null. */
     String selectedDefinition()
     {
-        TreeItem<Object> item = getSelectionModel().getSelectedItem();
-        if (item == null)
-            return null;
+        List<TreeItem<Object>> rows = selectedRows();
+        return rows.isEmpty() ? null : definition(rows.get(0));
+    }
+
+    private static String definition(TreeItem<Object> item)
+    {
         if (item.getValue() instanceof VmItem vm)
             return GroupDefinitions.itemDefinition(false, vm.id());
         return GroupDefinitions.itemDefinition(true, ((GroupNode) item.getValue()).path());
     }
 
+    /** The selected machine; null for a group or several machines. */
     VmItem selectedMachine()
     {
-        TreeItem<Object> item = getSelectionModel().getSelectedItem();
-        return item != null && item.getValue() instanceof VmItem vm ? vm : null;
+        return onlyMachines() && selectedMachines().size() == 1 ? selectedMachines().get(0) : null;
     }
 
+    /** The selected group, if nothing else is selected with it. */
     GroupNode selectedGroup()
     {
-        TreeItem<Object> item = getSelectionModel().getSelectedItem();
-        return item != null && item.getValue() instanceof GroupNode g ? g : null;
+        List<TreeItem<Object>> rows = selectedRows();
+        return rows.size() == 1 && rows.get(0).getValue() instanceof GroupNode g ? g : null;
+    }
+
+    /** Whether machines, and no groups, are selected. */
+    boolean onlyMachines()
+    {
+        List<TreeItem<Object>> rows = selectedRows();
+        return !rows.isEmpty() && rows.stream().allMatch(r -> r.getValue() instanceof VmItem);
+    }
+
+    /**
+     * The machines that an action is for, each once, from top to bottom: the
+     * selected ones and those in selected groups and their subgroups. While
+     * searching, only those that are shown.
+     */
+    List<VmItem> selectedMachines()
+    {
+        LinkedHashSet<VmItem> out = new LinkedHashSet<>();
+        selectedRows().forEach(r -> collectMachines(r, out));
+        return List.copyOf(out);
+    }
+
+    private static void collectMachines(TreeItem<Object> row, LinkedHashSet<VmItem> out)
+    {
+        if (row.getValue() instanceof VmItem vm)
+            out.add(vm);
+        row.getChildren().forEach(c -> collectMachines(c, out));
+    }
+
+    /** The selected rows, to move them to another group. */
+    List<Row> rowsToMove()
+    {
+        return selectedRows().stream().map(MachineTree::row).toList();
+    }
+
+    private static Row row(TreeItem<Object> item)
+    {
+        return new Row(item.getValue(), parentPath(item), item.isExpanded());
+    }
+
+    private static String parentPath(TreeItem<Object> item)
+    {
+        return item.getParent() == null ? "/" : ((GroupNode) item.getParent().getValue()).path();
     }
 
     /**
@@ -195,11 +330,11 @@ final class MachineTree extends TreeView<Object>
         dropHandler = handler;
     }
 
-    /** The group of the selected row's parent: where a selected machine is shown. */
+    /** The group that all selected rows are shown in, or null if they are in different ones. */
     String selectedParentGroup()
     {
-        TreeItem<Object> item = getSelectionModel().getSelectedItem();
-        return item != null && item.getParent() != null ? ((GroupNode) item.getParent().getValue()).path() : "/";
+        List<String> parents = selectedRows().stream().map(MachineTree::parentPath).distinct().toList();
+        return parents.size() == 1 ? parents.get(0) : null;
     }
 
     /** The children of group path as shown now, or none for a group not in the tree. */
@@ -250,35 +385,40 @@ final class MachineTree extends TreeView<Object>
     /** Where a drop over a row would go. */
     private enum Zone { BEFORE, INTO, AFTER }
 
-    private record Target(Zone zone, String to, Child before) {}
+    /** "with": the machine to make a new group with, see Drop. */
+    private record Target(Zone zone, String to, Child before, VmItem with) {}
 
     /**
-     * The drop target for the dragged row over row "over" (null for the empty
-     * space below the rows), or null if it may not go there. Over a group's
-     * upper quarter it goes before the group, elsewhere into it; over a
-     * machine, before or after it in its group.
+     * The drop target for the dragged rows over row "over" (null for the empty
+     * space below the rows), or null if they may not go there. Over a group's
+     * upper quarter a group goes before it, elsewhere into it. Over the upper
+     * or lower quarter of a machine they go before or after it in its group,
+     * and in between, machines go into a new group with it.
      */
     private Target target(TreeItem<Object> over, double y, double height)
     {
-        if (dragging == null)
+        if (dragging.isEmpty())
             return null;
-        Object d = dragging.getValue();
+        Object d = dragging.get(0).getValue();
         if (over == null)
-            return allowed(d, "/") ? new Target(Zone.INTO, "/", null) : null;
-        if (over == dragging)
+            return allowed(d, "/") ? new Target(Zone.INTO, "/", null, null) : null;
+        if (dragging.contains(over))
             return null;
-        String parent = over.getParent() == null ? "/" : ((GroupNode) over.getParent().getValue()).path();
+        String parent = parentPath(over);
+        if (d instanceof VmItem && over.getValue() instanceof VmItem vm && y >= height / 4 && y < height * 3 / 4
+            && dragging.stream().noneMatch(i -> i.getValue() == vm) && dropHandler.canDrag(vm))
+            return new Target(Zone.INTO, parent, null, vm);
         Target t;
         if (over.getValue() instanceof GroupNode g)
         {
             /* A machine is always listed after the groups, so it can only go into one. */
-            t = d instanceof GroupNode && y < height / 4 ? new Target(Zone.BEFORE, parent, child(over))
-                                                         : new Target(Zone.INTO, g.path(), null);
+            t = d instanceof GroupNode && y < height / 4 ? new Target(Zone.BEFORE, parent, child(over), null)
+                                                         : new Target(Zone.INTO, g.path(), null, null);
         }
         else if (y < height / 2)
-            t = new Target(Zone.BEFORE, parent, d instanceof GroupNode ? null : child(over));
+            t = new Target(Zone.BEFORE, parent, d instanceof GroupNode ? null : child(over), null);
         else
-            t = new Target(Zone.AFTER, parent, d instanceof GroupNode ? null : nextMachine(over));
+            t = new Target(Zone.AFTER, parent, d instanceof GroupNode ? null : nextMachine(over), null);
         return allowed(d, t.to()) ? t : null;
     }
 
@@ -295,27 +435,47 @@ final class MachineTree extends TreeView<Object>
         return new Child(false, ((VmItem) item.getValue()).id(), false);
     }
 
-    private static Child nextMachine(TreeItem<Object> item)
+    /** The machine after item that stays where it is, not being dragged itself. */
+    private Child nextMachine(TreeItem<Object> item)
     {
         List<TreeItem<Object>> siblings = item.getParent().getChildren();
-        int i = siblings.indexOf(item);
-        return i + 1 < siblings.size() ? child(siblings.get(i + 1)) : null;
+        return siblings.subList(siblings.indexOf(item) + 1, siblings.size()).stream()
+                       .filter(i -> !dragging.contains(i)).findFirst().map(MachineTree::child).orElse(null);
     }
 
-    private void startDrag(TreeCell<Object> cell)
+    /**
+     * Drags cell's row, or all selected machines if it is one of them; with
+     * copy (Ctrl held), machines also stay where they are. That is settled
+     * here, with one transfer mode offered, as drag events do not tell which
+     * keys are held and JavaFX on Linux proposes a copy without Ctrl, too.
+     */
+    private void startDrag(TreeCell<Object> cell, boolean copy)
     {
         TreeItem<Object> item = cell.getTreeItem();
         /* While searching, rows are missing, so "before" and "after" would mean little. */
-        if (item == null || dropHandler == null || isFiltered() || !dropHandler.canDrag(item.getValue()))
+        if (item == null || dropHandler == null || isFiltered())
             return;
-        dragging = item;
         boolean machine = item.getValue() instanceof VmItem;
-        Dragboard db = cell.startDragAndDrop(machine ? TransferMode.COPY_OR_MOVE : new TransferMode[] { TransferMode.MOVE });
+        /* All selected machines go together; a group goes alone. */
+        List<TreeItem<Object>> rows = machine && onlyMachines() && selectedRows().contains(item) ? selectedRows()
+                                                                                                  : List.of(item);
+        if (!rows.stream().allMatch(r -> dropHandler.canDrag(r.getValue())))
+            return;
+        dragging = rows;
+        Dragboard db = cell.startDragAndDrop(machine && copy ? TransferMode.COPY : TransferMode.MOVE);
         ClipboardContent content = new ClipboardContent();
-        content.put(TREE_ITEM, machine ? GroupDefinitions.itemDefinition(false, ((VmItem) item.getValue()).id())
-                                       : GroupDefinitions.itemDefinition(true, ((GroupNode) item.getValue()).path()));
+        content.put(TREE_ITEM, definition(item));
         db.setContent(content);
-        db.setDragView(cell.snapshot(null, null));
+        db.setDragView(rows.size() == 1 ? cell.snapshot(null, null) : countImage(rows.size()));
+    }
+
+    private static Image countImage(int machines)
+    {
+        Label l = new Label(machines + " machines");
+        l.getStyleClass().addAll("drag-count");
+        Scene scene = new Scene(new Group(l));
+        scene.getStylesheets().add(VBoxFxApp.class.getResource("app.css").toExternalForm());
+        return l.snapshot(null, null);
     }
 
     private void dragOver(TreeCell<Object> cell, DragEvent e)
@@ -324,7 +484,7 @@ final class MachineTree extends TreeView<Object>
         mark(cell, t);
         if (t == null)
             return;
-        if (dragging.getValue() instanceof VmItem)
+        if (dragging.get(0).getValue() instanceof VmItem)
             e.acceptTransferModes(TransferMode.COPY_OR_MOVE);
         else
             e.acceptTransferModes(TransferMode.MOVE);
@@ -335,12 +495,11 @@ final class MachineTree extends TreeView<Object>
     {
         Target t = target(cellItem(cell), e.getY(), cell.getHeight());
         mark(cell, null);
-        if (t == null || dragging == null)
+        if (t == null)
             return;
-        String from = dragging.getParent() == null ? "/" : ((GroupNode) dragging.getParent().getValue()).path();
-        boolean copy = e.getTransferMode() == TransferMode.COPY && dragging.getValue() instanceof VmItem;
-        Drop drop = new Drop(dragging.getValue(), from, t.to(), t.before(), copy, dragging.isExpanded());
-        dragging = null;
+        boolean copy = e.getTransferMode() == TransferMode.COPY && dragging.get(0).getValue() instanceof VmItem;
+        Drop drop = new Drop(dragging.stream().map(MachineTree::row).toList(), t.to(), t.before(), t.with(), copy);
+        dragging = List.of();
         e.setDropCompleted(true);
         e.consume();
         dropHandler.drop(drop);
@@ -379,7 +538,13 @@ final class MachineTree extends TreeView<Object>
 
     private void rebuild()
     {
-        String selected = selectedDefinition();
+        record Selected(boolean group, String key, String parent) {}
+        int firstRow = selectedRows().stream().mapToInt(this::getRow).findFirst().orElse(-1);
+        List<Selected> selected = selectedRows().stream().map(r ->
+        {
+            String d = definition(r);
+            return new Selected(d.startsWith("g="), d.substring(2), parentPath(r));
+        }).toList();
 
         TreeSet<String> paths = new TreeSet<>();
         paths.add("/");
@@ -404,8 +569,27 @@ final class MachineTree extends TreeView<Object>
             shownMachines.set(model.items().size());
         setRoot(root);
 
-        if (selected == null || !select(selected))
+        List<TreeItem<Object>> rows = new ArrayList<>();
+        for (Selected s : selected)
+        {
+            /* A machine in several groups: the row that was selected, if it is still there. */
+            TreeItem<Object> parent = s.group() ? null
+                                      : s.parent().equals("/") ? root : find(root, true, s.parent());
+            TreeItem<Object> row = parent == null ? null : parent.getChildren().stream()
+                    .filter(c -> c.getValue() instanceof VmItem vm && vm.id().equals(s.key())).findFirst().orElse(null);
+            if (row == null)
+                row = find(root, s.group(), s.key());
+            if (row != null && !rows.contains(row))
+                rows.add(row);
+        }
+        if (!rows.isEmpty())
+            selectRows(rows);
+        else if (firstRow >= 0 && filter.isEmpty() && getExpandedItemCount() > 0)
+            /* What was selected is gone: the row in its place, which leaves closed groups closed. */
+            getSelectionModel().clearAndSelect(Math.min(firstRow, getExpandedItemCount() - 1));
+        else
             selectFirstMachine();
+        selectionChanged(); /* The rows are new, and a group may have other machines now. */
     }
 
     /**
@@ -545,15 +729,22 @@ final class MachineTree extends TreeView<Object>
             groupBox = new HBox(8, folder, groupName, groupCount);
             groupBox.getStyleClass().add("group-cell");
 
+            setOnMouseClicked(e ->
+            {
+                /* With Ctrl or Shift the clicks select rows. */
+                if (e.getButton() == MouseButton.PRIMARY && e.getClickCount() == 2 && getItem() instanceof VmItem vm
+                    && !e.isShortcutDown() && !e.isShiftDown() && selectedMachine() == vm)
+                    activated.run();
+            });
             setOnDragDetected(e ->
             {
-                startDrag(this);
+                startDrag(this, e.isShortcutDown());
                 e.consume();
             });
             setOnDragOver(e -> dragOver(this, e));
             setOnDragExited(e -> mark(this, null));
             setOnDragDropped(e -> dropped(this, e));
-            setOnDragDone(e -> dragging = null);
+            setOnDragDone(e -> dragging = List.of());
         }
 
         @Override

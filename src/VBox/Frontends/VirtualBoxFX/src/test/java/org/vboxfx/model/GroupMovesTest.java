@@ -92,4 +92,13 @@ class GroupMovesTest
         assertTrue(GroupMoves.renameProblem("/Lab", "a:b", Set.of(), Set.of()).contains(":"));
         assertTrue(GroupMoves.renameProblem("/Lab", "vm1", Set.of(), Set.of("vm1")).contains("machine"));
     }
+
+    @Test
+    void namesANewGroupAsTheQtManagerDoes()
+    {
+        assertEquals("New Group 1", GroupMoves.newGroupName(Set.of("Lab", "New Group"), Set.of()));
+        assertEquals("New Group 8", GroupMoves.newGroupName(Set.of("New Group 2", "new group 7"), Set.of()));
+        /* Main refuses a group with the name of a machine. */
+        assertEquals("New Group 3", GroupMoves.newGroupName(Set.of("New Group 1"), Set.of("New Group 2")));
+    }
 }

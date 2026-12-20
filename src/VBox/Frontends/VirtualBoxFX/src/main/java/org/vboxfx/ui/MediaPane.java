@@ -5,7 +5,6 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
@@ -48,6 +47,7 @@ import org.kordamp.ikonli.material2.Material2OutlinedMZ;
 import org.vboxfx.api.MediaList;
 import org.vboxfx.api.MediumInfo;
 import org.vboxfx.api.VBoxClient;
+import org.vboxfx.model.DetailsSummary;
 import org.vboxfx.model.ToolsCheck;
 
 /**
@@ -626,18 +626,9 @@ final class MediaPane extends ToolsWindow.ToolPane
         return getScene().getWindow();
     }
 
-    /** Sizes as the Qt GUI shows them: 2.00 GB, 512.00 MB. */
     static String size(long bytes)
     {
-        String[] units = { "B", "KB", "MB", "GB", "TB" };
-        double v = bytes;
-        int u = 0;
-        while (v >= 1024 && u < units.length - 1)
-        {
-            v /= 1024;
-            u++;
-        }
-        return u == 0 ? bytes + " B" : String.format(Locale.ROOT, "%.2f %s", v, units[u]);
+        return DetailsSummary.size(bytes);
     }
 
     private static Button button(String text, Ikon icon, Runnable action)
