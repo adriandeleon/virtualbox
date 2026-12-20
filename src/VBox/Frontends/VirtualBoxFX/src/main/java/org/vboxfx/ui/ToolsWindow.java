@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -12,6 +13,7 @@ import javafx.application.ColorScheme;
 import javafx.application.Platform;
 import javafx.beans.Observable;
 import javafx.beans.value.ObservableValue;
+import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -43,11 +45,12 @@ import org.kordamp.ikonli.material2.Material2OutlinedMZ;
 import org.vboxfx.VBoxFxApp;
 import org.vboxfx.api.ExtPackInfo;
 import org.vboxfx.api.VBoxClient;
+import org.vboxfx.model.VmItem;
 
 /**
  * The Tools window: global objects that belong to no single machine. Media
- * (disk images), Networks (NAT networks and host-only interfaces) and
- * Extension Packs, one tab each. It is not modal; every change runs as an
+ * (disk images), Networks (NAT networks and host-only interfaces), Extension
+ * Packs and VM Activity, one tab each. It is not modal; every change runs as an
  * operation in the manager's Activity panel, and each tab reads its list
  * again whenever it is shown and after each change.
  */
@@ -69,13 +72,20 @@ final class ToolsWindow extends Stage
     static final String MEDIA = "Media";
     static final String NETWORKS = "Networks";
     static final String EXTENSION_PACKS = "Extension Packs";
+    static final String ACTIVITY = "VM Activity";
 
     private final TabPane tabs = new TabPane();
     private final Label status = new Label();
     private final MediaPane media;
     private final NetworksPane networks;
+    private final ActivityOverviewPane activity;
 
-    ToolsWindow(Window owner, VBoxClient client, Runner managerRunner, ObservableValue<Boolean> dark)
+    /**
+     * @param machines     the manager's, for VM Activity
+     * @param openActivity shows a machine's own VM Activity tab in the manager
+     */
+    ToolsWindow(Window owner, VBoxClient client, Runner managerRunner, ObservableValue<Boolean> dark,
+                ObservableList<VmItem> machines, Consumer<VmItem> openActivity)
     {
         initOwner(owner);
         /* Results also show here: the manager's Activity panel may be behind this window. */
@@ -99,9 +109,11 @@ final class ToolsWindow extends Stage
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         media = new MediaPane(client, runner);
         networks = new NetworksPane(client, runner);
+        activity = new ActivityOverviewPane(client, machines, openActivity, this::showsActivity);
         tabs.getTabs().addAll(tab(MEDIA, Material2OutlinedMZ.STORAGE, media),
                               tab(NETWORKS, Material2OutlinedAL.DEVICE_HUB, networks),
-                              tab(EXTENSION_PACKS, Material2OutlinedAL.EXTENSION, new ExtPacksPane(client)));
+                              tab(EXTENSION_PACKS, Material2OutlinedAL.EXTENSION, new ExtPacksPane(client)),
+                              tab(ACTIVITY, Material2OutlinedMZ.SHOW_CHART, activity));
         tabs.getSelectionModel().selectedItemProperty().addListener((o, was, now) -> pane(now).refresh());
         tabs.getStyleClass().add("tools-tabs");
 
@@ -142,6 +154,16 @@ final class ToolsWindow extends Stage
     NetworksPane networks()
     {
         return networks;
+    }
+
+    ActivityOverviewPane activity()
+    {
+        return activity;
+    }
+
+    private boolean showsActivity()
+    {
+        return tabs.getSelectionModel().getSelectedItem().getContent() == activity;
     }
 
     private void showStatus(Ikon icon, String text, String styleClass)

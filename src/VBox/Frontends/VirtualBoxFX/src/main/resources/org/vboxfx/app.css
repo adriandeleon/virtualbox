@@ -203,3 +203,39 @@
     -fx-text-fill: -color-fg-emphasis;
     -fx-background-radius: 6px;
 }
+
+/* VM activity. The colours stay apart with the usual kinds of colour blindness, in both themes; ladder() picks by the background. */
+.activity-pane {
+    -activity-0: ladder(-color-bg-default, #338ced 49%, #257de0 50%);
+    -activity-1: ladder(-color-bg-default, #e76624 49%, #f47230 50%);
+}
+.activity-card {
+    -fx-padding: 12 14;
+    -fx-border-color: -color-border-muted;
+    -fx-border-radius: 6px;
+}
+.activity-grid { -fx-stroke: -color-border-muted; }
+.activity-cursor { -fx-stroke: -color-fg-muted; }
+.activity-line {
+    -fx-stroke-width: 2px;
+    -fx-stroke-line-cap: round;
+    -fx-stroke-line-join: round;
+    -fx-fill: transparent;
+}
+.activity-line.series-0 { -fx-stroke: -activity-0; }
+.activity-line.series-1 { -fx-stroke: -activity-1; }
+.activity-area { -fx-stroke: transparent; -fx-opacity: 0.1; }
+.activity-area.series-0 { -fx-fill: -activity-0; }
+.activity-area.series-1 { -fx-fill: -activity-1; }
+.activity-key { -fx-min-width: 14; -fx-max-width: 14; -fx-min-height: 3; -fx-max-height: 3; -fx-background-radius: 1.5; }
+.activity-key.series-0, .activity-meter-part.series-0 { -fx-background-color: -activity-0; }
+.activity-key.series-1, .activity-meter-part.series-1 { -fx-background-color: -activity-1; }
+.activity-tip {
+    -fx-padding: 6 10;
+    -fx-background-color: -color-bg-overlay;
+    -fx-background-radius: 6px;
+    -fx-border-color: -color-border-default;
+    -fx-border-radius: 6px;
+}
+.activity-meter { -fx-min-height: 8; -fx-max-height: 8; -fx-background-color: -color-neutral-muted; -fx-background-radius: 4; }
+.activity-meter-part { -fx-background-radius: 4; }

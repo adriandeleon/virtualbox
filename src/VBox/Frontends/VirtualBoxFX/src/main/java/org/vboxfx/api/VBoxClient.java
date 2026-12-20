@@ -27,6 +27,8 @@ import java.util.function.DoubleConsumer;
 import java.util.stream.Stream;
 
 import org.virtualbox_7_3.AccessMode;
+import org.virtualbox_7_3.AdditionsFacilityStatus;
+import org.virtualbox_7_3.AdditionsFacilityType;
 import org.virtualbox_7_3.AudioControllerType;
 import org.virtualbox_7_3.AuthType;
 import org.virtualbox_7_3.BitmapFormat;
@@ -67,6 +69,7 @@ import org.virtualbox_7_3.IHostNetworkInterface;
 import org.virtualbox_7_3.HostNetworkInterfaceType;
 import org.virtualbox_7_3.IHostOnlyNetwork;
 import org.virtualbox_7_3.IMachine;
+import org.virtualbox_7_3.IMachineDebugger;
 import org.virtualbox_7_3.IMachineEvent;
 import org.virtualbox_7_3.IMachineRegisteredEvent;
 import org.virtualbox_7_3.IMachineStateChangedEvent;
@@ -76,6 +79,7 @@ import org.virtualbox_7_3.INATNetwork;
 import org.virtualbox_7_3.INATEngine;
 import org.virtualbox_7_3.INetworkAdapter;
 import org.virtualbox_7_3.INvramStore;
+import org.virtualbox_7_3.IPerformanceCollector;
 import org.virtualbox_7_3.NetworkAdapterPromiscModePolicy;
 import org.virtualbox_7_3.NATProtocol;
 import org.virtualbox_7_3.IPlatformProperties;
@@ -102,6 +106,7 @@ import org.virtualbox_7_3.IUpdateAgent;
 import org.virtualbox_7_3.IVirtualBox;
 import org.virtualbox_7_3.IVirtualBoxErrorInfo;
 import org.virtualbox_7_3.LockType;
+import org.virtualbox_7_3.MachineState;
 import org.virtualbox_7_3.MediumType;
 import org.virtualbox_7_3.MediumVariant;
 import org.virtualbox_7_3.NetworkAdapterType;
@@ -121,7 +126,9 @@ import org.virtualbox_7_3.VBoxEventType;
 import org.virtualbox_7_3.VBoxException;
 import org.virtualbox_7_3.VMExecutionEngine;
 import org.virtualbox_7_3.VirtualBoxManager;
+import org.virtualbox_7_3.xpcom.IUnknown;
 
+import org.mozilla.interfaces.nsISupports;
 import org.mozilla.xpcom.XPCOMException;
 
 /**
@@ -151,6 +158,9 @@ public final class VBoxClient implements AutoCloseable
     private static final int VBOX_E_INVALID_VM_STATE = 0x80BB0002;
     /** VBox/err.h; Main gives it as the result detail when the guest has locked a drive. */
     private static final int VERR_PDM_MEDIA_LOCKED = -2815;
+
+    /** For IMachineDebugger::getCPULoad: the average over all of the machine's processors. */
+    private static final long ALL_CPUS = 0x7fffffffL;
 
     private static final List<VBoxEventType> EVENT_TYPES = List.of(
             VBoxEventType.OnMachineStateChanged,
@@ -595,6 +605,122 @@ public final class VBoxClient implements AutoCloseable
                 safeRun(session::unlockMachine);
             }
         });
+    }
+
+    /**
+     * What each of the machines uses, by id, with the same calls as the Qt
+     * GUI's activity monitor. One that is not running, or cannot be read just
+     * now, is left out. Takes a shared lock on each for the moment.
+     */
+    public CompletableFuture<Map<String, VmActivity>> activity(List<String> ids)
+    {
+        return call(() ->
+        {
+            Map<String, VmActivity> out = new HashMap<>();
+            for (String id : ids)
+                try
+                {
+                    IMachine m = vbox.findMachine(id);
+                    if (m.getState() == MachineState.Running)
+                        out.put(id, activity(m));
+                }
+                catch (VBoxException | VBoxApiException e)
+                {
+                    /* It was stopped or removed meanwhile, or is still starting. */
+                }
+            return out;
+        });
+    }
+
+    private VmActivity activity(IMachine m)
+    {
+        ISession session = mgr.getSessionObject();
+        m.lockMachine(session, LockType.Shared);
+        try
+        {
+            IConsole console = runningConsole(session);
+            IMachineDebugger debugger = console.getDebugger();
+            Holder<Long> guest = new Holder<>(), vmm = new Holder<>();
+            debugger.getCPULoad(ALL_CPUS, guest, new Holder<>(), vmm);
+            VmStatistics s = VmStatistics.parse(debugger.getStats(VmStatistics.PATTERN, false));
+            long nanos = System.nanoTime();
+            /* The last values stay in the collector when the Guest Additions stop. */
+            Map<String, Double> memory = console.getGuest().getFacilityStatus(AdditionsFacilityType.VBoxService,
+                                                                              new Holder<>())
+                                         != AdditionsFacilityStatus.Active ? Map.of()
+                                         : metrics(m, "Guest/RAM/Usage", "Guest/RAM/Usage/Total,Guest/RAM/Usage/Free");
+            return new VmActivity(nanos, guest.value, vmm.value,
+                                  memory.getOrDefault("Guest/RAM/Usage/Total", 0.0).longValue(),
+                                  memory.getOrDefault("Guest/RAM/Usage/Free", 0.0).longValue(),
+                                  s.networkReceived(), s.networkSent(), s.diskRead(), s.diskWritten(),
+                                  s.usbRead(), s.usbWritten(), s.exits());
+        }
+        finally
+        {
+            safeRun(session::unlockMachine);
+        }
+    }
+
+    /** The host's load. The first call makes VBoxSVC measure it, so the processor's comes a second or two later. */
+    public CompletableFuture<HostActivity> hostActivity()
+    {
+        return call(() ->
+        {
+            IHost host = vbox.getHost();
+            Map<String, Double> cpu = metrics(host, "CPU/Load", "CPU/Load/User,CPU/Load/Kernel");
+            /* Only the root file system is there, as "FS/{/}/Usage" or with a drive's name. */
+            Map<String, Double> disk = metrics(host, "FS/*", "FS/*/Total,FS/*/Free");
+            return new HostActivity(cpu.getOrDefault("CPU/Load/User", -1.0), cpu.getOrDefault("CPU/Load/Kernel", -1.0),
+                                    host.getMemorySize(), host.getMemoryAvailable(),
+                                    endingWith(disk, "/Total"), endingWith(disk, "/Free"));
+        });
+    }
+
+    private static long endingWith(Map<String, Double> metrics, String end)
+    {
+        return metrics.entrySet().stream().filter(e -> e.getKey().endsWith(end)).findFirst()
+                      .map(e -> e.getValue().longValue()).orElse(-1L);
+    }
+
+    /**
+     * The latest values of an object's metrics, by name. Those that nobody has
+     * turned on yet are turned on, every second, as the Qt GUI does; others
+     * keep the interval they have, which "VBoxManage metrics" can set.
+     *
+     * @param base  which ones to turn on
+     * @param names which values to return, separated by commas
+     */
+    private Map<String, Double> metrics(IUnknown object, String base, String names)
+    {
+        IPerformanceCollector collector = vbox.getPerformanceCollector();
+        /*
+         * Not IPerformanceCollector::queryMetricsData of the glue: it fails on
+         * the returned objects, as its IUnknown has no nsISupports constructor.
+         */
+        String[][] found = new String[1][];
+        long[][] scales = new long[1][], indices = new long[1][], lengths = new long[1][];
+        int[] data;
+        try
+        {
+            data = collector.getTypedWrapped().queryMetricsData(
+                    1, new String[] { names }, 1, new nsISupports[] { (nsISupports) object.getWrapped() },
+                    null, found, null, new nsISupports[1][], null, new String[1][], null, scales,
+                    null, new long[1][], null, indices, null, lengths, null);
+        }
+        catch (XPCOMException e)
+        {
+            throw new VBoxException(e.getMessage(), e); /* As the glue does. */
+        }
+        Map<String, Double> values = new HashMap<>();
+        for (int i = 0; i < found[0].length; i++)
+            /* "CPU/Load/User:avg" and the like are over several values. */
+            if (lengths[0][i] > 0 && found[0][i].indexOf(':') < 0)
+                values.put(found[0][i], data[(int) (indices[0][i] + lengths[0][i] - 1)] / (double) scales[0][i]);
+        List<IUnknown> objects = List.of(object);
+        if (values.isEmpty()
+            && collector.getMetrics(List.of(names), objects).stream().anyMatch(x -> x.getPeriod() == 0))
+            collector.setupMetrics(List.of(base), objects, 1L, 1L);
+        return values;
     }
 
     private static ScreenImage savedScreen(IMachine m)

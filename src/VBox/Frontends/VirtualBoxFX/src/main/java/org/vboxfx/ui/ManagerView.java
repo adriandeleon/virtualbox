@@ -84,6 +84,7 @@ import org.vboxfx.api.VBoxApiException;
 import org.vboxfx.api.VBoxClient;
 import org.vboxfx.api.VmEvent;
 import org.vboxfx.api.VmState;
+import org.vboxfx.model.ActivityColumn;
 import org.vboxfx.model.FolderCommand;
 import org.vboxfx.model.DetailsLayout;
 import org.vboxfx.model.GroupDefinitions;
@@ -106,6 +107,8 @@ public final class ManagerView extends BorderPane
     private final atlantafx.base.controls.CustomTextField search = new atlantafx.base.controls.CustomTextField();
     private final DetailsPane details;
     private final SnapshotsPane snapshots;
+    private final ActivityPane vmActivity;
+    private final Tab vmActivityTab;
     private final OperationsPane operations = new OperationsPane();
     private final Set<String> busy = new HashSet<>();
 
@@ -208,6 +211,8 @@ public final class ManagerView extends BorderPane
             }
         });
 
+        vmActivity = new ActivityPane(() -> client);
+
         tree.setMinWidth(250);
         tree.selectionVersionProperty().subscribe(v -> onSelection());
         tree.setContextMenu(buildContextMenu());
@@ -244,7 +249,10 @@ public final class ManagerView extends BorderPane
         detailsTab.selectedProperty().subscribe(details::setTabSelected);
         Tab snapshotsTab = new Tab("Snapshots", snapshots);
         snapshotsTab.setGraphic(Icons.of(Material2OutlinedMZ.PHOTO_CAMERA));
-        TabPane tabs = new TabPane(detailsTab, snapshotsTab);
+        vmActivityTab = new Tab("VM Activity", vmActivity);
+        vmActivityTab.setGraphic(Icons.of(Material2OutlinedMZ.SHOW_CHART));
+        vmActivityTab.selectedProperty().subscribe(vmActivity::setTabSelected);
+        TabPane tabs = new TabPane(detailsTab, snapshotsTab, vmActivityTab);
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         tabs.getStyleClass().add(Styles.TABS_CLASSIC);
 
@@ -328,6 +336,7 @@ public final class ManagerView extends BorderPane
                     tree.setDefinitions(GroupDefinitions.parse(extra));
                     details.setLayout(DetailsLayout.parse(extra.get(DetailsLayout.KEY)));
                     details.setInterval(DetailsLayout.interval(extra.get(DetailsLayout.INTERVAL_KEY)));
+                    vmActivity.setShowExits(ActivityColumn.isOn(extra.get(ActivityColumn.SHOW_EXITS_KEY)));
                     lastItemStored = extra.get(GroupDefinitions.LAST_ITEM_KEY);
                     if (!tree.select(lastItemStored))
                         tree.selectFirstMachine();
@@ -389,6 +398,8 @@ public final class ManagerView extends BorderPane
             case VmEvent.StateChanged s ->
             {
                 model.setState(s.machineId(), s.state());
+                if (!s.state().canShow())
+                    vmActivity.forget(s.machineId());
                 refetch(s.machineId());
             }
             case VmEvent.SessionChanged s -> model.setSessionState(s.machineId(), s.sessionState());
@@ -415,6 +426,8 @@ public final class ManagerView extends BorderPane
                     details.setLayout(DetailsLayout.parse(x.value()));
                 if (x.machineId().isEmpty() && x.key().equals(DetailsLayout.INTERVAL_KEY))
                     details.setInterval(DetailsLayout.interval(x.value()));
+                if (x.machineId().isEmpty() && x.key().equals(ActivityColumn.SHOW_EXITS_KEY))
+                    vmActivity.setShowExits(ActivityColumn.isOn(x.value()));
             }
         }
         updateActions();
@@ -434,7 +447,21 @@ public final class ManagerView extends BorderPane
                                                      : machines.size() + " machines selected",
                                 Icons.of(Material2OutlinedMZ.SELECT_ALL, 36), machines);
         snapshots.show(vm);
+        vmActivity.show(vm);
         updateActions();
+    }
+
+    /** From Tools > VM Activity: selects the machine and shows its own VM Activity tab. */
+    private void showActivity(VmItem vm)
+    {
+        tree.select(GroupDefinitions.itemDefinition(false, vm.id()));
+        vmActivityTab.getTabPane().getSelectionModel().select(vmActivityTab);
+        if (getScene().getWindow() instanceof javafx.stage.Stage s)
+        {
+            s.setIconified(false);
+            s.toFront();
+            s.requestFocus();
+        }
     }
 
     /** Keeps how the details are shown, where the Qt manager keeps it too. */
@@ -1562,6 +1589,8 @@ public final class ManagerView extends BorderPane
                     ? GroupDefinitions.itemDefinition(true, n)
                     : GroupDefinitions.itemDefinition(false, machineNamed(n).id())).toList());
             case "details" -> System.out.println("vboxfx: layout " + details.opForCapture(arg));
+            case "tab" -> selectTab(Integer.parseInt(arg));
+            case "activity" -> System.out.println("vboxfx: activity " + vmActivity.stateForCapture());
             case "preview" -> System.out.println("vboxfx: preview " + details.previewForCapture());
             default -> throw new IllegalArgumentException(op);
         }
@@ -1728,11 +1757,14 @@ public final class ManagerView extends BorderPane
                                       new Entry("Networks…", Material2OutlinedAL.DEVICE_HUB, "Shortcut+H",
                                                 ToolsWindow.NETWORKS),
                                       new Entry("Extension Packs…", Material2OutlinedAL.EXTENSION, "Shortcut+T",
-                                                ToolsWindow.EXTENSION_PACKS));
+                                                ToolsWindow.EXTENSION_PACKS),
+                                      /* The Qt manager has no shortcut for this one. */
+                                      new Entry("VM Activity Overview…", Material2OutlinedMZ.SHOW_CHART, null,
+                                                ToolsWindow.ACTIVITY));
         return entries.stream().map(e ->
         {
             MenuItem item = new MenuItem(e.text(), Icons.of(e.icon()));
-            if (accelerators)
+            if (accelerators && e.accelerator() != null)
                 item.setAccelerator(KeyCombination.keyCombination(e.accelerator()));
             item.setOnAction(x -> openTools(e.tab()));
             item.disableProperty().bind(toolsBtn.disableProperty());
@@ -1754,7 +1786,7 @@ public final class ManagerView extends BorderPane
         {
             if (tools != null)
                 tools.close();
-            tools = new ToolsWindow(owner, client, this::runTool, darkProperty());
+            tools = new ToolsWindow(owner, client, this::runTool, darkProperty(), model.items(), this::showActivity);
         }
         ToolsWindow window = tools;
         return window.showTab(tab).thenApply(v -> window);

@@ -402,6 +402,21 @@ public final class DevCapture
             });
             return;
         }
+        if (op.startsWith("wait:"))
+        {
+            pause(Integer.parseInt(op.substring(5)), () -> machineOps(view, prefix, vm, ops, i + 1));
+            return;
+        }
+        if (op.equals("overview"))
+        {
+            view.openTools(ToolsWindow.ACTIVITY).thenAccept(window -> Platform.runLater(() ->
+            {
+                System.out.println("vboxfx: overview " + window.activity().stateForCapture());
+                write(window.getScene().snapshot(null), file + ".png");
+                machineOps(view, prefix, vm, ops, i + 1);
+            }));
+            return;
+        }
         if (op.equals("reset"))
             answer("Reset Virtual Machine", file + "-question.png", 20);
         if (op.equals("discard"))
@@ -525,7 +540,7 @@ public final class DevCapture
     }
 
     private static final List<String> TOOL_TABS = List.of(ToolsWindow.MEDIA, ToolsWindow.NETWORKS,
-                                                          ToolsWindow.EXTENSION_PACKS);
+                                                          ToolsWindow.EXTENSION_PACKS, ToolsWindow.ACTIVITY);
 
     /** Shows each Tools tab once its list is read, writes -tools-<tab>.png, then closes the window. */
     private static void captureTools(ManagerView view, String prefix, List<String> tabs, int i)

@@ -138,6 +138,20 @@ launches the existing Qt `VirtualBoxVM` window via
     a small live preview. A click on the name selects that machine.
   - *Ctrl+A* adds a machine to the list, as in the Qt manager; it does not
     select all.
+- **VM activity** (Phase 19):
+  - The *VM Activity* tab charts the last two minutes of the selected
+    machine: CPU (guest and VMM), memory, network, disk and USB, each with
+    its current value, average and total. Point at a chart to read the values
+    at that moment. The machine is asked once a second, only while the tab
+    can be seen. The charts stand still while it is paused and start anew
+    when it is started again.
+  - Memory needs the Guest Additions running in the guest, as in Qt. VM
+    exits have a chart only with Qt's `GUI/VMActivityMonitorShowVMExits`.
+  - *Save to File…* writes what the charts show as tab-separated text.
+  - *Tools > VM Activity Overview…* shows the host's CPU, memory and root
+    file system, and a sortable table of what every running machine uses. A
+    double click opens that machine's tab. The *Columns* to show and *Show
+    machines that are not running* are stored where the Qt manager keeps them.
 - **Groups** (Phase 5): drag a machine, all selected ones (Phase 18) or a
   whole group to another group or to another place in the tree. Drop machines
   on the middle of another machine's row to put them in a new group with it,
@@ -423,7 +437,7 @@ Options (Maven properties passed through to the app):
 | `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB`, `dvd:CTRL`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
 | `vboxfx.snapshotGroups` | *(empty)* | `op;op;…`, each run through the manager's own code and captured as `-groups-N.png`: `search:TEXT`, `sort:/PATH`, `rename:/PATH=NAME`, `ungroup:/PATH`. **All but search change machines or the stored layout**: for test machines only |
 | `vboxfx.snapshotPick` | *(empty)* | select the snapshot of this NAME in the Snapshots tab: capture its details as `-snapshot-details.png` and the Clone dialog from it as `-snapshot-clone.png` (nothing is cloned) |
-| `vboxfx.snapshotActions` | *(empty)* | `MACHINE\|op;op;…`: only presses these machine actions, captures `-action-N.png` after each (questions are captured and answered with yes), then exits: `start`, `show`, `headless`, `detachable`, `pause`, `resume`, `reset`, `save`, `discard`, `poweroff`, `folder`, `move:FOLDER`, `add:FILE`, `menu` and `menubar` (the context and Machine menus). **Starts, stops and moves the machine**: for test machines only |
+| `vboxfx.snapshotActions` | *(empty)* | `MACHINE\|op;op;…`: only presses these machine actions, captures `-action-N.png` after each (questions are captured and answered with yes), then exits: `start`, `show`, `headless`, `detachable`, `pause`, `resume`, `reset`, `save`, `discard`, `poweroff`, `folder`, `move:FOLDER`, `add:FILE`, `menu` and `menubar` (the context and Machine menus), `tab:N`, `wait:MS`, `activity` and `overview` (print what the VM Activity tab and the overview show). **Starts, stops and moves the machine**: for test machines only |
 | `vboxfx.snapshotInstall` | *(empty)* | with `vboxfx.snapshotIso`: press *Create and Install* for a machine of this NAME, started headless. **This creates and starts a machine**: for testing only |
 
 Scene captures cannot show the title bar buttons or open menus. The capture
@@ -461,10 +475,11 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
                    CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
                    RecordingState / MediumLockedException /
-                   MachineDetails / ScreenImage /
+                   MachineDetails / ScreenImage / VmActivity / HostActivity /
                    GlobalPreferences / LogFile / LogText / IsoInfo /
                    UnattendedSpec
                    are plain values for the UI.
+                   VmStatistics: reads the counters of IMachineDebugger (unit-tested)
 org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
                    GroupDefinitions: the Qt group layout format (unit-tested)
                    SettingsCheck: settings validation, in words (unit-tested)
@@ -480,11 +495,14 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    FolderCommand: how to open the host's file manager (unit-tested)
                    DetailsLayout: the Qt format of the shown and folded sections (unit-tested)
                    DetailsSummary: the lines of the Details sections (unit-tested)
+                   ActivityMetric / ActivityHistory: what is charted, rates and scales (unit-tested)
+                   ActivityColumn: the overview's columns and Qt's names for them (unit-tested)
                    SettingLabels: names of Main's values, for Settings and Details
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SelectionPane, ScreenPreview, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
                    ImportDialog, PreferencesDialog, LogViewer,
+                   ActivityPane, ActivityChart, ActivityOverviewPane,
                    WindowActivator, DevCapture
 ```
 
@@ -496,6 +514,34 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 19 (2026-12-20), on three machines made by VBoxManage (64 MB each): one
+that reads and writes its disk all the time, one that boots from the network
+and then keeps changing the screen, and one with a small boot program that
+reports to the host as the Guest Additions do, its memory going up and down.
+Same sandbox and headless GNOME session as Phase 18, the app driven with real
+mouse input and by `vboxfx.snapshotActions`:
+
+| Check | Result |
+|---|---|
+| Disk, network and memory | Charted: the disk loop's rate, a spike for each network boot and the totals twice as high after the second, the reported memory |
+| Reading, as seen by VirtualBox | No events from it |
+| Time, debug build, on a busy host | 17 to 41 ms for a machine, 7 ms for the host |
+| Pause, then resume | The charts stand still and are dimmed; they go on |
+| Power off, then start | A hint; the charts start anew, memory included |
+| No Guest Additions; several machines selected | A hint in place of the memory chart; a hint to select one |
+| Pointing at a chart | The values at that moment |
+| Save to File | 22 rows with 11 columns, as charted; the status line names the file |
+| A narrow pane | The charts go below their values |
+| Overview: sorting, hiding a column, showing all, a paused machine | Sorted; stored under Qt's names; listed, with dashes |
+| Double click in the overview | That machine's VM Activity tab |
+| `GUI/VMActivityMonitorShowVMExits` set with VBoxManage | The VM exits chart appears at once |
+| `mvn test` | 96 tests pass (11 new) |
+
+Not tested: a guest with the real Guest Additions, USB traffic, the guest's
+own CPU share (these machines run with the interpreter, which counts as VMM),
+many machines at once, Windows and macOS hosts, and whether the Qt manager
+follows the columns stored here.
 
 Phase 18 (2026-12-19), on seven machines made by VBoxManage (64 MB, a boot
 floppy that keeps changing the screen; one with a broken settings file), in
@@ -1025,6 +1071,11 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Machine actions not yet: closing only the window of a detachable machine
   from the manager (Qt has the item but not the code), a desktop shortcut,
   and raising a VM window on Windows.
+- Java bindings: `IPerformanceCollector.queryMetricsData` of the XPCOM glue
+  always fails (`IUnknown` has no constructor for what `Helper.wrap2` passes).
+  FX calls the generated interface below it instead.
+- VM activity not yet: cloud machines, and the Qt runtime window's own
+  activity page stays as it is.
 - Details not yet: values to click on, as in Qt (mount a disc, change the
   memory), the User Interface section, and secure boot (reading it takes a
   lock).
