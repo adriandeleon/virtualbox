@@ -470,9 +470,11 @@ typedef uint32 SVGA3dDevCapIndex;
 
 #define SVGA3D_DEVCAP_SM5                                  258
 #define SVGA3D_DEVCAP_MULTISAMPLE_8X                       259
+#define SVGA3D_DEVCAP_MAX_FORCED_SAMPLE_COUNT              260
+#define SVGA3D_DEVCAP_GL43                                 261
 
 /* This must be the last index. */
-#define SVGA3D_DEVCAP_MAX                                  260
+#define SVGA3D_DEVCAP_MAX                                  262
 
 /*
  * Bit definitions for DXFMT devcaps

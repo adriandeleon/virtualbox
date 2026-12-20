@@ -329,7 +329,8 @@ typedef struct DXBOUNDINDEXBUFFER
  *   - allocate a large dynamic buffer
  *   - update the buffer with constant data in SetSingleConstantBuffer using MAP_NO_OVERWRITE
  *   - use xSSetConstantBuffers1 with offset in setupPipeline
- *   - keep track of current offFree and when the buffer is full issue a query and get a new buffer
+ *   - keep track of current offFree and when the buffer is full get a new buffer
+ *   - issue a query for a full buffer after a draw, when no constant buffer slot uses the buffer anymore
  *   - when query finishes the buffer can be reused
  */
 
@@ -341,6 +342,7 @@ typedef struct DXCONSTANTBUFFERSTATE
     ID3D11Buffer *apConstantBuffer[SVGA3D_DX_MAX_CONSTBUFFERS];
     UINT           aFirstConstant[SVGA3D_DX_MAX_CONSTBUFFERS];
     UINT           aNumConstants[SVGA3D_DX_MAX_CONSTBUFFERS];
+    DXUPLOADBUFFER *apUploadBuffer[SVGA3D_DX_MAX_CONSTBUFFERS]; /* The owners of apConstantBuffer elements. */
 } DXCONSTANTBUFFERSTATE;
 
 /* 8 * maximum constant buffer size (4096 * 16) */
@@ -2409,7 +2411,6 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
             }
             break;
         case SVGA3D_RESOURCE_BUFFEREX:
-            AssertFailed(); /** @todo test. */
             desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
             desc.BufferEx.FirstElement = pEntry->desc.bufferex.firstElement;
             desc.BufferEx.NumElements = pEntry->desc.bufferex.numElements;
@@ -2723,8 +2724,9 @@ static int dxBackendSurfaceAlloc(PVMSVGA3DBACKENDSURFACE *ppBackendSurface)
 
 static UINT dxBindFlags(SVGA3dSurfaceAllFlags surfaceFlags)
 {
-    /* Catch unimplemented flags. */
-    Assert(!RT_BOOL(surfaceFlags & (SVGA3D_SURFACE_BIND_LOGICOPS | SVGA3D_SURFACE_BIND_RAW_VIEWS)));
+    /* Catch unimplemented flags. SVGA3D_SURFACE_BIND_RAW_VIEWS is not a bind flag,
+     * the caller sets D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS for it. */
+    Assert(!RT_BOOL(surfaceFlags & SVGA3D_SURFACE_BIND_LOGICOPS));
 
     UINT BindFlags = 0;
 
@@ -3110,6 +3112,14 @@ static int vmsvga3dBackSurfaceCreateResource(PVGASTATECC pThisCC, PVMSVGA3DSURFA
     /* First try to derive the usage from explicit hints. */
     if (pSurface->f.surfaceFlags & (SVGA3D_SURFACE_STAGING_UPLOAD | SVGA3D_SURFACE_STAGING_DOWNLOAD))
         Usage = D3D11_USAGE_STAGING;
+    else if (pSurface->f.surfaceFlags & SVGA3D_SURFACE_BIND_UAVIEW)
+    {
+        /* The GPU writes to resources with unordered access views and D3D11 does not allow
+         * this for dynamic resources. The GL 4.3 guest driver adds the flag to buffers which
+         * also have the dynamic hint and vertex or index buffer flags, e.g. persistently mapped buffers.
+         */
+        Usage = D3D11_USAGE_DEFAULT;
+    }
     else if (pSurface->f.surfaceFlags & SVGA3D_SURFACE_HINT_DYNAMIC)
         Usage = D3D11_USAGE_DYNAMIC;
     else if (pSurface->f.surfaceFlags & SVGA3D_SURFACE_HINT_STATIC)
@@ -3340,6 +3350,14 @@ static int dxEnsureResource(PVGASTATECC pThisCC, uint32_t sid,
 
     if (pSurface->pBackendSurface == NULL)
     {
+        /* A buffer which has not been updated yet gets its initial data from the guest memory. */
+        if (   pSurface->format == SVGA3D_BUFFER
+            && pSurface->paMipmapLevels[0].pSurfaceData == NULL)
+        {
+            rc = vmsvga3dSurfaceInitBufferFromMob(pThisCC, pSurface);
+            AssertRCReturn(rc, rc);
+        }
+
         /* Create the actual texture or buffer. */
         rc = vmsvga3dBackSurfaceCreateResource(pThisCC, pSurface);
         AssertRCReturn(rc, rc);
@@ -4835,6 +4853,38 @@ static DECLCALLBACK(int) vmsvga3dScreenTargetUpdate(PVGASTATECC pThisCC, VMSVGAS
  *
  */
 
+/**
+ * Returns the maximum D3D11_RASTERIZER_DESC1::ForcedSampleCount for rendering
+ * without render target and depth/stencil views (UAV-only rendering).
+ *
+ * The guest uses it for framebuffers without attachments (GL_ARB_framebuffer_no_attachments).
+ * Note that ForcedSampleCount together with bound render targets (target independent
+ * rasterization) is a different feature, see VBSVGA3D_CAP_RASTERIZER_STATE_V2.
+ *
+ * @returns 0 if not supported, otherwise 4 or 8.
+ * @param   pDXDevice   The device.
+ */
+static uint32_t dxMaxForcedSampleCount(DXDEVICE *pDXDevice)
+{
+    if (!pDXDevice->pDevice || pDXDevice->FeatureLevel < D3D_FEATURE_LEVEL_11_0)
+        return 0;
+
+    D3D11_FEATURE_DATA_D3D11_OPTIONS Options;
+    RT_ZERO(Options);
+    HRESULT hr = pDXDevice->pDevice->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &Options, sizeof(Options));
+    if (FAILED(hr) || !Options.UAVOnlyRenderingForcedSampleCount)
+        return 0;
+
+    /* Report at most 8, which is enough for the guest (OpenGL 4.3 requires 4). Use the sample counts
+     * which the device supports for render targets, this also honors the VMSVGA3dMSAA setting. */
+    if (pDXDevice->MultisampleCountMask & (1 << (8 - 1)))
+        return 8;
+    if (pDXDevice->MultisampleCountMask & (1 << (4 - 1)))
+        return 4;
+    return 0;
+}
+
+
 static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCapIndex idx3dCaps, uint32_t *pu32Val)
 {
     PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
@@ -5389,6 +5439,17 @@ static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCap
 
     case SVGA3D_DEVCAP_MULTISAMPLE_8X:
         *pu32Val = RT_BOOL(pState->pBackend->dxDevice.MultisampleCountMask & (1 << (8 - 1))); /* boolean */
+        break;
+
+    case SVGA3D_DEVCAP_MAX_FORCED_SAMPLE_COUNT:
+        *pu32Val = dxMaxForcedSampleCount(&pState->pBackend->dxDevice);
+        break;
+
+    case SVGA3D_DEVCAP_GL43:
+        /* The guest (vmwgfx.ko and Mesa) enables OpenGL 4.3 only if SM5 is supported and
+         * SVGA3D_DEVCAP_MAX_FORCED_SAMPLE_COUNT is at least 4. Report it consistently. */
+        *pu32Val = FeatureLevel >= D3D_FEATURE_LEVEL_11_0
+                && dxMaxForcedSampleCount(&pState->pBackend->dxDevice) >= 4; /* boolean */
         break;
 
     case SVGA3D_DEVCAP_MAX:
@@ -6462,6 +6523,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetSingleConstantBuffer(PVGASTATECC pThis
     if (sid == SVGA3D_INVALID_ID)
     {
         /* Clear the constant buffer slot. */
+        dxUploadBufferBind(&pCb->apUploadBuffer[slot], NULL);
         pCb->apConstantBuffer[slot] = NULL;
         pCb->aFirstConstant[slot] = 0;
         pCb->aNumConstants[slot] = 0; /* <- this marks slot as empty. */
@@ -6485,33 +6547,47 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetSingleConstantBuffer(PVGASTATECC pThis
         rc = vmsvga3dMipmapLevel(pSurface, 0, 0, &pMipLevel);
         AssertRCReturn(rc, rc);
 
-        AssertReturn(pMipLevel->pSurfaceData, VERR_INVALID_STATE); /* No data to upload. */
-
         uint32_t const cbSurface = pMipLevel->cbSurface;
         ASSERT_GUEST_RETURN(   offsetInBytes < cbSurface
                             && sizeInBytes <= cbSurface - offsetInBytes, VERR_INVALID_PARAMETER);
+        RT_UNTRUSTED_VALIDATED_FENCE();
 
-        /* Constant buffers use upload buffers (DXUPLOADBUFFERMANAGER). */
-        Assert(pSurface->pBackendSurface == NULL);
+        /* Constant buffers use upload buffers (DXUPLOADBUFFERMANAGER) and usually keep their data in
+         * system memory. However the surface has no data yet if the guest did not write to it, and
+         * the data is in a hardware resource if the surface was also used in another way, for example
+         * as a shader resource or an unordered access view by a GL 4.3 guest. Mapping handles all cases.
+         */
+        SVGA3dSurfaceImageId image;
+        image.sid = sid;
+        image.face = 0;
+        image.mipmap = 0;
+        VMSVGA3D_MAPPED_SURFACE map;
+        rc = vmsvga3dSurfaceMap(pThisCC, &image, NULL, VMSVGA3D_SURFACE_MAP_READ, VMSVGA3D_MAP_F_NONE, &map);
+        AssertRCReturn(rc, rc);
 
         DXUPLOADBUFFERMANAGER *pMgr = &pDXContext->pBackendDXContext->constantBufferManager;
         DXUPLOADBUFFER *pUploadBuffer = dxUploadBufferManagerGetBuffer(pMgr, pDXDevice->pDevice,
                                                                        pDXDevice->pImmediateContext, cbConstantAligned);
-        AssertReturn(pUploadBuffer, VERR_NO_MEMORY);
-
         D3D11_MAPPED_SUBRESOURCE mappedResource;
-        HRESULT hr = pDXDevice->pImmediateContext->Map(pUploadBuffer->pUploadBuffer, 0,
+        HRESULT hr = pUploadBuffer
+                   ? pDXDevice->pImmediateContext->Map(pUploadBuffer->pUploadBuffer, 0,
                                                        D3D11_MAP_WRITE_NO_OVERWRITE, /* MapFlags = */ 0,
-                                                       &mappedResource);
+                                                       &mappedResource)
+                   : E_OUTOFMEMORY;
+        if (SUCCEEDED(hr))
+        {
+            uint8_t *pu8Dst = (uint8_t *)mappedResource.pData + pUploadBuffer->offFree;
+            uint8_t const *pu8Src = (uint8_t const *)map.pvData + offsetInBytes;
+            memcpy(pu8Dst, pu8Src, sizeInBytes);
+            memset(&pu8Dst[sizeInBytes], 0, cbConstantAligned - sizeInBytes);
+
+            pDXDevice->pImmediateContext->Unmap(pUploadBuffer->pUploadBuffer, 0);
+        }
+
+        vmsvga3dSurfaceUnmap(pThisCC, &image, &map, /* fWritten = */ false);
         AssertReturn(SUCCEEDED(hr), VERR_NO_MEMORY);
 
-        uint8_t *pu8Dst = (uint8_t *)mappedResource.pData + pUploadBuffer->offFree;
-        uint8_t const *pu8Src = (uint8_t *)pMipLevel->pSurfaceData + offsetInBytes;
-        memcpy(pu8Dst, pu8Src, sizeInBytes);
-        memset(&pu8Dst[sizeInBytes], 0, cbConstantAligned - sizeInBytes);
-
-        pDXDevice->pImmediateContext->Unmap(pUploadBuffer->pUploadBuffer, 0);
-
+        dxUploadBufferBind(&pCb->apUploadBuffer[slot], pUploadBuffer);
         pCb->apConstantBuffer[slot] = pUploadBuffer->pUploadBuffer;
         pCb->aFirstConstant[slot] = pUploadBuffer->offFree / 16;
         pCb->aNumConstants[slot] = cbConstantAligned / 16;
