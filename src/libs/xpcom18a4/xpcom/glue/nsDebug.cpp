@@ -47,23 +47,16 @@ static nsIDebug* gDebugObject = nsnull;
 // NS_ASSERTION macros below because they end up in nsDebug::Assertion and
 // therefore may produce endless recursion.
 
-static NS_METHOD FreeDebugObject(void)
-{
-    NS_IF_RELEASE(gDebugObject);
-    return NS_OK;
-}
-
 #define ENSURE_DEBUGOBJECT \
   (gDebugObject ? PR_TRUE : (PRBool)(SetupDebugObject() != nsnull))
 
+// VBox: Deliberately kept till the process terminates, as other threads may
+// issue warnings while the main thread is in NS_ShutdownXPCOM. See
+// SetupTraceRefcntObject() in nsTraceRefcnt.cpp for the details.
 static nsIDebug* SetupDebugObject()
 {
   if (!gDebugObject)
-  {
     NS_GetDebug(&gDebugObject);
-    if (gDebugObject)
-      NS_RegisterXPCOMExitRoutine(FreeDebugObject, 0);
-  }
   return gDebugObject;
 }
 

@@ -66,6 +66,7 @@ int dxUploadBufferCreate(ID3D11Device1 *pDevice, UINT cbBuffer, UINT BindFlags, 
 
     //RT_ZERO(pUploadBuffer->nodeUploadBuffer);
     //pUploadBuffer->offFree = 0;
+    //pUploadBuffer->cBound = 0;
     pUploadBuffer->cbBuffer = bd.ByteWidth;
 
     *ppUploadBuffer = pUploadBuffer;
@@ -81,6 +82,27 @@ void dxUploadBufferDestroy(DXUPLOADBUFFER *pUploadBuffer)
         D3D_RELEASE(pUploadBuffer->pUploadBuffer);
         RTMemFree(pUploadBuffer);
     }
+}
+
+
+/**
+ * Sets which upload buffer is used by a binding slot.
+ *
+ * @param   ppSlot          The slot. Contains the previously bound upload buffer or NULL.
+ * @param   pUploadBuffer   The new upload buffer. NULL to clear the slot.
+ */
+void dxUploadBufferBind(DXUPLOADBUFFER **ppSlot, DXUPLOADBUFFER *pUploadBuffer)
+{
+    if (pUploadBuffer)
+        ++pUploadBuffer->cBound;
+
+    if (*ppSlot)
+    {
+        Assert((*ppSlot)->cBound > 0);
+        --(*ppSlot)->cBound;
+    }
+
+    *ppSlot = pUploadBuffer;
 }
 
 
@@ -123,7 +145,7 @@ DXUPLOADBUFFER *dxUploadBufferManagerGetBuffer(DXUPLOADBUFFERMANAGER *pMgr, ID3D
         if (pUploadBuffer)
         {
             /* The new buffer must be empty and have enough space. */
-            Assert(pUploadBuffer->offFree == 0);
+            Assert(pUploadBuffer->offFree == 0 && pUploadBuffer->cBound == 0);
             return pUploadBuffer;
         }
     }
@@ -134,6 +156,7 @@ DXUPLOADBUFFER *dxUploadBufferManagerGetBuffer(DXUPLOADBUFFERMANAGER *pMgr, ID3D
     {
         if (dxUploadBufferIsFinished(pIter, pImmediateContext))
         {
+            Assert(pIter->cBound == 0);
             RTListNodeRemove(&pIter->nodeUploadBuffer);
             pIter->offFree = 0;
 
@@ -161,6 +184,11 @@ void dxUploadBufferManagerProcessFull(DXUPLOADBUFFERMANAGER *pMgr, ID3D11DeviceC
     /* Submit queries for full buffers. */
     RTListForEachSafe(&pMgr->listFullUploadBuffers, pIter, pNext, DXUPLOADBUFFER, nodeUploadBuffer)
     {
+        /* The guest does not set a binding again if it did not change. So the next draws can use the data
+         * in the buffer for as long as the buffer is bound. Try again after a next draw. */
+        if (pIter->cBound > 0)
+            continue;
+
         RTListNodeRemove(&pIter->nodeUploadBuffer);
         dxUploadBufferEndQuery(pIter, pImmediateContext);
         RTListAppend(&pMgr->listInFlightUploadBuffers, &pIter->nodeUploadBuffer);

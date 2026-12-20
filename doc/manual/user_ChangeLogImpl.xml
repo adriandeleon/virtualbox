@@ -106,14 +106,32 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>3D: Fixed missing or wrong graphics caused by reusing memory which
+          still contained shader constants in guests using the VMSVGA graphics
+          controller</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed compute shaders started with indirect arguments
           (DispatchIndirect) doing nothing in guests using the VMSVGA graphics
           controller</para>
       </listitem>
 
       <listitem>
+        <para>GUI: Fixed wrong screen contents, and wrong or aborted recordings,
+          when only a part of the guest screen changes in VMs using a detachable
+          GUI</para>
+      </listitem>
+
+      <listitem>
         <para>NAT: Fixed ICMP traceroute missing intermediate hops when using
           NAT networking</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed saving the state of a virtual machine sometimes
+          failing with "The object is not ready", and the saved state then
+          being lost when VirtualBox was restarted</para>
       </listitem>
 
       <listitem>
@@ -129,6 +147,11 @@ Rules for adding a changelog entry to make them look more uniform:
       <listitem>
         <para>Main: A global USB device filter that fails to load no longer makes
           the global USB device filters after it disappear</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed VBoxSVC hanging when an API client unlocks a VM or
+          terminates while the VM's settings are being accessed</para>
       </listitem>
 
       <listitem>
