@@ -204,6 +204,14 @@ public:
         RTSEMEVENTMULTI     mMachineStateDepsSem;
         uint32_t            mMachineStateChangePending;
 
+        /** Set while #moveTo() or the task started by it is moving the machine.
+         * As moving doesn't change the machine state, this is what keeps
+         * conflicting operations from being started, see #i_checkNotMoving(). */
+        bool                mfMoving;
+        /** Number of running tasks which clone the machine or a snapshot of it.
+         * The machine can't be moved meanwhile, as they access its files. */
+        uint32_t            mcCloneTasks;
+
         BOOL                mCurrentStateModified;
         /** Guest properties have been modified and need saving since the
          * machine was started, or there are transient properties which need
@@ -711,11 +719,16 @@ public:
 
     static HRESULT i_setErrorStatic(HRESULT aResultCode, const char *pcszMsg, ...);
 
+    HRESULT i_checkNotMoving();
+    void i_moveDone();
+    void i_cloneDone();
+    HRESULT i_saveAllSettings(bool fMoveTask);
+
 protected:
 
     class ClientToken;
 
-    HRESULT i_checkStateDependency(StateDependency aDepType);
+    HRESULT i_checkStateDependency(StateDependency aDepType, bool fMoveTask = false);
 
     Machine *i_getMachine();
 
@@ -1628,9 +1641,9 @@ private:
     ComObjPtr<Progress> mSaveSettingsTaskProgress;
 
     /** Progress objects of the tasks moving the machine, see #i_startMoveTask().
-     * #uninit() waits for these as well. They need a list of their own, because
-     * moving doesn't change the machine state and thus doesn't keep any of the
-     * above tasks or another move from being started. */
+     * #uninit() waits for these as well. Data::mfMoving prevents moves from
+     * overlapping each other or the above tasks, but it is reset shortly before
+     * the progress object completes. */
     std::list<ComObjPtr<Progress> > mMoveTaskProgresses;
 
     /** Set by #uninit() once it has waited for all tasks, to prevent new move

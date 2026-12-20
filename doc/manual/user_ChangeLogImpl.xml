@@ -141,6 +141,14 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed virtual machines losing disks or becoming inaccessible
+          when a snapshot was taken, restored or deleted, or another move was
+          started, while a virtual machine was being moved. These operations,
+          cloning the virtual machine and changing its settings are now refused
+          until the move has finished</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed global USB device filters losing their Product ID, or
           failing to load, when VirtualBox starts if a Product name is set</para>
       </listitem>
