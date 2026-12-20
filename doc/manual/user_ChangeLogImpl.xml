@@ -117,6 +117,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed virtual machines becoming inaccessible or losing their
+          disk attachments when the VM process terminated, or a client closed
+          its session, while taking or restoring a snapshot</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed global USB device filters losing their Product ID, or
           failing to load, when VirtualBox starts if a Product name is set</para>
       </listitem>

@@ -1720,6 +1720,9 @@ HRESULT SessionMachine::takeSnapshot(const com::Utf8Str &aName,
     if (FAILED(hrc))
         return hrc;
 
+    /* from now on uninit() has to wait for the task */
+    mSaveSettingsTaskProgress = pProgress;
+
     /* set the proper machine state (note: after creating a Task instance) */
     if (fTakingSnapshotOnline)
     {
@@ -2311,6 +2314,9 @@ HRESULT SessionMachine::restoreSnapshot(const ComPtr<ISnapshot> &aSnapshot,
     if (FAILED(hrc))
         return hrc;
 
+    /* from now on uninit() has to wait for the task */
+    mSaveSettingsTaskProgress = pProgress;
+
     /* set the proper machine state (note: after creating a Task instance) */
     i_setMachineState(MachineState_RestoringSnapshot);
 
@@ -2869,6 +2875,9 @@ HRESULT SessionMachine::i_deleteSnapshot(const com::Guid &aStartId,
     pTask = NULL;
     if (FAILED(hrc))
         return hrc;
+
+    /* from now on uninit() has to wait for the task */
+    mSaveSettingsTaskProgress = pProgress;
 
     // the task might start running but will block on acquiring the machine's write lock
     // which we acquired above; once this function leaves, the task will be unblocked;
