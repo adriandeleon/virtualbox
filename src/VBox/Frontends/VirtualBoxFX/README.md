@@ -120,9 +120,29 @@ launches the existing Qt `VirtualBoxVM` window via
     folder, MAC policy and conversion to VDI apply to all. A license, if
     the appliance has one, must be accepted. Each machine's settings file
     follows its new name and the base folder.
-- **Groups** (Phase 5): drag a machine, or a whole group, to another group
-  or to another place in the tree; hold Ctrl to add a machine to a group and
-  keep it where it was. *Machine > Move to Group* (also in the context menu)
+- **Several machines** (Phase 18): Ctrl+click and Shift+click select several
+  machines; a group stands for all machines in it and its subgroups.
+  - *Start*, *Pause* / *Resume*, *Reset…*, *Shut Down*, *Save State*, *Power
+    Off* and *Discard Saved State…* apply to every selected machine that can
+    take them and leave the others alone, as in the Qt manager. Each machine
+    is an operation of its own, so one that fails does not stop the rest.
+  - FX asks before it resets, shuts down, powers off or discards several,
+    and before it starts more than one. The question names the machines and
+    says how many selected ones stay as they are. What can be done is
+    checked again once it is answered. A single machine is asked about only
+    for Reset and Discard, as before.
+  - *Remove…* and *Move to Group* work for several machines, but not for a
+    group row; *Export Appliance…* ticks all selected ones. Settings, clone,
+    move, snapshots, recording and logs need a single machine.
+  - *Details* shows a card for each machine: its state, memory and CPUs, and
+    a small live preview. A click on the name selects that machine.
+  - *Ctrl+A* adds a machine to the list, as in the Qt manager; it does not
+    select all.
+- **Groups** (Phase 5): drag a machine, all selected ones (Phase 18) or a
+  whole group to another group or to another place in the tree. Drop machines
+  on the middle of another machine's row to put them in a new group with it,
+  "New Group N" (Phase 18). Hold Ctrl when the drag starts to add a machine
+  to a group and keep it where it was. *Machine > Move to Group* (also in the context menu)
   does the same from a menu, with *New Group…*. The new order is saved at
   once in the Qt layout keys; each machine's new groups are saved in the
   Activity panel. Running machines stay where they are, as in the Qt manager
@@ -455,12 +475,13 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    LogSearch: log lines and find (unit-tested)
                    UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
                    MachineFilter: the tree's search (unit-tested)
+                   MachineAction: what can be done in which state, and the questions (unit-tested)
                    StorageCheck: the Storage page's checks, slot and controller names (unit-tested)
                    FolderCommand: how to open the host's file manager (unit-tested)
                    DetailsLayout: the Qt format of the shown and folded sections (unit-tested)
                    DetailsSummary: the lines of the Details sections (unit-tested)
                    SettingLabels: names of Main's values, for Settings and Details
-org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, ScreenPreview, SnapshotsPane,
+org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SelectionPane, ScreenPreview, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
                    ImportDialog, PreferencesDialog, LogViewer,
@@ -475,6 +496,36 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 18 (2026-12-19), on seven machines made by VBoxManage (64 MB, a boot
+floppy that keeps changing the screen; one with a broken settings file), in
+the same sandbox and headless GNOME session as Phase 17, with real mouse and
+keyboard input. States, groups and the stored layout were read back from Main:
+
+| Check | Result |
+|---|---|
+| Group of three: Start Headless, cancelled, then confirmed | Nothing; then all three run |
+| One machine that cannot start (its floppy locked by another) | Its error in the Activity panel; the others are not held up |
+| One running and one off: Start | Starts the one that is off, without a question |
+| One paused and one running: Pause, then Resume | Both paused; both running |
+| Save State and Discard for a group with one machine off | That one is left alone, and the question to discard says so |
+| Reset and Power Off with a saved machine selected, too | Only the running one |
+| Shut Down | Asks, names both machines (cancelled: this guest has no ACPI) |
+| Cards | State and picture of each, light and dark; 9 pictures of 3 machines in 3 s |
+| F5, then a machine started with VBoxManage | Selection kept, the new state shown; before, the tree could keep showing old states after F5 |
+| A machine dropped on another, three on one, two on one in a group | "New Group 1", "New Group 2", "/Lab/New Group 1", the target first, selected; stored in Qt's format |
+| Drop between two rows, and just above itself | In that place; no change |
+| Plain drag, and with Ctrl | Moves; copies. Before, every drag of a machine copied it on Linux |
+| A selection with a running machine | Cannot be dragged; *Move to Group* is off |
+| *Move to Group*, *New Group…* for two machines | Both move |
+| Remove Only and Delete All Files for two | Settings files kept; folders gone, floppy images elsewhere kept |
+| What was selected is gone | The row in its place is selected, a closed group stays closed |
+| Remove for a group row; Ctrl+A; export of a group | Off; opens Add Machine; its machines are ticked |
+| `mvn test` | 85 tests pass (5 new) |
+
+Not tested: Shut Down with a guest that has ACPI, more than three running
+machines at once, dragging on Windows and macOS, and whether the Qt manager
+itself shows the layout stored here.
 
 Phase 17 (2026-12-19), on three machines made by VBoxManage, with their own
 VBoxSVC: one that boots a 512-byte program which keeps changing the screen,
@@ -975,8 +1026,8 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   from the manager (Qt has the item but not the code), a desktop shortcut,
   and raising a VM window on Windows.
 - Details not yet: values to click on, as in Qt (mount a disc, change the
-  memory), the User Interface section, secure boot (reading it takes a
-  lock), and the details of several machines or a whole group.
+  memory), the User Interface section, and secure boot (reading it takes a
+  lock).
 - Main: a hard disk attached and detached again before the settings are
   saved keeps its reference to the machine until VBoxSVC restarts
   (`Machine::i_commitMedia` drops only disks attached before), so it can
@@ -998,9 +1049,11 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Clone, export, import not yet: appliance metadata on export (product, vendor, version,
   license), editing controllers or disk paths on import, cloud
   import/export, signed appliances and their certificate.
-- Groups not yet: dropping a machine on another to make a new group (the
-  Qt manager does), selecting several machines at once. Qt's Sort orders
-  names exactly as typed (upper case first); this one ignores case.
+- Groups: Qt's Sort orders names exactly as typed (upper case first); this
+  one ignores case. A group that is gone keeps its entry in the stored
+  layout until the Qt manager saves it; both managers ignore it.
+- Drag and drop: whether Ctrl is held counts when the drag starts. Qt also
+  follows it during the drag, but JavaFX does not report keys then.
 - Preferences not yet: the host key and keyboard shortcuts, the Qt windows'
   colour theme and font size, checking for updates now.
 - Logs not yet: other logs (VBoxSVC, the installer), filters and bookmarks as

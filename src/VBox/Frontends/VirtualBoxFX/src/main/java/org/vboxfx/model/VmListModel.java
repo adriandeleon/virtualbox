@@ -1,5 +1,6 @@
 package org.vboxfx.model;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,12 +20,23 @@ public final class VmListModel
 
     public ObservableList<VmItem> items() { return items; }
 
+    /** Takes a new list. A machine known already keeps its VmItem, as the tree and the details hold on to it. */
     public void replaceAll(List<VmInfo> infos)
     {
+        Map<String, VmItem> known = new HashMap<>(byId);
         byId.clear();
-        List<VmItem> fresh = infos.stream().map(VmItem::new).toList();
-        fresh.forEach(i -> byId.put(i.id(), i));
-        items.setAll(fresh);
+        List<VmItem> all = new ArrayList<>();
+        for (VmInfo info : infos)
+        {
+            VmItem item = known.get(info.id());
+            if (item == null)
+                item = new VmItem(info);
+            else
+                item.update(info);
+            byId.put(item.id(), item);
+            all.add(item);
+        }
+        items.setAll(all);
     }
 
     public void upsert(VmInfo info)

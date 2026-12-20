@@ -33,6 +33,7 @@ final class ScreenPreview extends StackPane
     static final int WIDTH = 256;
     private static final int HEIGHT = 160;
 
+    private final int width, height;
     private final Supplier<VBoxClient> client;
     private final ImageView view = new ImageView();
     private final Label text = new Label();
@@ -48,16 +49,23 @@ final class ScreenPreview extends StackPane
 
     ScreenPreview(Supplier<VBoxClient> client)
     {
+        this(client, WIDTH, HEIGHT);
+    }
+
+    ScreenPreview(Supplier<VBoxClient> client, int width, int height)
+    {
         this.client = client;
+        this.width = width;
+        this.height = height;
         getStyleClass().add("screen-preview");
-        setMinSize(WIDTH, HEIGHT);
-        setPrefSize(WIDTH, HEIGHT);
-        setMaxSize(WIDTH, HEIGHT);
+        setMinSize(width, height);
+        setPrefSize(width, height);
+        setMaxSize(width, height);
         view.setPreserveRatio(true);
-        view.setFitWidth(WIDTH);
-        view.setFitHeight(HEIGHT);
+        view.setFitWidth(width);
+        view.setFitHeight(height);
         text.setWrapText(true);
-        text.setMaxWidth(WIDTH - 32);
+        text.setMaxWidth(width - 32);
         text.setAlignment(Pos.CENTER);
         text.setMinHeight(Region.USE_PREF_SIZE);
         getChildren().setAll(view, text);
@@ -131,7 +139,7 @@ final class ScreenPreview extends StackPane
         asking = true;
         if (Boolean.getBoolean("vboxfx.trace"))
             System.out.printf("[%d] preview of %s%n", System.currentTimeMillis(), vm.nameProperty().get());
-        client.get().screen(vm.id(), (int) Math.round(WIDTH * scale), (int) Math.round(HEIGHT * scale))
+        client.get().screen(vm.id(), (int) Math.round(width * scale), (int) Math.round(height * scale))
               .whenCompleteAsync((image, t) ->
               {
                   asking = false;

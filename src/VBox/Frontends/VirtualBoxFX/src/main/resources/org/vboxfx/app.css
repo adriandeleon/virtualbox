@@ -190,3 +190,16 @@
     -fx-border-color: transparent transparent -color-accent-emphasis transparent;
     -fx-border-width: 0 0 2px 0;
 }
+.machine-card {
+    -fx-padding: 10 14;
+    -fx-border-color: -color-border-muted;
+    -fx-border-radius: 6px;
+    -fx-background-radius: 6px;
+}
+.machine-card .hyperlink { -fx-padding: 0; }
+.drag-count {
+    -fx-padding: 6 12;
+    -fx-background-color: -color-accent-emphasis;
+    -fx-text-fill: -color-fg-emphasis;
+    -fx-background-radius: 6px;
+}

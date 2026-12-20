@@ -6,6 +6,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Works out the new IMachine::groups lists for a drag and drop in the
@@ -16,6 +18,8 @@ import java.util.Set;
  */
 public final class GroupMoves
 {
+    private static final Pattern NEW_GROUP = Pattern.compile("New Group (\\d{1,6})", Pattern.CASE_INSENSITIVE);
+
     private GroupMoves() {}
 
     /**
@@ -119,6 +123,24 @@ public final class GroupMoves
                 changed.put(e.getKey(), list);
         }
         return changed;
+    }
+
+    /**
+     * The name for a group made by dropping a machine on another: "New Group 1",
+     * or one above the highest such number beside it, as the Qt manager names them.
+     */
+    public static String newGroupName(Set<String> siblingNames, Set<String> machineNames)
+    {
+        int n = 1;
+        for (String s : siblingNames)
+        {
+            Matcher m = NEW_GROUP.matcher(s);
+            if (m.matches())
+                n = Math.max(n, Integer.parseInt(m.group(1)) + 1);
+        }
+        while (nameProblem("New Group " + n, machineNames) != null)
+            n++;
+        return "New Group " + n;
     }
 
     /** Where group "path" ends up when moved into "toParent". */

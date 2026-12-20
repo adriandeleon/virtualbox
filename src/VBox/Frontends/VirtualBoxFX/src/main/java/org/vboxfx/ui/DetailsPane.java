@@ -12,6 +12,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.geometry.Side;
 import javafx.geometry.VPos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckMenuItem;
 import javafx.scene.control.ContextMenu;
@@ -58,29 +59,22 @@ final class DetailsPane extends StackPane
 
         /** Stores a global extra data value, for the Qt manager as well. */
         void store(String key, String value);
+
+        /** Selects one machine, from the list of several. */
+        void select(VmItem vm);
     }
 
     /** Below this width the preview goes under the header rather than beside it. */
     private static final double NARROW = 760;
-
-    private static final Map<Section, Ikon> ICONS = new EnumMap<>(Map.of(
-            Section.GENERAL, Material2OutlinedAL.COMPUTER,
-            Section.SYSTEM, Material2OutlinedMZ.MEMORY,
-            Section.DISPLAY, Material2OutlinedAL.DESKTOP_WINDOWS,
-            Section.STORAGE, Material2OutlinedMZ.STORAGE,
-            Section.AUDIO, Material2OutlinedMZ.VOLUME_UP,
-            Section.NETWORK, Material2OutlinedMZ.SETTINGS_ETHERNET,
-            Section.SERIAL_PORTS, Material2OutlinedMZ.SETTINGS_INPUT_HDMI,
-            Section.USB, Material2OutlinedMZ.USB,
-            Section.SHARED_FOLDERS, Material2OutlinedAL.FOLDER_OPEN,
-            Section.DESCRIPTION, Material2OutlinedAL.DESCRIPTION));
 
     private final Supplier<VBoxClient> client;
     private final Actions actions;
     private final InvalidationListener changed = o -> { fillHeader(); read(); };
     private final InvalidationListener stateChanged = o -> onState();
     private VmItem current;
-    private MachineTree.GroupNode group;
+    /** For a group or several machines, instead of one machine's sections. */
+    private final SelectionPane selection;
+    private boolean several;
 
     private final Map<Section, SectionView> sections = new EnumMap<>(Section.class);
     private final ScreenPreview preview;
@@ -110,6 +104,7 @@ final class DetailsPane extends StackPane
         getStyleClass().add("details-pane");
 
         preview = new ScreenPreview(client);
+        selection = new SelectionPane(client, actions::select);
         for (Section s : Section.values())
             sections.put(s, new SectionView(s));
         name.getStyleClass().add(Styles.TITLE_2);
@@ -158,16 +153,21 @@ final class DetailsPane extends StackPane
         show(null);
     }
 
-    void showGroup(MachineTree.GroupNode node)
+    /** Shows a group's machines or several selected ones. */
+    void showSeveral(String title, Node icon, List<VmItem> machines)
     {
-        show(null);
-        group = node;
+        if (current != null)
+            show(null);
+        several = true;
+        selection.show(title, icon, machines);
         arrange();
     }
 
     void show(VmItem item)
     {
-        group = null;
+        if (several)
+            selection.clear();
+        several = false;
         if (current != null)
         {
             current.revisionProperty().removeListener(changed);
@@ -206,6 +206,7 @@ final class DetailsPane extends StackPane
         interval = ms;
         intervalMenu.getItems().forEach(i -> ((RadioMenuItem) i).setSelected(i.getUserData().equals(ms)));
         preview.setInterval(ms);
+        selection.setInterval(ms);
     }
 
     /** Whether the Details tab is the one shown; without it the preview would go on unseen. */
@@ -218,6 +219,7 @@ final class DetailsPane extends StackPane
     private void updatePreviewActive()
     {
         preview.setActive(tabSelected && layout.isOpen(Section.PREVIEW));
+        selection.setPreviews(layout.isOpen(Section.PREVIEW), tabSelected);
     }
 
     private void change(DetailsLayout l)
@@ -328,7 +330,7 @@ final class DetailsPane extends StackPane
         updatePreviewActive();
         if (current == null)
         {
-            getChildren().setAll(group != null ? groupBox() : hint());
+            getChildren().setAll(several ? selection : hint());
             return;
         }
         boolean accessible = current.accessibleProperty().get();
@@ -375,22 +377,6 @@ final class DetailsPane extends StackPane
         Label hint = new Label("Select a virtual machine");
         hint.getStyleClass().addAll(Styles.TITLE_4, Styles.TEXT_MUTED);
         return hint;
-    }
-
-    private VBox groupBox()
-    {
-        Label title = new Label(group.name(), Icons.of(Material2OutlinedAL.FOLDER_OPEN, 36));
-        title.getStyleClass().addAll(Styles.TITLE_2, "details-title");
-        title.setGraphicTextGap(12);
-        Label count = new Label(group.machineCount() == 1 ? "1 virtual machine"
-                                                          : group.machineCount() + " virtual machines");
-        count.getStyleClass().add(Styles.TEXT_MUTED);
-        Label path = new Label("Group " + group.path());
-        path.getStyleClass().addAll(Styles.TEXT_SMALL, Styles.TEXT_MUTED);
-        VBox box = new VBox(8, title, count, path);
-        box.setPadding(new Insets(24));
-        StackPane.setAlignment(box, Pos.TOP_LEFT);
-        return box;
     }
 
     /** A section's title, which folds it up, a button for its settings, and its lines. */
@@ -497,6 +483,6 @@ final class DetailsPane extends StackPane
 
     String previewForCapture()
     {
-        return preview.stateForCapture();
+        return several ? selection.stateForCapture() : preview.stateForCapture();
     }
 }

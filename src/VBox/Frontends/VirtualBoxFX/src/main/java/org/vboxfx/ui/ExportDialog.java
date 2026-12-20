@@ -49,11 +49,11 @@ final class ExportDialog
 
     private ExportDialog() {}
 
-    static Dialog<ExportSpec> create(Window owner, List<VmItem> machines, VmItem selected)
+    static Dialog<ExportSpec> create(Window owner, List<VmItem> machines, List<VmItem> selected)
     {
         Map<VmItem, BooleanProperty> chosen = new LinkedHashMap<>();
         for (VmItem vm : machines)
-            chosen.put(vm, new SimpleBooleanProperty(vm == selected));
+            chosen.put(vm, new SimpleBooleanProperty(selected.contains(vm)));
         ListView<VmItem> list = new ListView<>();
         list.getItems().setAll(machines);
         list.setPrefHeight(Math.min(8, Math.max(3, machines.size())) * 30 + 4);
@@ -79,7 +79,7 @@ final class ExportDialog
 
         String home = System.getProperty("user.home");
         File documents = new File(home, "Documents");
-        String fileName = (selected != null ? selected.nameProperty().get() : "Appliance") + ".ova";
+        String fileName = (selected.size() == 1 ? selected.get(0).nameProperty().get() : "Appliance") + ".ova";
         TextField path = new TextField(new File(documents.isDirectory() ? documents : new File(home), fileName)
                                                .getPath());
         Button browse = new Button("Browse…", Icons.of(Material2OutlinedAL.FOLDER_OPEN));
