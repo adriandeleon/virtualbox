@@ -155,6 +155,17 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed VBoxSVC hanging when an API client unlocks a VM or
+          terminates while CPUID leaves are being removed or the shared clipboard
+          settings are being changed</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed VBoxSVC crashing when an API client changes the recording
+          settings of a screen after the VM has been unlocked</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed an unexpected error, or an assertion in debug builds, when
           a numeric USB device filter field is set to an expression without digits
           where a number is expected, such as '0-ff'</para>
