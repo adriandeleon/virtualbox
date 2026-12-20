@@ -356,6 +356,8 @@ public final class SettingsCheck
         MachineSettings.Audio a0 = before.audio(), a1 = after.audio();
         if (a0.enabled() != a1.enabled() || !a0.controller().equals(a1.controller()))
             out.add("Audio: turning audio on or off and the controller " + only("powered off"));
+        if (!a0.driver().equals(a1.driver()) && !saved)
+            out.add("Audio: the host driver " + only("powered off or saved"));
 
         for (MachineSettings.Adapter n1 : after.network())
         {

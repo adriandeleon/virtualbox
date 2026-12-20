@@ -13,8 +13,7 @@ import java.util.Map;
  *
  * The sections are a comma separated list of the ones shown, "Closed"
  * appended to those folded up: "general,preview,systemClosed". Without the
- * key every section is shown but serialPorts (and Qt's userInterface, which
- * this app does not have and keeps as it is).
+ * key every section is shown but serialPorts and userInterface.
  */
 public final class DetailsLayout
 {
@@ -31,6 +30,7 @@ public final class DetailsLayout
         SERIAL_PORTS("serialPorts", "Serial Ports", "Serial Ports"),
         USB("usb", "USB", "USB"),
         SHARED_FOLDERS("sharedFolders", "Shared Folders", "Shared Folders"),
+        USER_INTERFACE("userInterface", "User Interface", "User Interface"),
         DESCRIPTION("description", "Description", "General");
 
         private final String key;
@@ -86,7 +86,7 @@ public final class DetailsLayout
         }
         if (open.isEmpty() && unknown.isEmpty())
             for (Section s : Section.values())
-                if (s != Section.SERIAL_PORTS)
+                if (s != Section.SERIAL_PORTS && s != Section.USER_INTERFACE)
                     open.put(s, true);
         return new DetailsLayout(open, unknown);
     }

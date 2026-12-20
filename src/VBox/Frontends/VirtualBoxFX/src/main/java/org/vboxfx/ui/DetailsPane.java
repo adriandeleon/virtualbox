@@ -9,6 +9,7 @@ import java.util.function.Supplier;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
 import javafx.geometry.Insets;
+import javafx.geometry.Point2D;
 import javafx.geometry.Pos;
 import javafx.geometry.Side;
 import javafx.geometry.VPos;
@@ -16,7 +17,9 @@ import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckMenuItem;
 import javafx.scene.control.ContextMenu;
+import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
+import javafx.scene.control.Labeled;
 import javafx.scene.control.RadioMenuItem;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Tooltip;
@@ -36,11 +39,14 @@ import atlantafx.base.controls.Spacer;
 import atlantafx.base.theme.Styles;
 
 import org.vboxfx.api.MachineDetails;
+import org.vboxfx.api.SettingsOptions.Access;
 import org.vboxfx.api.VBoxClient;
 import org.vboxfx.model.DetailsLayout;
 import org.vboxfx.model.DetailsLayout.Section;
 import org.vboxfx.model.DetailsSummary;
 import org.vboxfx.model.DetailsSummary.Row;
+import org.vboxfx.model.QuickEdit;
+import org.vboxfx.model.QuickEdit.Kind;
 import org.vboxfx.model.VmItem;
 
 /**
@@ -57,6 +63,9 @@ final class DetailsPane extends StackPane
         /** Opens the machine's settings on a page. */
         void openSettings(VmItem vm, String page);
 
+        /** Changes one value; the editor opens at this place on the screen. */
+        void quickEdit(VmItem vm, QuickEdit edit, double x, double y);
+
         /** Stores a global extra data value, for the Qt manager as well. */
         void store(String key, String value);
 
@@ -71,6 +80,8 @@ final class DetailsPane extends StackPane
     private final Actions actions;
     private final InvalidationListener changed = o -> { fillHeader(); read(); };
     private final InvalidationListener stateChanged = o -> onState();
+    /** What can be changed depends on the session too: another program may have the machine open. */
+    private final InvalidationListener sessionChanged = o -> fillSections();
     private VmItem current;
     /** For a group or several machines, instead of one machine's sections. */
     private final SelectionPane selection;
@@ -81,8 +92,11 @@ final class DetailsPane extends StackPane
     private final ContextMenu intervalMenu = new ContextMenu();
     private final StackPane osIcon = new StackPane();
     private final Label name = new Label();
+    /** The name while it can be changed. */
+    private final Hyperlink rename = new Hyperlink();
     private final Label state = new Label();
-    private final HBox header = new HBox(16, osIcon, new VBox(6, name, state));
+    private final VBox titles = new VBox(6, name, state);
+    private final HBox header = new HBox(16, osIcon, titles);
     private final VBox left = new VBox(18);
     private final VBox content = new VBox(18);
     private final ScrollPane scroll = new ScrollPane(content);
@@ -109,6 +123,7 @@ final class DetailsPane extends StackPane
             sections.put(s, new SectionView(s));
         name.getStyleClass().add(Styles.TITLE_2);
         name.setWrapText(true);
+        editLink(rename, "name", QuickEdit.of(Kind.NAME)).getStyleClass().add(Styles.TITLE_2);
         header.setAlignment(Pos.CENTER_LEFT);
         problem.setWrapText(true);
         problem.getStyleClass().add(Styles.DANGER);
@@ -172,6 +187,7 @@ final class DetailsPane extends StackPane
         {
             current.revisionProperty().removeListener(changed);
             current.stateProperty().removeListener(stateChanged);
+            current.sessionStateProperty().removeListener(sessionChanged);
         }
         /* A refresh of the list makes new items; what is shown stays until it is read again. */
         boolean same = current != null && item != null && current.id().equals(item.id());
@@ -185,6 +201,7 @@ final class DetailsPane extends StackPane
         {
             current.revisionProperty().addListener(changed);
             current.stateProperty().addListener(stateChanged);
+            current.sessionStateProperty().addListener(sessionChanged);
             fillHeader();
         }
         preview.show(current);
@@ -244,8 +261,15 @@ final class DetailsPane extends StackPane
 
     private void onState()
     {
-        fillHeader();
+        fillSections();
         preview.show(current);
+    }
+
+    /** The machine's extra data changed, which says nothing to its revision. */
+    void windowSettingsChanged(String machineId)
+    {
+        if (current != null && (machineId.isEmpty() || machineId.equals(current.id())))
+            read();
     }
 
     /** Reads the machine; a change that arrives meanwhile is read once this is done, however many there were. */
@@ -285,6 +309,15 @@ final class DetailsPane extends StackPane
     private void fillHeader()
     {
         name.setText(current.nameProperty().get());
+        rename.setText(current.nameProperty().get());
+        Labeled title = canEdit(QuickEdit.of(Kind.NAME)) ? rename : name;
+        if (titles.getChildren().get(0) != title)
+        {
+            boolean focused = titles.getChildren().get(0).isFocused();
+            titles.getChildren().set(0, title);
+            if (focused)
+                title.requestFocus();
+        }
         state.setText(current.stateProperty().get().label());
         state.getStyleClass().setAll("label", "state-chip", current.stateProperty().get().kind().name().toLowerCase());
         osIcon.getChildren().setAll(Icons.os(current.osTypeIdProperty().get(), 56));
@@ -296,7 +329,8 @@ final class DetailsPane extends StackPane
         List<Row> rows = new ArrayList<>();
         if (current.accessibleProperty().get())
         {
-            rows.add(row("Operating system", details != null ? details.osType() : current.osTypeIdProperty().get()));
+            rows.add(new Row("Operating system", details != null ? details.osType() : current.osTypeIdProperty().get(),
+                             Kind.OS_TYPE));
             String groups = current.groupLabel();
             if (!groups.isEmpty())
                 rows.add(row("Groups", groups));
@@ -306,17 +340,46 @@ final class DetailsPane extends StackPane
         }
         else
             rows.add(new Row("Error", current.accessErrorProperty().get(), false, true));
-        rows.add(row("Settings file", current.settingsFileProperty().get()));
+        String file = current.settingsFileProperty().get();
+        rows.add(current.accessibleProperty().get() && file != null ? new Row("Settings file", file, Kind.LOCATION)
+                                                                    : row("Settings file", file));
         rows.add(row("UUID", current.id()));
         sections.get(Section.GENERAL).fill(rows);
     }
 
     private void fillSections()
     {
-        fillGeneral();
+        if (current == null)
+            return;
+        fillHeader();
         if (details != null)
             DetailsSummary.sections(details).forEach((s, rows) -> sections.get(s).fill(rows));
         arrange();
+    }
+
+    /** Whether the machine's state lets this be changed now. */
+    private boolean canEdit(QuickEdit e)
+    {
+        return current != null && current.accessibleProperty().get()
+               && e.allowedIn(Access.of(current.stateProperty().get(),
+                                        "Unlocked".equals(current.sessionStateProperty().get())));
+    }
+
+    /** Makes a click on the link change what e names. */
+    private Hyperlink editLink(Hyperlink link, String what, QuickEdit e)
+    {
+        link.setWrapText(true);
+        link.getStyleClass().add("details-link");
+        link.setTooltip(new Tooltip("Change"));
+        link.setAccessibleHelp("Change the " + what);
+        link.setUserData(e);
+        link.setOnAction(a ->
+        {
+            link.setVisited(false);
+            Point2D at = link.localToScreen(0, link.getHeight());
+            actions.quickEdit(current, e, at.getX(), at.getY());
+        });
+        return link;
     }
 
     private static Row row(String label, String value)
@@ -441,6 +504,10 @@ final class DetailsPane extends StackPane
 
         void fill(List<Row> rows)
         {
+            /* The value just changed keeps the focus, for the keyboard: also while it is no link because the
+               machine is locked to save it, or the focus would go to some button. */
+            Node owner = getScene() == null ? null : getScene().getFocusOwner();
+            Object focused = owner != null && owner.getParent() == grid ? owner.getUserData() : null;
             grid.getChildren().clear();
             int n = 0;
             for (Row r : rows)
@@ -451,8 +518,12 @@ final class DetailsPane extends StackPane
                 GridPane.setValignment(key, VPos.TOP);
                 if (r.under())
                     key.setPadding(new Insets(0, 0, 0, 16));
-                Label value = new Label(r.value());
+                Labeled value = r.edit() != null && canEdit(r.edit())
+                                ? editLink(new Hyperlink(r.value()), r.label().isEmpty() ? section.title() : r.label(),
+                                           r.edit())
+                                : new Label(r.value());
                 value.setWrapText(true);
+                value.setUserData(r.edit());
                 if (r.problem())
                     value.getStyleClass().add(Styles.DANGER);
                 if (r.label().isEmpty())
@@ -461,6 +532,8 @@ final class DetailsPane extends StackPane
                     grid.add(key, 0, n++, 2, 1);
                 else
                     grid.addRow(n++, key, value);
+                if (focused != null && focused.equals(value.getUserData()))
+                    value.requestFocus();
             }
         }
     }
@@ -479,6 +552,24 @@ final class DetailsPane extends StackPane
             default -> throw new IllegalArgumentException(op);
         }
         return layout.value();
+    }
+
+    /** For DevCapture: clicks the value of this kind; controller, port and device as in QuickEdit. */
+    void clickForCapture(QuickEdit e)
+    {
+        if (e.kind() == Kind.NAME)
+        {
+            rename.fire();
+            return;
+        }
+        for (SectionView v : sections.values())
+            for (Node n : List.copyOf(v.grid.getChildren()))
+                if (n instanceof Hyperlink h && e.equals(h.getUserData()))
+                {
+                    h.fire();
+                    return;
+                }
+        throw new IllegalArgumentException("no link for " + e);
     }
 
     String previewForCapture()

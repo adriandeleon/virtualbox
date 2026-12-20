@@ -11,8 +11,19 @@ import java.util.List;
 public record MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
                               Audio audio, List<Adapter> network, String usbController,
                               List<SharedFolder> sharedFolders, List<UsbFilter> usbFilters,
-                              List<SerialPort> serialPorts, RemoteDisplay remoteDisplay, Recording recording)
+                              List<SerialPort> serialPorts, RemoteDisplay remoteDisplay, Recording recording,
+                              WindowSettings window)
 {
+    /** With the window as the Qt GUI has it by default. */
+    public MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
+                           Audio audio, List<Adapter> network, String usbController,
+                           List<SharedFolder> sharedFolders, List<UsbFilter> usbFilters,
+                           List<SerialPort> serialPorts, RemoteDisplay remoteDisplay, Recording recording)
+    {
+        this(general, system, display, storage, audio, network, usbController, sharedFolders, usbFilters, serialPorts,
+             remoteDisplay, recording, WindowSettings.DEFAULT);
+    }
+
     /** Without USB filters, serial ports, remote display or recording (all off). */
     public MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
                            Audio audio, List<Adapter> network, String usbController,
@@ -20,6 +31,56 @@ public record MachineSettings(General general, SystemSettings system, Display di
     {
         this(general, system, display, storage, audio, network, usbController, sharedFolders, List.of(), List.of(),
              RemoteDisplay.OFF, Recording.OFF);
+    }
+
+    /* The same settings but for one page. */
+
+    public MachineSettings withGeneral(General g)
+    {
+        return new MachineSettings(g, system, display, storage, audio, network, usbController, sharedFolders,
+                                   usbFilters, serialPorts, remoteDisplay, recording, window);
+    }
+
+    public MachineSettings withSystem(SystemSettings s)
+    {
+        return new MachineSettings(general, s, display, storage, audio, network, usbController, sharedFolders,
+                                   usbFilters, serialPorts, remoteDisplay, recording, window);
+    }
+
+    public MachineSettings withDisplay(Display d)
+    {
+        return new MachineSettings(general, system, d, storage, audio, network, usbController, sharedFolders,
+                                   usbFilters, serialPorts, remoteDisplay, recording, window);
+    }
+
+    public MachineSettings withStorage(List<Controller> s)
+    {
+        return new MachineSettings(general, system, display, List.copyOf(s), audio, network, usbController,
+                                   sharedFolders, usbFilters, serialPorts, remoteDisplay, recording, window);
+    }
+
+    public MachineSettings withAudio(Audio a)
+    {
+        return new MachineSettings(general, system, display, storage, a, network, usbController, sharedFolders,
+                                   usbFilters, serialPorts, remoteDisplay, recording, window);
+    }
+
+    public MachineSettings withNetwork(List<Adapter> n)
+    {
+        return new MachineSettings(general, system, display, storage, audio, List.copyOf(n), usbController,
+                                   sharedFolders, usbFilters, serialPorts, remoteDisplay, recording, window);
+    }
+
+    public MachineSettings withUsbController(String usb)
+    {
+        return new MachineSettings(general, system, display, storage, audio, network, usb, sharedFolders, usbFilters,
+                                   serialPorts, remoteDisplay, recording, window);
+    }
+
+    public MachineSettings withWindow(WindowSettings w)
+    {
+        return new MachineSettings(general, system, display, storage, audio, network, usbController, sharedFolders,
+                                   usbFilters, serialPorts, remoteDisplay, recording, w);
     }
 
     /** The USB controller value meaning "no USB controller". */
@@ -67,6 +128,20 @@ public record MachineSettings(General general, SystemSettings system, Display di
             return new SystemSettings(memoryMb, cpus, firmware, bootOrder, tpm, rtcUseUtc, chipset, pointingDevice,
                                       ioApic, secureBoot, cap, pae, nestedHwVirt, paravirt, nestedPaging,
                                       executionEngine);
+        }
+
+        public SystemSettings withMemoryMb(long mb)
+        {
+            return new SystemSettings(mb, cpus, firmware, bootOrder, tpm, rtcUseUtc, chipset, pointingDevice, ioApic,
+                                      secureBoot, executionCap, pae, nestedHwVirt, paravirt, nestedPaging,
+                                      executionEngine);
+        }
+
+        public SystemSettings withBootOrder(List<String> order)
+        {
+            return new SystemSettings(memoryMb, cpus, firmware, List.copyOf(order), tpm, rtcUseUtc, chipset,
+                                      pointingDevice, ioApic, secureBoot, executionCap, pae, nestedHwVirt, paravirt,
+                                      nestedPaging, executionEngine);
         }
     }
 
@@ -143,7 +218,25 @@ public record MachineSettings(General general, SystemSettings system, Display di
         }
     }
 
-    public record Audio(boolean enabled, String controller, boolean input, boolean output) {}
+    /** driver is the host's AudioDriverType, "Default" for the host's usual one. */
+    public record Audio(boolean enabled, String driver, String controller, boolean input, boolean output)
+    {
+        /** With the host's usual driver. */
+        public Audio(boolean enabled, String controller, boolean input, boolean output)
+        {
+            this(enabled, "Default", controller, input, output);
+        }
+
+        public Audio withDriver(String newDriver)
+        {
+            return new Audio(enabled, newDriver, controller, input, output);
+        }
+
+        public Audio withController(String newController)
+        {
+            return new Audio(enabled, driver, newController, input, output);
+        }
+    }
 
     /**
      * A network adapter. networkName is the bridged/host-only interface,
@@ -163,6 +256,12 @@ public record MachineSettings(General general, SystemSettings system, Display di
                        String mac, boolean cableConnected)
         {
             this(slot, enabled, attachment, networkName, adapterType, mac, cableConnected, "Deny", List.of());
+        }
+
+        public Adapter withAttachment(String newAttachment, String newNetworkName)
+        {
+            return new Adapter(slot, enabled, newAttachment, newNetworkName, adapterType, mac, cableConnected,
+                               promiscuous, portForwards);
         }
     }
 

@@ -87,6 +87,21 @@
 .details-section-bar { -fx-border-color: transparent transparent -color-border-muted transparent; }
 .details-section-title { -fx-font-weight: bold; -fx-padding: 4px 8px 4px 0; }
 .details-rows { -fx-padding: 0 0 0 24px; }
+/* A number out of range; the theme gives a field in a spinner no border to colour. */
+.spinner > .text-field:danger { -fx-text-fill: -color-danger-fg; }
+/* A value that a click changes looks like the others until the mouse or the focus is on it. */
+.details-link { -fx-padding: 0; -fx-text-fill: -color-fg-default; -fx-underline: false; }
+.details-link:hover, .details-link:focus-visible { -fx-text-fill: -color-accent-fg; -fx-underline: true; }
+.window-bar {
+    -fx-padding: 6px;
+    -fx-border-color: -color-border-default;
+    -fx-border-radius: 4px;
+    -fx-background-color: -color-bg-subtle;
+    -fx-background-radius: 4px;
+}
+.window-bar .menu-button:left-out > .label { -fx-opacity: 0.55; }
+.window-bar .toggle-button { -fx-opacity: 0.55; }
+.window-bar .toggle-button:selected { -fx-opacity: 1; }
 .details-rows .danger { -fx-text-fill: -color-danger-fg; }
 .screen-preview {
     -fx-background-color: black;

@@ -18,19 +18,25 @@ import org.vboxfx.api.SettingsOptions;
 
 class SettingsCheckTest
 {
-    private static final SettingsOptions OPTIONS = new SettingsOptions(
-            SettingsOptions.Access.FULL, "", "x86", 4, 16384, 16384, 1, 8, 8, 64,
-            Map.of("VMSVGA", new SettingsOptions.VramRange(2, 256, 256),
-                   "VBoxVGA", new SettingsOptions.VramRange(1, 256, 256)),
-            List.of("VMSVGA"), List.of("BIOS", "EFI"), List.of("Null", "Floppy", "DVD", "HardDisk", "Network"), 4,
-            List.of("None", "v2_0"), List.of("VBoxVGA", "VMSVGA"), List.of("AC97", "HDA"), List.of("I82540EM"), 4,
-            List.of("None", "OHCI"), Map.of(), List.of("eth0"), List.of(), List.of(), List.of(), List.of(), "/vm",
-            List.of("Disabled", "Bidirectional"), List.of("Disabled", "Bidirectional"), 4,
-            List.of("Disconnected", "HostPipe", "HostDevice", "RawFile", "TCP"), List.of("Null", "External", "Guest"),
-            "", List.of("Video", "Audio"), List.of(), List.of("PIIX3", "ICH9"), List.of("PS2Mouse", "USBTablet"),
-            List.of("None", "Default", "KVM"), List.of("Default", "HwVirt", "NativeApi"), true, true, true);
+    static final SettingsOptions OPTIONS = optionsFor(SettingsOptions.Access.FULL);
 
-    private static MachineSettings valid()
+    static SettingsOptions optionsFor(SettingsOptions.Access access)
+    {
+        return new SettingsOptions(
+                access, "", "x86", 4, 16384, 16384, 1, 8, 8, 64,
+                Map.of("VMSVGA", new SettingsOptions.VramRange(2, 256, 256),
+                       "VBoxVGA", new SettingsOptions.VramRange(1, 256, 256)),
+                List.of("VMSVGA"), List.of("BIOS", "EFI"), List.of("Null", "Floppy", "DVD", "HardDisk", "Network"), 4,
+                List.of("None", "v2_0"), List.of("VBoxVGA", "VMSVGA"), List.of("AC97", "HDA"), List.of("I82540EM"), 4,
+                List.of("None", "OHCI"), Map.of(), List.of("eth0"), List.of(), List.of(), List.of(), List.of(), "/vm",
+                List.of("Disabled", "Bidirectional"), List.of("Disabled", "Bidirectional"), 4,
+                List.of("Disconnected", "HostPipe", "HostDevice", "RawFile", "TCP"), List.of("Null", "External", "Guest"),
+                "", List.of("Video", "Audio"), List.of(), List.of("PIIX3", "ICH9"), List.of("PS2Mouse", "USBTablet"),
+                List.of("None", "Default", "KVM"), List.of("Default", "HwVirt", "NativeApi"), true, true, true,
+                List.of("Default", "Null", "Pulse"));
+    }
+
+    static MachineSettings valid()
     {
         return new MachineSettings(
                 new MachineSettings.General("vm", "Debian_64", ""),

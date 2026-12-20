@@ -29,7 +29,7 @@ public record SettingsOptions(Access access, String accessNote, String architect
                               List<String> recordingFeatures, List<MachineSettings.UsbFilter> hostUsbDevices,
                               List<String> chipsets, List<String> pointingDevices, List<String> paravirtProviders,
                               List<String> executionEngines, boolean hostPae, boolean hostNestedHwVirt,
-                              boolean hostNestedPaging)
+                              boolean hostNestedPaging, List<String> audioDrivers)
 {
     /**
      * What Main lets a settings session change in the machine's current state.
@@ -37,7 +37,25 @@ public record SettingsOptions(Access access, String accessNote, String architect
      * RUNNING while it runs or is paused, through a shared lock on its
      * session; READ_ONLY otherwise (busy, stuck, or locked by another client).
      */
-    public enum Access { FULL, SAVED, RUNNING, READ_ONLY }
+    public enum Access
+    {
+        FULL, SAVED, RUNNING, READ_ONLY;
+
+        /** What a machine in this state allows; unlocked when no session has it. */
+        public static Access of(VmState state, boolean unlocked)
+        {
+            if (state == VmState.RUNNING || state == VmState.PAUSED)
+                return RUNNING;
+            if (!unlocked)
+                return READ_ONLY;
+            return switch (state)
+            {
+                case POWERED_OFF, ABORTED -> FULL;
+                case SAVED, ABORTED_SAVED -> SAVED;
+                default -> READ_ONLY;
+            };
+        }
+    }
 
     /** Whether anything can be changed now. */
     public boolean editable()

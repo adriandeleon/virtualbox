@@ -30,6 +30,7 @@ import org.virtualbox_7_3.AccessMode;
 import org.virtualbox_7_3.AdditionsFacilityStatus;
 import org.virtualbox_7_3.AdditionsFacilityType;
 import org.virtualbox_7_3.AudioControllerType;
+import org.virtualbox_7_3.AudioDriverType;
 import org.virtualbox_7_3.AuthType;
 import org.virtualbox_7_3.BitmapFormat;
 import org.virtualbox_7_3.CPUArchitecture;
@@ -531,8 +532,7 @@ public final class VBoxClient implements AutoCloseable
                     media.put(medium.getLocation(), detailsMedium(medium));
             }
             return new MachineDetails(readSettings(m, Reading.OVERVIEW), osTypeName(m.getOSTypeId()),
-                                      m.getEffectiveParavirtProvider().name(),
-                                      m.getAudioSettings().getAdapter().getAudioDriver().name(), Map.copyOf(media));
+                                      m.getEffectiveParavirtProvider().name(), Map.copyOf(media));
         });
     }
 
@@ -767,17 +767,8 @@ public final class VBoxClient implements AutoCloseable
      */
     private SettingsOptions.Access access(IMachine m)
     {
-        VmState state = VmState.fromMain(m.getState().name());
-        boolean unlocked = m.getSessionState() == SessionState.Unlocked;
-        if (state == VmState.RUNNING || state == VmState.PAUSED)
-            return SettingsOptions.Access.RUNNING;
-        if (!unlocked)
-            return SettingsOptions.Access.READ_ONLY;
-        if (state == VmState.POWERED_OFF || state == VmState.ABORTED)
-            return SettingsOptions.Access.FULL;
-        if (state == VmState.SAVED || state == VmState.ABORTED_SAVED)
-            return SettingsOptions.Access.SAVED;
-        return SettingsOptions.Access.READ_ONLY;
+        return SettingsOptions.Access.of(VmState.fromMain(m.getState().name()),
+                                         m.getSessionState() == SessionState.Unlocked);
     }
 
     /** What the settings dialog may offer for the machine, and whether it can be edited now. */
@@ -883,8 +874,11 @@ public final class VBoxClient implements AutoCloseable
                         throw e;
                     }
                 }
+                writeWindow(sm, before.window(), after.window(), failed);
                 if (running)
                     liveSteps(sm, before, after, created, failed);
+                if (!failed.isEmpty())
+                    throw new VBoxApiException(String.join("\n", failed) + "\nThe other changes were saved.", 0, null);
             }
             finally
             {
@@ -901,8 +895,7 @@ public final class VBoxClient implements AutoCloseable
      * leaves Main believing that the machine still uses it (i_commitMedia
      * only drops disks attached before), so an undo is no option; instead
      * each step is saved by itself. Main undoes a step it refuses. The others
-     * are still tried, and the error names those that failed, after what
-     * failed already has.
+     * are still tried; those that fail are added to failed.
      */
     private void liveSteps(IMachine sm, MachineSettings before, MachineSettings after, List<IMedium> created,
                            List<String> failed)
@@ -963,8 +956,28 @@ public final class VBoxClient implements AutoCloseable
                     throw e;
                 }
             });
-        if (!failed.isEmpty())
-            throw new VBoxApiException(String.join("\n", failed) + "\nThe other changes were saved.", 0, null);
+    }
+
+    /**
+     * The window's settings, once the others are saved: Main saves every
+     * change of extra data at once, and with it whatever else the session has
+     * changed, which could then not be taken back any more.
+     */
+    private void writeWindow(IMachine sm, WindowSettings before, WindowSettings after, List<String> failed)
+    {
+        try
+        {
+            for (Map.Entry<String, String> e : after.changesFrom(before).entrySet())
+            {
+                String key = e.getKey(), value = e.getValue();
+                boolean global = value.isEmpty() && !nonNull(vbox.getExtraData(key)).isEmpty();
+                sm.setExtraData(key, global ? WindowSettings.explicitDefault(key) : value);
+            }
+        }
+        catch (RuntimeException e)
+        {
+            failed.add("The user interface settings could not be changed: " + translate(e).getMessage());
+        }
     }
 
     /** Runs and saves one of liveSteps' steps; adds what went wrong to failed and returns false if Main refuses it. */
@@ -2066,7 +2079,8 @@ public final class VBoxClient implements AutoCloseable
         }
 
         IAudioAdapter audio = m.getAudioSettings().getAdapter();
-        MachineSettings.Audio sound = new MachineSettings.Audio(audio.getEnabled(), audio.getAudioController().name(),
+        MachineSettings.Audio sound = new MachineSettings.Audio(audio.getEnabled(), audio.getAudioDriver().name(),
+                                                                audio.getAudioController().name(),
                                                                 audio.getEnabledIn(), audio.getEnabledOut());
 
         List<MachineSettings.Adapter> network = new ArrayList<>();
@@ -2102,7 +2116,25 @@ public final class VBoxClient implements AutoCloseable
 
         return new MachineSettings(general, system, display, List.copyOf(storage), sound, List.copyOf(network),
                                    usbType(m), List.copyOf(shared), usbFilters(m), List.copyOf(serial), remote,
-                                   how == Reading.FULL ? liveRecording(m) : recording(m));
+                                   how == Reading.FULL ? liveRecording(m) : recording(m),
+                                   how == Reading.SNAPSHOT ? WindowSettings.DEFAULT : windowSettings(m));
+    }
+
+    /**
+     * The window's settings in the extra data, the machine's before the
+     * global ones, as the Qt GUI reads them. A machine has one set of extra
+     * data for all its snapshots.
+     */
+    private WindowSettings windowSettings(IMachine m)
+    {
+        Map<String, String> values = new HashMap<>();
+        for (String key : vbox.getExtraDataKeys())
+            if (WindowSettings.KEYS.contains(key))
+                values.put(key, vbox.getExtraData(key));
+        for (String key : m.getExtraDataKeys())
+            if (WindowSettings.KEYS.contains(key))
+                values.put(key, m.getExtraData(key));
+        return new WindowSettings(values);
     }
 
     private static String text(String s)
@@ -2342,7 +2374,7 @@ public final class VBoxClient implements AutoCloseable
                         .stream().filter(n -> !n.equals("NotSet")).toList(),
                 host.getProcessorFeature(ProcessorFeature.PAE),
                 host.getProcessorFeature(ProcessorFeature.NestedHWVirt),
-                host.getProcessorFeature(ProcessorFeature.NestedPaging));
+                host.getProcessorFeature(ProcessorFeature.NestedPaging), names(sp.getSupportedAudioDriverTypes()));
     }
 
     /**
@@ -2430,6 +2462,8 @@ public final class VBoxClient implements AutoCloseable
         IAudioAdapter audio = sm.getAudioSettings().getAdapter();
         if (a0.enabled() != a1.enabled())
             audio.setEnabled(a1.enabled());
+        if (!a0.driver().equals(a1.driver()))
+            audio.setAudioDriver(AudioDriverType.valueOf(a1.driver()));
         if (!a0.controller().equals(a1.controller()))
             audio.setAudioController(AudioControllerType.valueOf(a1.controller()));
         if (a0.input() != a1.input())
@@ -2972,8 +3006,44 @@ public final class VBoxClient implements AutoCloseable
     {
         if (a.mediumLocation().isEmpty())
             return null;
+        /* A drive of the host is there already; opened by its path it would be taken for an image. */
+        for (IMedium drive : hostDrives(type))
+            if (drive.getLocation().equals(a.mediumLocation()))
+                return drive;
         AccessMode mode = type == DeviceType.HardDisk ? AccessMode.ReadWrite : AccessMode.ReadOnly;
         return vbox.openMedium(a.mediumLocation(), type, mode, false);
+    }
+
+    private List<IMedium> hostDrives(DeviceType type)
+    {
+        return type == DeviceType.DVD ? vbox.getHost().getDVDDrives()
+               : type == DeviceType.Floppy ? vbox.getHost().getFloppyDrives() : List.of();
+    }
+
+    /**
+     * What can be put into a drive of this type ("DVD", "Floppy"), or in place
+     * of a disk ("HardDisk"): the host's drives and the images VirtualBox
+     * knows whose file is there. Only an optical image can be in use by
+     * several machines at once, so the others are left out while one has them.
+     */
+    public CompletableFuture<List<MediumChoice>> mediumChoices(String deviceType)
+    {
+        return call(() ->
+        {
+            DeviceType type = DeviceType.valueOf(deviceType);
+            List<MediumChoice> out = new ArrayList<>();
+            for (IMedium d : hostDrives(type))
+                out.add(new MediumChoice(d.getLocation(), d.getName(), true));
+            List<MediumChoice> images = new ArrayList<>();
+            for (IMedium m : type == DeviceType.DVD ? vbox.getDVDImages()
+                             : type == DeviceType.Floppy ? vbox.getFloppyImages() : vbox.getHardDisks())
+                if ((type == DeviceType.DVD || m.getMachineIds().isEmpty()) && m.getChildren().isEmpty()
+                    && new File(m.getLocation()).exists())
+                    images.add(new MediumChoice(m.getLocation(), m.getName(), false));
+            images.sort(Comparator.comparing(MediumChoice::name, String.CASE_INSENSITIVE_ORDER));
+            out.addAll(images);
+            return List.copyOf(out);
+        });
     }
 
     private static boolean has3d(IGraphicsAdapter g)

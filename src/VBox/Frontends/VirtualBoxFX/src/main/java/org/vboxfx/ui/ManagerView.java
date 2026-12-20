@@ -75,6 +75,7 @@ import org.vboxfx.api.ExportSpec;
 import org.vboxfx.api.GlobalPreferences;
 import org.vboxfx.api.NewVmSpec;
 import org.vboxfx.api.MachineSettings;
+import org.vboxfx.api.MediumChoice;
 import org.vboxfx.api.MediumLockedException;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.RecordingState;
@@ -84,6 +85,7 @@ import org.vboxfx.api.VBoxApiException;
 import org.vboxfx.api.VBoxClient;
 import org.vboxfx.api.VmEvent;
 import org.vboxfx.api.VmState;
+import org.vboxfx.api.WindowSettings;
 import org.vboxfx.model.ActivityColumn;
 import org.vboxfx.model.FolderCommand;
 import org.vboxfx.model.DetailsLayout;
@@ -93,6 +95,7 @@ import org.vboxfx.model.GroupMoves;
 import org.vboxfx.model.MachineAction;
 import org.vboxfx.model.Operation;
 import org.vboxfx.model.PreferencesCheck;
+import org.vboxfx.model.QuickEdit;
 import org.vboxfx.model.SnapshotSummary;
 import org.vboxfx.model.VmItem;
 import org.vboxfx.model.VmListModel;
@@ -203,6 +206,11 @@ public final class ManagerView extends BorderPane
             {
                 if (!settingsBtn.isDisabled())
                     ManagerView.this.openSettings(vm, page);
+            }
+            @Override public void quickEdit(VmItem vm, QuickEdit edit, double x, double y)
+            {
+                if (edit.kind() == QuickEdit.Kind.LOCATION ? !moveBtn.isDisabled() : !settingsBtn.isDisabled())
+                    ManagerView.this.quickEdit(vm, edit, x, y);
             }
             @Override public void store(String key, String value) { storeDetails(key, value); }
             @Override public void select(VmItem vm)
@@ -426,6 +434,8 @@ public final class ManagerView extends BorderPane
                     details.setLayout(DetailsLayout.parse(x.value()));
                 if (x.machineId().isEmpty() && x.key().equals(DetailsLayout.INTERVAL_KEY))
                     details.setInterval(DetailsLayout.interval(x.value()));
+                if (WindowSettings.KEYS.contains(x.key()))
+                    details.windowSettingsChanged(x.machineId());
                 if (x.machineId().isEmpty() && x.key().equals(ActivityColumn.SHOW_EXITS_KEY))
                     vmActivity.setShowExits(ActivityColumn.isOn(x.value()));
             }
@@ -887,6 +897,58 @@ public final class ManagerView extends BorderPane
         }));
     }
 
+    /** Changes one value from the Details tab, with the editor at x, y on the screen. */
+    private void quickEdit(VmItem vm, QuickEdit edit, double x, double y)
+    {
+        if (edit.kind() == QuickEdit.Kind.LOCATION)
+        {
+            moveVm(vm);
+            return;
+        }
+        prepareQuickEdit(vm, edit).whenComplete((editor, t) -> Platform.runLater(() ->
+        {
+            if (t == null)
+            {
+                editor.show(x, y);
+                return;
+            }
+            operations.start("Changing " + vm.nameProperty().get()).fail(describe(t));
+            activityToggle.setSelected(true);
+        }));
+    }
+
+    /** Reads what the edit needs from VBoxSVC; completes on the FX thread, and fails if it cannot be done now. */
+    CompletableFuture<QuickEditor> prepareQuickEdit(VmItem vm, QuickEdit edit)
+    {
+        String id = vm.id();
+        CompletableFuture<SettingsOptions> options = client.settingsOptions(id);
+        CompletableFuture<MachineSettings> settings = client.machineSettings(id);
+        CompletableFuture<List<OsTypeInfo>> types = edit.kind() == QuickEdit.Kind.OS_TYPE
+                ? client.guestOsTypes() : CompletableFuture.completedFuture(List.of());
+        CompletableFuture<List<MediumChoice>> media = settings.thenCompose(s ->
+        {
+            MachineSettings.Attachment a = edit.attachment(s);
+            return a == null ? CompletableFuture.completedFuture(List.of()) : client.mediumChoices(a.type());
+        });
+        return CompletableFuture.allOf(options, types, media).thenApplyAsync(v ->
+        {
+            SettingsOptions o = options.join();
+            if (!edit.allowedIn(o.access()))
+                throw new VBoxApiException(o.accessNote().isEmpty() ? "The machine's state does not allow this now."
+                                                                    : o.accessNote(), 0, null);
+            MachineSettings before = settings.join();
+            return new QuickEditor(getScene().getWindow(), edit,
+                                   new QuickEditor.Input(before, o, types.join(), media.join(), otherNames(id)),
+                                   after -> saveSettings(vm, before, after, o.access()));
+        }, Platform::runLater);
+    }
+
+    private Set<String> otherNames(String id)
+    {
+        return model.items().stream().filter(i -> !i.id().equals(id)).map(i -> i.nameProperty().get())
+                    .collect(Collectors.toSet());
+    }
+
     /**
      * Saves the Settings dialog's changes in the Activity panel, then rereads
      * the machine. access is what the dialog was opened with.
@@ -1003,9 +1065,8 @@ public final class ManagerView extends BorderPane
         CompletableFuture<List<OsTypeInfo>> types = client.guestOsTypes();
         return CompletableFuture.allOf(options, settings, types).thenApplyAsync(v ->
         {
-            Set<String> others = model.items().stream().filter(i -> !i.id().equals(id))
-                                      .map(i -> i.nameProperty().get()).collect(Collectors.toSet());
-            return new SettingsDialog(getScene().getWindow(), settings.join(), options.join(), types.join(), others);
+            return new SettingsDialog(getScene().getWindow(), settings.join(), options.join(), types.join(),
+                                      otherNames(id));
         }, Platform::runLater);
     }
 
@@ -1589,6 +1650,15 @@ public final class ManagerView extends BorderPane
                     ? GroupDefinitions.itemDefinition(true, n)
                     : GroupDefinitions.itemDefinition(false, machineNamed(n).id())).toList());
             case "details" -> System.out.println("vboxfx: layout " + details.opForCapture(arg));
+            /* edit:KIND, or edit:DRIVE/CONTROLLER/PORT/DEVICE and edit:NETWORK/SLOT. */
+            case "edit" ->
+            {
+                String[] p = arg.split("/");
+                QuickEdit.Kind kind = QuickEdit.Kind.valueOf(p[0]);
+                details.clickForCapture(p.length == 4 ? new QuickEdit(kind, p[1], Integer.parseInt(p[2]),
+                                                                      Integer.parseInt(p[3]))
+                                        : new QuickEdit(kind, "", p.length == 2 ? Integer.parseInt(p[1]) : 0, 0));
+            }
             case "tab" -> selectTab(Integer.parseInt(arg));
             case "activity" -> System.out.println("vboxfx: activity " + vmActivity.stateForCapture());
             case "preview" -> System.out.println("vboxfx: preview " + details.previewForCapture());

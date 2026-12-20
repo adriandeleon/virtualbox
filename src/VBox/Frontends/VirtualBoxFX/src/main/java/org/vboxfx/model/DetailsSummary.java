@@ -9,6 +9,7 @@ import java.util.Map;
 import org.vboxfx.api.MachineDetails;
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.model.DetailsLayout.Section;
+import org.vboxfx.model.QuickEdit.Kind;
 
 /**
  * The Details tab's text, section by section, as the Qt manager's
@@ -20,13 +21,24 @@ public final class DetailsSummary
     /**
      * One line. label is empty for a line that is only text; under marks one
      * that belongs to the line above it, a device to its controller; problem
-     * one that needs the user's attention.
+     * one that needs the user's attention; edit what a click on the value
+     * changes, or null.
      */
-    public record Row(String label, String value, boolean under, boolean problem)
+    public record Row(String label, String value, boolean under, boolean problem, QuickEdit edit)
     {
         Row(String label, String value)
         {
             this(label, value, false, false);
+        }
+
+        public Row(String label, String value, boolean under, boolean problem)
+        {
+            this(label, value, under, problem, null);
+        }
+
+        public Row(String label, String value, Kind edit)
+        {
+            this(label, value, false, false, QuickEdit.of(edit));
         }
     }
 
@@ -40,11 +52,12 @@ public final class DetailsSummary
         out.put(Section.SYSTEM, system(s.system(), d.paravirt()));
         out.put(Section.DISPLAY, display(s));
         out.put(Section.STORAGE, storage(s, d.media()));
-        out.put(Section.AUDIO, audio(s.audio(), d.audioDriver()));
+        out.put(Section.AUDIO, audio(s.audio()));
         out.put(Section.NETWORK, network(s));
         out.put(Section.SERIAL_PORTS, serialPorts(s));
         out.put(Section.USB, usb(s));
         out.put(Section.SHARED_FOLDERS, sharedFolders(s));
+        out.put(Section.USER_INTERFACE, userInterface(s));
         String text = s.general().description();
         out.put(Section.DESCRIPTION, List.of(new Row("", text == null || text.isBlank() ? "None" : text.strip())));
         return out;
@@ -53,14 +66,14 @@ public final class DetailsSummary
     private static List<Row> system(MachineSettings.SystemSettings s, String paravirt)
     {
         List<Row> out = new ArrayList<>();
-        out.add(new Row("Base memory", s.memoryMb() + " MB"));
+        out.add(new Row("Base memory", s.memoryMb() + " MB", Kind.MEMORY));
         if (s.cpus() > 1)
             out.add(new Row("Processors", String.valueOf(s.cpus())));
         if (s.executionCap() < 100)
             out.add(new Row("Execution cap", s.executionCap() + "%"));
         List<String> boot = s.bootOrder().stream().filter(b -> !b.equals(MachineSettings.BOOT_NONE))
                              .map(b -> SettingLabels.of(SettingLabels.BOOT, b)).toList();
-        out.add(new Row("Boot order", boot.isEmpty() ? "None" : String.join(", ", boot)));
+        out.add(new Row("Boot order", boot.isEmpty() ? "None" : String.join(", ", boot), Kind.BOOT_ORDER));
         if (s.chipset().equals("ICH9"))
             out.add(new Row("Chipset", SettingLabels.of(SettingLabels.CHIPSET, s.chipset())));
         if (!s.tpm().equals("None"))
@@ -85,10 +98,10 @@ public final class DetailsSummary
     {
         List<Row> out = new ArrayList<>();
         MachineSettings.Display d = s.display();
-        out.add(new Row("Video memory", d.vramMb() + " MB"));
+        out.add(new Row("Video memory", d.vramMb() + " MB", Kind.VIDEO_MEMORY));
         if (d.monitors() > 1)
             out.add(new Row("Screens", String.valueOf(d.monitors())));
-        out.add(new Row("Graphics controller", d.controller()));
+        out.add(new Row("Graphics controller", d.controller(), Kind.GRAPHICS_CONTROLLER));
         if (d.accelerate3d())
             out.add(new Row("3D acceleration", "Enabled"));
         MachineSettings.RemoteDisplay r = s.remoteDisplay();
@@ -117,7 +130,9 @@ public final class DetailsSummary
                 MachineDetails.Medium m = media.get(a.mediumLocation());
                 String drive = a.type().equals("DVD") ? "[Optical Drive] " : "";
                 out.add(new Row(StorageCheck.slotLabel(c.bus(), a.port(), a.device()), drive + medium(a, m), true,
-                                m != null && m.inaccessible()));
+                                m != null && m.inaccessible(),
+                                new QuickEdit(a.type().equals("HardDisk") ? Kind.DISK : Kind.DRIVE, c.name(), a.port(),
+                                              a.device())));
             }
         }
         return out.isEmpty() ? List.of(new Row("", "Not attached")) : out;
@@ -137,14 +152,16 @@ public final class DetailsSummary
         return m.baseName() + " (" + SettingLabels.of(SettingLabels.MEDIUM_TYPE, m.type()) + ", " + size + ")";
     }
 
-    private static List<Row> audio(MachineSettings.Audio a, String driver)
+    private static List<Row> audio(MachineSettings.Audio a)
     {
         if (!a.enabled())
             return List.of(new Row("", "Disabled"));
         String io = a.output() && a.input() ? "Output and input" : a.output() ? "Output only"
                     : a.input() ? "Input only" : "Neither output nor input";
-        return List.of(new Row("Host driver", SettingLabels.of(SettingLabels.AUDIO_DRIVER, driver)),
-                       new Row("Controller", SettingLabels.of(SettingLabels.AUDIO, a.controller())),
+        return List.of(new Row("Host driver", SettingLabels.of(SettingLabels.AUDIO_DRIVER, a.driver()),
+                               Kind.AUDIO_DRIVER),
+                       new Row("Controller", SettingLabels.of(SettingLabels.AUDIO, a.controller()),
+                               Kind.AUDIO_CONTROLLER),
                        new Row("Guest sound", io));
     }
 
@@ -161,7 +178,8 @@ public final class DetailsSummary
             if (!a.cableConnected())
                 to += ", cable unplugged";
             out.add(new Row("Adapter " + (a.slot() + 1),
-                            SettingLabels.of(SettingLabels.NIC, a.adapterType()) + " – " + to));
+                            SettingLabels.of(SettingLabels.NIC, a.adapterType()) + " – " + to, false, false,
+                            new QuickEdit(Kind.NETWORK, "", (int) a.slot(), 0)));
         }
         return out.isEmpty() ? List.of(new Row("", "Disabled")) : out;
     }
@@ -180,9 +198,10 @@ public final class DetailsSummary
     private static List<Row> usb(MachineSettings s)
     {
         if (s.usbController().equals(MachineSettings.USB_NONE))
-            return List.of(new Row("", "Disabled"));
+            return List.of(new Row("", "Disabled", Kind.USB_CONTROLLER));
         long active = s.usbFilters().stream().filter(MachineSettings.UsbFilter::active).count();
-        return List.of(new Row("Controller", SettingLabels.of(SettingLabels.USB, s.usbController())),
+        return List.of(new Row("Controller", SettingLabels.of(SettingLabels.USB, s.usbController()),
+                               Kind.USB_CONTROLLER),
                        new Row("Device filters", s.usbFilters().size() + " (" + active + " active)"));
     }
 
@@ -193,6 +212,17 @@ public final class DetailsSummary
             return List.of(new Row("", "None"));
         return s.sharedFolders().stream()
                 .map(f -> new Row(f.name(), f.hostPath() + (f.writable() ? "" : " (read-only)"))).toList();
+    }
+
+    private static List<Row> userInterface(MachineSettings s)
+    {
+        List<Row> out = new ArrayList<>();
+        for (Kind k : List.of(Kind.VISUAL_STATE, Kind.MENU_BAR, Kind.STATUS_BAR, Kind.MINI_TOOLBAR))
+        {
+            QuickEdit e = QuickEdit.of(k);
+            out.add(new Row(SettingLabels.sentence(k.title()), e.label(e.choice(s)), k));
+        }
+        return out;
     }
 
     /** Sizes as the Qt GUI shows them: 2.00 GB, 512.00 MB. */

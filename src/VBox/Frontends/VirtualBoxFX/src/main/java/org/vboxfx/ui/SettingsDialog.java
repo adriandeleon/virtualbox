@@ -49,6 +49,8 @@ import javafx.scene.control.TreeCell;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeView;
 import javafx.scene.control.cell.CheckBoxTableCell;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
@@ -168,6 +170,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final ComboBox<String> audioController;
     private final CheckBox audioOut = new CheckBox("Enable audio output");
     private final CheckBox audioIn = new CheckBox("Enable audio input");
+    private final ComboBox<String> audioDriver;
     /* Network */
     private final List<NicControls> nics = new ArrayList<>();
     /* USB */
@@ -194,6 +197,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final Spinner<Integer> recordingFps;
     private final Spinner<Integer> recordingKbps;
     private final List<CheckBox> recordingScreens = new ArrayList<>();
+
+    private final WindowPage window;
 
     /** The tabs of the pages that have them, for showSection("PAGE/TAB"). */
     private final Map<String, TabPane> sectionTabs = new HashMap<>();
@@ -290,6 +295,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
         MachineSettings.Audio a = settings.audio();
         audioOn.setSelected(a.enabled());
+        audioDriver = choice(options.audioDrivers(), SettingLabels.AUDIO_DRIVER, a.driver());
         audioController = choice(options.audioControllers(), SettingLabels.AUDIO, a.controller());
         audioOut.setSelected(a.output());
         audioIn.setSelected(a.input());
@@ -335,16 +341,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         description.setText(settings.general().description());
         description.setPrefRowCount(4);
         description.setWrapText(true);
-        osType.getItems().setAll(osTypes.stream()
-                                        .filter(t -> t.architecture().equals(options.architecture()))
-                                        .sorted(Comparator.comparing(OsTypeInfo::familyDescription)
-                                                          .thenComparing(OsTypeInfo::description))
-                                        .toList());
-        osType.getItems().stream().filter(t -> t.id().equals(settings.general().osTypeId())).findFirst()
-              .ifPresent(osType::setValue);
-        osType.setCellFactory(v -> new OsCell());
-        osType.setButtonCell(new OsCell());
-        osType.setVisibleRowCount(14);
+        fillOsTypes(osType, osTypes, options.architecture(), settings.general().osTypeId());
+        window = new WindowPage(settings.window());
 
         /* Pages */
         Map<String, Node> pages = new LinkedHashMap<>();
@@ -357,6 +355,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         pages.put("Serial Ports", lockedUnless(serialPage(settings.serialPorts()), full(), "powered off"));
         pages.put("USB", usbPage(settings.usbController()));
         pages.put("Shared Folders", lockedUnless(sharedFoldersPage(), full() || running(), "powered off or running"));
+        pages.put("User Interface", window);
         Map<String, Ikon> icons = Map.of("General", Material2OutlinedAL.INFO,
                                          "System", Material2OutlinedAL.DEVELOPER_BOARD,
                                          "Display", Material2OutlinedAL.DESKTOP_WINDOWS,
@@ -365,7 +364,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
                                          "Network", Material2OutlinedMZ.SETTINGS_ETHERNET,
                                          "Serial Ports", Material2OutlinedMZ.SETTINGS_INPUT_COMPONENT,
                                          "USB", Material2OutlinedMZ.USB,
-                                         "Shared Folders", Material2OutlinedAL.FOLDER_SHARED);
+                                         "Shared Folders", Material2OutlinedAL.FOLDER_SHARED,
+                                         "User Interface", Material2OutlinedMZ.WEB_ASSET);
 
         ListView<String> sections = new ListView<>(FXCollections.observableArrayList(pages.keySet()));
         sections.getStyleClass().add("settings-sections");
@@ -436,12 +436,13 @@ final class SettingsDialog extends Dialog<MachineSettings>
               nestedHwVirt.selectedProperty(), paravirt.valueProperty(), nestedPaging.selectedProperty(),
               engine.valueProperty(),
               graphics.valueProperty(), vram.valueProperty(), monitors.valueProperty(), accel3d.selectedProperty(),
-              audioOn.selectedProperty(), audioController.valueProperty(), audioIn.selectedProperty(),
-              audioOut.selectedProperty(), usb.selectedToggleProperty(), folders, usbFilters,
+              audioOn.selectedProperty(), audioDriver.valueProperty(), audioController.valueProperty(),
+              audioIn.selectedProperty(), audioOut.selectedProperty(), usb.selectedToggleProperty(), folders, usbFilters,
               vrdeOn.selectedProperty(), vrdePorts.textProperty(), vrdeAuth.valueProperty(),
               vrdeTimeout.valueProperty(), vrdeMulti.selectedProperty(), recordingOn.selectedProperty(),
               recordingMode.valueProperty(), recordingFile.textProperty(), recordingWidth.valueProperty(),
-              recordingHeight.valueProperty(), recordingFps.valueProperty(), recordingKbps.valueProperty());
+              recordingHeight.valueProperty(), recordingFps.valueProperty(), recordingKbps.valueProperty(),
+              window.valueProperty());
         recordingScreens.forEach(c -> watch(c.selectedProperty()));
         for (SerialControls c : serials)
             watch(c.enabled().selectedProperty(), c.irq().textProperty(), c.io().textProperty(),
@@ -638,8 +639,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
                                                                       graphics.getValue(),
                                                                       accel3d.isSelected() && !accel3d.isDisabled());
         List<Controller> ctrls = storage.stream().map(c -> c.base().withAttachments(c.devices())).toList();
-        MachineSettings.Audio audio = new MachineSettings.Audio(audioOn.isSelected(), audioController.getValue(),
-                                                                audioIn.isSelected(), audioOut.isSelected());
+        MachineSettings.Audio audio = new MachineSettings.Audio(audioOn.isSelected(), audioDriver.getValue(),
+                                                                audioController.getValue(), audioIn.isSelected(),
+                                                                audioOut.isSelected());
         List<Adapter> network = nics.stream().map(this::collectNic).toList();
         String usbType = usb.getSelectedToggle() != null ? (String) usb.getSelectedToggle().getUserData()
                                                          : original.usbController();
@@ -648,7 +650,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 vrdeOn.isSelected(), vrdePorts.getText().strip(), vrdeAuth.getValue(), vrdeTimeout.getValue(),
                 vrdeMulti.isSelected());
         return new MachineSettings(general, system, display, ctrls, audio, network, usbType, List.copyOf(folders),
-                                   List.copyOf(usbFilters), serial, remote, collectRecording());
+                                   List.copyOf(usbFilters), serial, remote, collectRecording(), window.value());
     }
 
     private static MachineSettings.SerialPort collectSerial(SerialControls c)
@@ -713,6 +715,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
             f.setMin((int) r.min());
             f.setMax((int) (accel3d.isSelected() && can3d ? r.max3d() : r.max()));
         }
+        audioDriver.setDisable(!audioOn.isSelected() || !(full() || saved()));
         audioController.setDisable(!audioOn.isSelected() || !full());
         audioIn.setDisable(!audioOn.isSelected());
         audioOut.setDisable(!audioOn.isSelected());
@@ -1054,8 +1057,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
             int[] slot = c == null ? null : freeSlot(c, "HardDisk");
             if (slot == null)
                 return;
-            File f = chooseFile("Choose a hard disk image", "Disk images", "*.vdi", "*.vmdk", "*.vhd", "*.vhdx",
-                                "*.hdd", "*.qcow", "*.qcow2", "*.qed");
+            File f = chooseMedium(getDialogPane().getScene().getWindow(), "HardDisk");
             if (f != null)
                 rebuildStorageTree(place(c, new Attachment(slot[0], slot[1], "HardDisk", f.getAbsolutePath(),
                                                            f.getName())));
@@ -1092,10 +1094,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
     {
         GridPane g = form();
         row(g, 0, "", audioOn);
-        row(g, 1, "Audio controller", audioController);
-        row(g, 2, "", audioOut);
-        row(g, 3, "", audioIn);
-        /* Input and output also change while the machine runs or is saved; the rest only when off. */
+        row(g, 1, "Host audio driver", audioDriver);
+        row(g, 2, "Audio controller", audioController);
+        row(g, 3, "", audioOut);
+        row(g, 4, "", audioIn);
+        /* Input and output also change while the machine runs or is saved, the driver while it is saved. */
         audioOn.setDisable(!full());
         return g;
     }
@@ -1108,10 +1111,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         {
             CheckBox enabled = new CheckBox("Enable network adapter");
             enabled.setSelected(a.enabled());
-            List<String> kinds = new ArrayList<>(PICKABLE);
-            if (!options.hostOnlyNetworks().isEmpty())
-                kinds.add("HostOnlyNetwork");
-            ComboBox<String> attachment = choice(kinds, SettingLabels.ATTACH, a.attachment());
+            ComboBox<String> attachment = attachmentChoice(options, a.attachment());
             ComboBox<String> network = new ComboBox<>();
             network.setMaxWidth(Double.MAX_VALUE);
             ComboBox<String> type = choice(options.networkAdapterTypes(), SettingLabels.NIC, a.adapterType());
@@ -1131,9 +1131,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
             nics.add(n);
 
             Label networkLabel = new Label("Name");
-            attachment.valueProperty().subscribe((was, now) -> fillNetworkNames(n, networkLabel,
+            attachment.valueProperty().subscribe((was, now) -> fillNetworkNames(options, now, network, networkLabel,
                                                                                  was == null ? a.networkName() : ""));
-            fillNetworkNames(n, networkLabel, a.networkName());
+            fillNetworkNames(options, attachment.getValue(), network, networkLabel, a.networkName());
 
             GridPane g = form();
             row(g, 0, "", enabled);
@@ -1339,9 +1339,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
     }
 
     /** Offers the names that fit the attachment type; keeps current when it still fits. */
-    private void fillNetworkNames(NicControls n, Label label, String current)
+    static void fillNetworkNames(SettingsOptions options, String kind, ComboBox<String> combo, Label label,
+                                 String current)
     {
-        String kind = n.attachment().getValue();
         List<String> names = switch (kind == null ? "" : kind)
         {
             case "Bridged", "HostOnly" -> kind.equals("Bridged") ? options.bridgedInterfaces()
@@ -1359,7 +1359,6 @@ final class SettingsDialog extends Dialog<MachineSettings>
         });
         boolean needsName = !names.isEmpty() || "Internal".equals(kind) || "Bridged".equals(kind)
                             || "HostOnly".equals(kind) || "NATNetwork".equals(kind) || "HostOnlyNetwork".equals(kind);
-        ComboBox<String> combo = n.network();
         combo.setEditable("Internal".equals(kind));
         combo.getItems().setAll(names);
         String value = current != null && !current.isEmpty() ? current
@@ -2013,9 +2012,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
             eject.setDisable(a.mediumLocation().isEmpty() || !(full() || running()));
             choose.setOnAction(e ->
             {
-                File f = a.type().equals("Floppy")
-                         ? chooseFile("Choose a floppy image", "Floppy images", "*.img", "*.ima", "*.dsk", "*.flp")
-                         : chooseFile("Choose an optical disk image", "Disk images", "*.iso", "*.dmg", "*.cdr");
+                File f = chooseMedium(getDialogPane().getScene().getWindow(), a.type());
                 if (f != null)
                     replace(d, a.withMedium(f.getAbsolutePath(), f.getName()));
             });
@@ -2135,13 +2132,26 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return out;
     }
 
-    private File chooseFile(String title, String what, String... patterns)
+    private static File chooseFile(Window owner, String title, String what, String... patterns)
     {
         FileChooser chooser = new FileChooser();
         chooser.setTitle(title);
         chooser.getExtensionFilters().addAll(new FileChooser.ExtensionFilter(what, patterns),
                                              new FileChooser.ExtensionFilter("All files", "*"));
-        return chooser.showOpenDialog(getDialogPane().getScene().getWindow());
+        return chooser.showOpenDialog(owner);
+    }
+
+    /** Asks for an image file for a drive ("DVD", "Floppy") or a hard disk; null if none was chosen. */
+    static File chooseMedium(Window owner, String deviceType)
+    {
+        return switch (deviceType)
+        {
+            case "Floppy" -> chooseFile(owner, "Choose a floppy image", "Floppy images",
+                                        "*.img", "*.ima", "*.dsk", "*.flp");
+            case "DVD" -> chooseFile(owner, "Choose an optical disk image", "Disk images", "*.iso", "*.dmg", "*.cdr");
+            default -> chooseFile(owner, "Choose a hard disk image", "Disk images",
+                                  "*.vdi", "*.vmdk", "*.vhd", "*.vhdx", "*.hdd", "*.qcow", "*.qcow2", "*.qed");
+        };
     }
 
     private final class StorageCell extends TreeCell<Object>
@@ -2213,7 +2223,29 @@ final class SettingsDialog extends Dialog<MachineSettings>
         }
     }
 
-    private static GridPane form()
+    /** The guest OS types of an architecture, family by family, with current chosen. */
+    static void fillOsTypes(ComboBox<OsTypeInfo> box, List<OsTypeInfo> types, String architecture, String current)
+    {
+        box.getItems().setAll(types.stream().filter(t -> t.architecture().equals(architecture))
+                                   .sorted(Comparator.comparing(OsTypeInfo::familyDescription)
+                                                     .thenComparing(OsTypeInfo::description))
+                                   .toList());
+        box.getItems().stream().filter(t -> t.id().equals(current)).findFirst().ifPresent(box::setValue);
+        box.setCellFactory(v -> new OsCell());
+        box.setButtonCell(new OsCell());
+        box.setVisibleRowCount(14);
+    }
+
+    /** The kinds of network to attach an adapter to. */
+    static ComboBox<String> attachmentChoice(SettingsOptions options, String current)
+    {
+        List<String> kinds = new ArrayList<>(PICKABLE);
+        if (!options.hostOnlyNetworks().isEmpty())
+            kinds.add("HostOnlyNetwork");
+        return choice(kinds, SettingLabels.ATTACH, current);
+    }
+
+    static GridPane form()
     {
         GridPane g = new GridPane();
         g.setHgap(14);
@@ -2226,7 +2258,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return g;
     }
 
-    private static void row(GridPane g, int row, String key, Node value)
+    static void row(GridPane g, int row, String key, Node value)
     {
         if (!key.isEmpty())
             g.add(new Label(key), 0, row);
@@ -2272,7 +2304,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return c;
     }
 
-    /** A spinner that also takes typed values as they are typed, not only on Enter. */
+    /**
+     * A spinner that also takes typed values as they are typed, not only on
+     * Enter. One out of range may be the start of another (the 1 of 1024), so
+     * it is only marked until then. Leaving the field or Enter makes it the
+     * nearest; Enter does only that, so that what is saved was seen before.
+     */
     static Spinner<Integer> intSpinner(long min, long max, long value, int step)
     {
         int lo = (int) Math.min(min, value), hi = (int) Math.max(max, value);
@@ -2282,22 +2319,41 @@ final class SettingsDialog extends Dialog<MachineSettings>
         s.setMinWidth(Region.USE_PREF_SIZE);
         s.getEditor().textProperty().addListener((o, was, text) ->
         {
-            try
-            {
-                int v = Integer.parseInt(text.strip());
-                if (v != s.getValue())
-                    s.getValueFactory().setValue(v);
-            }
-            catch (NumberFormatException ignored)
-            {
-                /* Wait for a number. */
-            }
+            boolean fits = fits(s);
+            s.getEditor().pseudoClassStateChanged(Styles.STATE_DANGER, !fits);
+            if (fits && Integer.parseInt(text.strip()) != s.getValue())
+                s.getValueFactory().setValue(Integer.parseInt(text.strip()));
+        });
+        s.addEventFilter(KeyEvent.KEY_PRESSED, e ->
+        {
+            if (e.getCode() != KeyCode.ENTER || fits(s))
+                return;
+            if (s.getEditor().getText().strip().matches("-?\\d{1,9}"))
+                s.commitValue();
+            else
+                s.getEditor().setText(String.valueOf(s.getValue()));
+            e.consume();
         });
         return s;
     }
 
+    /** Whether what is typed in a spinner from intSpinner is a number that it takes. */
+    static boolean fits(Spinner<Integer> s)
+    {
+        var range = (SpinnerValueFactory.IntegerSpinnerValueFactory) s.getValueFactory();
+        try
+        {
+            int v = Integer.parseInt(s.getEditor().getText().strip());
+            return v >= range.getMin() && v <= range.getMax();
+        }
+        catch (NumberFormatException e)
+        {
+            return false;
+        }
+    }
+
     /** A combo box of Main enum names shown with friendly labels; keeps current even if not offered. */
-    private static ComboBox<String> choice(List<String> values, Map<String, String> names, String current)
+    static ComboBox<String> choice(List<String> values, Map<String, String> names, String current)
     {
         ComboBox<String> c = new ComboBox<>();
         c.getItems().setAll(values);

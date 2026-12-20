@@ -101,6 +101,8 @@ public final class SnapshotSummary
             add(out, "Storage", slot, disks0.getOrDefault(slot, ABSENT), disks1.getOrDefault(slot, ABSENT));
 
         add(out, "Audio", "Controller", audio(then.audio()), audio(now.audio()));
+        add(out, "Audio", "Host driver", SettingLabels.of(SettingLabels.AUDIO_DRIVER, then.audio().driver()),
+            SettingLabels.of(SettingLabels.AUDIO_DRIVER, now.audio().driver()));
 
         int adapters = Math.max(then.network().size(), now.network().size());
         boolean anyAdapter = false;
