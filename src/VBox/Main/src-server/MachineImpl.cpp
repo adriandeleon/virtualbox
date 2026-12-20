@@ -12729,32 +12729,34 @@ void SessionMachine::uninit(Uninit::Reason aReason)
         selfRef = this;
 
     /*
-     *  Let a pending SaveStateTask finish first. The VM process closes its
-     *  session as soon as the VM has been saved, while the task still has to
-     *  store the path of the saved state file in the machine settings. The
-     *  caller held by the task doesn't prevent trouble, because AutoUninitSpan
-     *  makes all new (nested) callers fail while it waits for the existing ones,
-     *  and saving the settings needs new ones. The task also finishes if the
-     *  client process has died, as then its call to the client fails.
+     *  Let a pending save state or snapshot task finish first. The VM process
+     *  closes its session as soon as the VM has been saved, while the task still
+     *  has to store the path of the saved state file in the machine settings.
+     *  Likewise a client can close its session or die while a snapshot is being
+     *  taken, restored or deleted. The caller held by the task doesn't prevent
+     *  trouble, because AutoUninitSpan makes all new (nested) callers fail while
+     *  it waits for the existing ones, and both saving the settings and rolling
+     *  back the changes need new ones. The task also finishes if the client
+     *  process has died, as then its calls to the client fail.
      *
      *  The state check avoids replacing the error info if init() has failed.
      */
     if (getObjectState().getState() == ObjectState::Ready)
     {
-        ComObjPtr<Progress> pSaveStateProgress;
+        ComObjPtr<Progress> pTaskProgress;
         {
             AutoCaller autoCaller(this);
             if (autoCaller.isOk())
             {
                 AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
-                pSaveStateProgress = mSaveStateProgress;
+                pTaskProgress = mSaveSettingsTaskProgress;
             }
         }
-        if (pSaveStateProgress.isNotNull())
+        if (pTaskProgress.isNotNull())
         {
-            LogFlowThisFunc(("Waiting for the save state task...\n"));
-            pSaveStateProgress->WaitForCompletion(-1);
-            LogFlowThisFunc(("The save state task is done\n"));
+            LogFlowThisFunc(("Waiting for the save state or snapshot task...\n"));
+            pTaskProgress->WaitForCompletion(-1);
+            LogFlowThisFunc(("The save state or snapshot task is done\n"));
         }
     }
 
@@ -12992,7 +12994,7 @@ void SessionMachine::uninit(Uninit::Reason aReason)
     }
 
     /* the progress object references us as its initiator, so break the cycle */
-    mSaveStateProgress.setNull();
+    mSaveSettingsTaskProgress.setNull();
 
     /* remove the association between the peer machine and this session machine */
     Assert(   (SessionMachine*)mData->mSession.mMachine == this
@@ -13243,7 +13245,7 @@ HRESULT SessionMachine::i_saveStateWithReason(Reason_T aReason, ComPtr<IProgress
         return hrc;
 
     /* from now on uninit() has to wait for the task */
-    mSaveStateProgress = pProgress;
+    mSaveSettingsTaskProgress = pProgress;
 
     /* set the state to Saving (expected by Session::SaveStateWithReason()) */
     i_setMachineState(MachineState_Saving);
