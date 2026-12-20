@@ -547,6 +547,15 @@ HRESULT Session::uninitialize()
             return S_OK;
         }
 
+        /* The server calls us without holding any locks and after taking us off
+         * its list of remote sessions, so the client may have completed
+         * UnlockMachine() in the meantime. Nothing left to do in that case. */
+        if (mState == SessionState_Unlocked)
+        {
+            LogFlowThisFunc(("Already unlocked.\n"));
+            return S_OK;
+        }
+
         if (   mState == SessionState_Locked
             || mState == SessionState_Spawning)
         { /* likely */ }
