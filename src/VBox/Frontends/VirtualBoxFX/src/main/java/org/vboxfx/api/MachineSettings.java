@@ -12,8 +12,19 @@ public record MachineSettings(General general, SystemSettings system, Display di
                               Audio audio, List<Adapter> network, String usbController,
                               List<SharedFolder> sharedFolders, List<UsbFilter> usbFilters,
                               List<SerialPort> serialPorts, RemoteDisplay remoteDisplay, Recording recording,
-                              WindowSettings window)
+                              WindowSettings window, List<BandwidthGroup> bandwidthGroups)
 {
+    /** Without bandwidth groups. */
+    public MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
+                           Audio audio, List<Adapter> network, String usbController,
+                           List<SharedFolder> sharedFolders, List<UsbFilter> usbFilters,
+                           List<SerialPort> serialPorts, RemoteDisplay remoteDisplay, Recording recording,
+                           WindowSettings window)
+    {
+        this(general, system, display, storage, audio, network, usbController, sharedFolders, usbFilters, serialPorts,
+             remoteDisplay, recording, window, List.of());
+    }
+
     /** With the window as the Qt GUI has it by default. */
     public MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
                            Audio audio, List<Adapter> network, String usbController,
@@ -38,49 +49,70 @@ public record MachineSettings(General general, SystemSettings system, Display di
     public MachineSettings withGeneral(General g)
     {
         return new MachineSettings(g, system, display, storage, audio, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, window);
+                                   usbFilters, serialPorts, remoteDisplay, recording, window, bandwidthGroups);
     }
 
     public MachineSettings withSystem(SystemSettings s)
     {
         return new MachineSettings(general, s, display, storage, audio, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, window);
+                                   usbFilters, serialPorts, remoteDisplay, recording, window, bandwidthGroups);
     }
 
     public MachineSettings withDisplay(Display d)
     {
         return new MachineSettings(general, system, d, storage, audio, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, window);
+                                   usbFilters, serialPorts, remoteDisplay, recording, window, bandwidthGroups);
     }
 
     public MachineSettings withStorage(List<Controller> s)
     {
         return new MachineSettings(general, system, display, List.copyOf(s), audio, network, usbController,
-                                   sharedFolders, usbFilters, serialPorts, remoteDisplay, recording, window);
+                                   sharedFolders, usbFilters, serialPorts, remoteDisplay, recording, window,
+                                   bandwidthGroups);
     }
 
     public MachineSettings withAudio(Audio a)
     {
         return new MachineSettings(general, system, display, storage, a, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, window);
+                                   usbFilters, serialPorts, remoteDisplay, recording, window, bandwidthGroups);
     }
 
     public MachineSettings withNetwork(List<Adapter> n)
     {
         return new MachineSettings(general, system, display, storage, audio, List.copyOf(n), usbController,
-                                   sharedFolders, usbFilters, serialPorts, remoteDisplay, recording, window);
+                                   sharedFolders, usbFilters, serialPorts, remoteDisplay, recording, window,
+                                   bandwidthGroups);
     }
 
     public MachineSettings withUsbController(String usb)
     {
         return new MachineSettings(general, system, display, storage, audio, network, usb, sharedFolders, usbFilters,
-                                   serialPorts, remoteDisplay, recording, window);
+                                   serialPorts, remoteDisplay, recording, window, bandwidthGroups);
     }
 
     public MachineSettings withWindow(WindowSettings w)
     {
         return new MachineSettings(general, system, display, storage, audio, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, w);
+                                   usbFilters, serialPorts, remoteDisplay, recording, w, bandwidthGroups);
+    }
+
+    public MachineSettings withBandwidthGroups(List<BandwidthGroup> groups)
+    {
+        return new MachineSettings(general, system, display, storage, audio, network, usbController, sharedFolders,
+                                   usbFilters, serialPorts, remoteDisplay, recording, window, List.copyOf(groups));
+    }
+
+    /**
+     * A bandwidth group: a limit that the disks or network adapters assigned
+     * to it share. type is "Disk" or "Network" (BandwidthGroupType). For a
+     * network group, 0 means no limit.
+     */
+    public record BandwidthGroup(String name, String type, long maxBytesPerSec)
+    {
+        public BandwidthGroup withLimit(long bytesPerSec)
+        {
+            return new BandwidthGroup(name, type, bytesPerSec);
+        }
     }
 
     /** The USB controller value meaning "no USB controller". */
@@ -179,12 +211,24 @@ public record MachineSettings(General general, SystemSettings system, Display di
      * @param nonRotational a hard disk the guest sees as a solid-state drive
      * @param hotPluggable  the guest may treat the device as removable (SATA, USB)
      * @param tempEject     Live CD/DVD: the disc stays in when the guest ejects it
-     * @param newDiskBytes  above 0: a dynamically allocated VDI of this size is
-     *                      created at mediumLocation when the settings are saved
+     * @param newDiskBytes  above 0: a disk of this size is created at
+     *                      mediumLocation when the settings are saved, in the
+     *                      format its file extension names (VDI, VMDK, VHD)
+     * @param newDiskFixed  that new disk takes its full size at once
+     * @param bandwidthGroup the hard disk's bandwidth group, "" for none
      */
     public record Attachment(int port, int device, String type, String mediumLocation, String mediumName,
-                             boolean nonRotational, boolean hotPluggable, boolean tempEject, long newDiskBytes)
+                             boolean nonRotational, boolean hotPluggable, boolean tempEject, long newDiskBytes,
+                             boolean newDiskFixed, String bandwidthGroup)
     {
+        /** Without a bandwidth group; a new disk is dynamically allocated. */
+        public Attachment(int port, int device, String type, String mediumLocation, String mediumName,
+                          boolean nonRotational, boolean hotPluggable, boolean tempEject, long newDiskBytes)
+        {
+            this(port, device, type, mediumLocation, mediumName, nonRotational, hotPluggable, tempEject,
+                 newDiskBytes, false, "");
+        }
+
         /** A device without flags, for an existing medium or an empty drive. */
         public Attachment(int port, int device, String type, String mediumLocation, String mediumName)
         {
@@ -204,17 +248,25 @@ public record MachineSettings(General general, SystemSettings system, Display di
         public Attachment withSlot(int newPort, int newDevice)
         {
             return new Attachment(newPort, newDevice, type, mediumLocation, mediumName, nonRotational, hotPluggable,
-                                  tempEject, newDiskBytes);
+                                  tempEject, newDiskBytes, newDiskFixed, bandwidthGroup);
         }
 
         public Attachment withMedium(String location, String name)
         {
-            return new Attachment(port, device, type, location, name, nonRotational, hotPluggable, tempEject, 0);
+            return new Attachment(port, device, type, location, name, nonRotational, hotPluggable, tempEject, 0,
+                                  false, bandwidthGroup);
         }
 
         public Attachment withFlags(boolean ssd, boolean hotPlug, boolean liveCd)
         {
-            return new Attachment(port, device, type, mediumLocation, mediumName, ssd, hotPlug, liveCd, newDiskBytes);
+            return new Attachment(port, device, type, mediumLocation, mediumName, ssd, hotPlug, liveCd, newDiskBytes,
+                                  newDiskFixed, bandwidthGroup);
+        }
+
+        public Attachment withBandwidthGroup(String group)
+        {
+            return new Attachment(port, device, type, mediumLocation, mediumName, nonRotational, hotPluggable,
+                                  tempEject, newDiskBytes, newDiskFixed, group);
         }
     }
 
@@ -247,10 +299,20 @@ public record MachineSettings(General general, SystemSettings system, Display di
      * A network adapter. promiscuous is a NetworkAdapterPromiscModePolicy
      * name (Deny, AllowNetwork, AllowAll). portForwards are its NAT engine's
      * rules, kept whatever the attachment, as Main keeps them.
+     * bandwidthGroup is the adapter's bandwidth group, "" for none.
      */
     public record Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
-                          String mac, boolean cableConnected, String promiscuous, List<PortForward> portForwards)
+                          String mac, boolean cableConnected, String promiscuous, List<PortForward> portForwards,
+                          String bandwidthGroup)
     {
+        /** Without a bandwidth group. */
+        public Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
+                       String mac, boolean cableConnected, String promiscuous, List<PortForward> portForwards)
+        {
+            this(slot, enabled, attachment, networkName, adapterType, mac, cableConnected, promiscuous, portForwards,
+                 "");
+        }
+
         /** An adapter that denies promiscuous mode and forwards no ports. */
         public Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
                        String mac, boolean cableConnected)
@@ -261,7 +323,7 @@ public record MachineSettings(General general, SystemSettings system, Display di
         public Adapter withAttachment(String newAttachment, String newNetworkName)
         {
             return new Adapter(slot, enabled, newAttachment, newNetworkName, adapterType, mac, cableConnected,
-                               promiscuous, portForwards);
+                               promiscuous, portForwards, bandwidthGroup);
         }
     }
 

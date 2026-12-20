@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 import javafx.beans.Observable;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -74,12 +76,15 @@ import atlantafx.base.theme.Styles;
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.MachineSettings.Adapter;
 import org.vboxfx.api.MachineSettings.Attachment;
+import org.vboxfx.api.MachineSettings.BandwidthGroup;
 import org.vboxfx.api.MachineSettings.Controller;
 import org.vboxfx.api.MachineSettings.PortForward;
 import org.vboxfx.api.MachineSettings.UsbFilter;
+import org.vboxfx.api.MediumChoice;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.api.SettingsOptions;
 import org.vboxfx.api.VBoxClient;
+import org.vboxfx.model.BandwidthCheck;
 import org.vboxfx.model.SettingsCheck;
 import org.vboxfx.model.SettingLabels;
 import org.vboxfx.model.StorageCheck;
@@ -124,6 +129,13 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private static final List<String> BUS_ORDER = List.of("IDE", "SATA", "SCSI", "SAS", "PCIe", "VirtioSCSI", "USB",
                                                           "Floppy");
     private static final long GB = 1024L * 1024 * 1024;
+
+    /** The bandwidth group choice for "in no group". */
+    private static final String NO_GROUP = "None";
+
+    private static final Map<String, String> DISK_FORMATS = Map.of(
+            "VDI", "VDI (VirtualBox Disk Image)", "VMDK", "VMDK (Virtual Machine Disk)",
+            "VHD", "VHD (Virtual Hard Disk)");
     private static final List<String> PICKABLE = List.of("Null", "NAT", "Bridged", "Internal", "HostOnly",
                                                          "NATNetwork");
 
@@ -173,6 +185,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final ComboBox<String> audioDriver;
     /* Network */
     private final List<NicControls> nics = new ArrayList<>();
+    /** The bandwidth groups as the dialog has them; disks and adapters name theirs. */
+    private final ObservableList<BandwidthGroup> bandwidth = FXCollections.observableArrayList();
+    /** The media VirtualBox knows for a device type, for the picker; null: only files can be chosen. */
+    private Function<String, CompletableFuture<List<MediumChoice>>> mediaSource;
     /* USB */
     private final ToggleGroup usb = new ToggleGroup();
     /* Shared folders */
@@ -229,6 +245,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
         {
             base = new Controller(newName, base.bus(), type, ports, hostIoCache, base.originalName(), List.of());
         }
+
+        /** Puts the controller on another bus; the devices must already have slots there. */
+        void rebus(String bus, String type, long ports)
+        {
+            base = new Controller(base.name(), bus, type, ports, base.hostIoCache(), base.originalName(), List.of());
+        }
     }
 
     /** A device row in the storage tree. */
@@ -246,7 +268,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
     private record NicControls(long slot, CheckBox enabled, ComboBox<String> attachment, ComboBox<String> network,
                                ComboBox<String> type, TextField mac, CheckBox cable, ComboBox<String> promiscuous,
-                               ObservableList<PortForward> rules) {}
+                               ObservableList<PortForward> rules, ComboBox<String> bandwidth) {}
 
     private record SerialControls(long slot, CheckBox enabled, ComboBox<String> number, TextField irq, TextField io,
                                   ComboBox<String> mode, CheckBox connect, TextField path) {}
@@ -300,6 +322,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         audioOut.setSelected(a.output());
         audioIn.setSelected(a.input());
 
+        bandwidth.setAll(settings.bandwidthGroups());
         for (Controller c : settings.storage())
             storage.add(new StorageController(c, c.attachments()));
         folders.setAll(settings.sharedFolders());
@@ -452,7 +475,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
         for (NicControls n : nics)
             watch(n.enabled().selectedProperty(), n.attachment().valueProperty(), n.network().valueProperty(),
                   n.network().getEditor().textProperty(), n.type().valueProperty(), n.mac().textProperty(),
-                  n.cable().selectedProperty(), n.promiscuous().valueProperty(), n.rules());
+                  n.cable().selectedProperty(), n.promiscuous().valueProperty(), n.rules(),
+                  n.bandwidth().valueProperty());
+        watch(bandwidth);
         revalidate();
 
         setResultConverter(b -> b == save ? collect() : null);
@@ -492,8 +517,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
      * Runs one storage edit through the page's own code; used by DevCapture.
      * Devices are named CONTROLLER@PORT.DEVICE. Ops: add:TYPE, rename:OLD=NEW,
      * type:NAME=TYPE, ports:NAME=N, cache:NAME=on|off, remove:NAME or
-     * remove:DEVICE, newdisk:NAME=GB, dvd:NAME, mount:DEVICE=FILE, move:DEVICE=DEVICE,
-     * flag:DEVICE=ssd|live|hotplug (toggles), select:NAME or select:DEVICE.
+     * remove:DEVICE, newdisk:NAME=GB[,FORMAT][,fixed], dvd:NAME, attach:NAME=FILE (a hard
+     * disk), mount:DEVICE=FILE, move:DEVICE=DEVICE, flag:DEVICE=ssd|live|hotplug (toggles),
+     * bus:NAME=BUS, bw:GROUP=Disk|Network/MB (adds a bandwidth group), bwlimit:GROUP=MB,
+     * bwdel:GROUP, bwdisk:DEVICE=GROUP and bwnic:SLOT=GROUP (GROUP empty for none),
+     * select:NAME or select:DEVICE.
      *
      * @throws IllegalArgumentException if the op names nothing it can do
      */
@@ -541,10 +569,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 Attachment a = type.equals("DVD") ? new Attachment(slot[0], slot[1], "DVD", "", "") : null;
                 if (a == null)
                 {
-                    File f = new File(StorageCheck.newDiskPath(options.machineFolder(), name.getText(),
+                    String[] parts = value.split(",");
+                    String format = parts.length > 1 ? parts[1] : "VDI";
+                    File f = new File(StorageCheck.newDiskPath(options.machineFolder(), name.getText(), format,
                                                                p -> new File(p).exists(), plannedDisks()));
                     a = new Attachment(slot[0], slot[1], "HardDisk", f.getPath(), f.getName(), false, false, false,
-                                       Long.parseLong(value) * GB);
+                                       Long.parseLong(parts[0]) * GB, value.endsWith(",fixed"), "");
                 }
                 rebuildStorageTree(place(c, a));
             }
@@ -567,6 +597,40 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 replace(d, a.withFlags(a.nonRotational() ^ value.equals("ssd"), a.hotPluggable() ^ value.equals("hotplug"),
                                        a.tempEject() ^ value.equals("live")));
             }
+            case "attach" ->
+            {
+                StorageController c = controllerNamed(kv[0]);
+                int[] slot = freeSlot(c, "HardDisk");
+                if (slot == null)
+                    throw new IllegalArgumentException("no free slot on " + kv[0]);
+                rebuildStorageTree(place(c, new Attachment(slot[0], slot[1], "HardDisk", value,
+                                                           new File(value).getName())));
+            }
+            case "bus" -> changeBus(controllerNamed(kv[0]), value);
+            case "bw", "bwlimit", "bwdel" ->
+            {
+                BandwidthGroup g = bandwidth.stream().filter(x -> x.name().equals(kv[0])).findFirst().orElse(null);
+                String type = verb.equals("bw") ? value.split("/")[0] : g == null ? "" : g.type();
+                if (!verb.equals("bw") && g == null)
+                    throw new IllegalArgumentException("no bandwidth group " + kv[0]);
+                List<BandwidthGroup> mine = new ArrayList<>(bandwidth.stream().filter(x -> x.type().equals(type))
+                                                                     .toList());
+                switch (verb)
+                {
+                    case "bw" -> mine.add(new BandwidthGroup(kv[0], type,
+                                                             Long.parseLong(value.split("/")[1]) * BandwidthCheck.MB));
+                    case "bwlimit" -> mine.set(mine.indexOf(g), g.withLimit(Long.parseLong(value) * BandwidthCheck.MB));
+                    default -> mine.remove(g);
+                }
+                putBandwidthGroups(type, mine);
+                rebuildStorageTree(selectedStorage());
+            }
+            case "bwdisk" ->
+            {
+                Device d = deviceNamed(kv[0]);
+                replace(d, d.attachment().withBandwidthGroup(value));
+            }
+            case "bwnic" -> nics.get(Integer.parseInt(kv[0])).bandwidth().setValue(value.isEmpty() ? NO_GROUP : value);
             case "select" -> rebuildStorageTree(arg.contains("@") ? deviceNamed(arg) : controllerNamed(arg));
             default -> throw new IllegalArgumentException("unknown op " + op);
         }
@@ -650,7 +714,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 vrdeOn.isSelected(), vrdePorts.getText().strip(), vrdeAuth.getValue(), vrdeTimeout.getValue(),
                 vrdeMulti.isSelected());
         return new MachineSettings(general, system, display, ctrls, audio, network, usbType, List.copyOf(folders),
-                                   List.copyOf(usbFilters), serial, remote, collectRecording(), window.value());
+                                   List.copyOf(usbFilters), serial, remote, collectRecording(), window.value(),
+                                   List.copyOf(bandwidth));
     }
 
     private static MachineSettings.SerialPort collectSerial(SerialControls c)
@@ -699,9 +764,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
         String net = n.network().isEditable() ? n.network().getEditor().getText() : n.network().getValue();
         /* Main reports MACs as 12 upper-case hex digits; accept typed separators and keep that form. */
         String mac = n.mac().getText().strip().replace(":", "").replace("-", "").toUpperCase();
+        String group = n.bandwidth().getValue();
         return new Adapter(n.slot(), n.enabled().isSelected(), n.attachment().getValue(),
                            net == null ? "" : net.strip(), n.type().getValue(), mac, n.cable().isSelected(),
-                           n.promiscuous().getValue(), List.copyOf(n.rules()));
+                           n.promiscuous().getValue(), List.copyOf(n.rules()),
+                           group == null || group.equals(NO_GROUP) ? "" : group);
     }
 
     private void revalidate()
@@ -1057,10 +1124,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
             int[] slot = c == null ? null : freeSlot(c, "HardDisk");
             if (slot == null)
                 return;
-            File f = chooseMedium(getDialogPane().getScene().getWindow(), "HardDisk");
-            if (f != null)
-                rebuildStorageTree(place(c, new Attachment(slot[0], slot[1], "HardDisk", f.getAbsolutePath(),
-                                                           f.getName())));
+            pickMedium("HardDisk", m -> rebuildStorageTree(place(c, new Attachment(slot[0], slot[1], "HardDisk",
+                                                                                     m.location(), m.name()))));
         });
         remove.setOnAction(e -> removeStorage(selectedStorage()));
         addController.setDisable(!full());
@@ -1126,8 +1191,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
             ComboBox<String> promiscuous = choice(PROMISC_POLICIES, PROMISC, a.promiscuous());
             promiscuous.setTooltip(new Tooltip("Whether the guest can see traffic meant for other machines"));
             ObservableList<PortForward> rules = FXCollections.observableArrayList(a.portForwards());
+            ComboBox<String> group = new ComboBox<>();
+            group.setTooltip(new Tooltip("A bandwidth group limits how fast the adapters in it send, together"));
+            fillGroups(group, BandwidthCheck.NETWORK, a.bandwidthGroup());
             NicControls n = new NicControls(a.slot(), enabled, attachment, network, type, mac, cable, promiscuous,
-                                            rules);
+                                            rules, group);
             nics.add(n);
 
             Label networkLabel = new Label("Name");
@@ -1166,6 +1234,13 @@ final class SettingsDialog extends Dialog<MachineSettings>
             forwardingRow.setAlignment(Pos.CENTER_LEFT);
             row(g, 6, "Promiscuous mode", promiscuous);
             row(g, 7, "", forwardingRow);
+            Button groups = new Button("Groups…");
+            groups.setOnAction(e -> editBandwidthGroups(BandwidthCheck.NETWORK));
+            groups.setDisable(options.access() == SettingsOptions.Access.READ_ONLY);
+            group.setDisable(!full());
+            HBox groupRow = new HBox(6, group, groups);
+            groupRow.setAlignment(Pos.CENTER_LEFT);
+            row(g, 8, "Bandwidth group", groupRow);
             Runnable advanced = () ->
             {
                 String kind = attachment.getValue() == null ? "Null" : attachment.getValue();
@@ -1831,6 +1906,22 @@ final class SettingsDialog extends Dialog<MachineSettings>
         revalidate();
     }
 
+    /** Moves c to another bus, as the Qt editor does: its devices keep their slots where they can. */
+    private void changeBus(StorageController c, String busName)
+    {
+        SettingsOptions.Bus bus = options.buses().get(busName);
+        List<Attachment> moved = bus == null ? null : StorageCheck.moveTo(List.copyOf(c.devices()), bus);
+        if (moved == null)
+            return;
+        c.rebus(busName, bus.controllerTypes().get(0), StorageCheck.portsFor(moved, bus));
+        /* A type that cannot hot-plug takes the flag off its devices. */
+        c.devices().setAll(moved.stream().map(a -> a.hotPluggable() && !canHotPlug(c, a.type())
+                                                   ? a.withFlags(a.nonRotational(), false, a.tempEject()) : a)
+                                .toList());
+        rebuildStorageTree(c);
+        revalidate();
+    }
+
     private void addDrive(String type)
     {
         StorageController c = controllerOf(selectedStorage());
@@ -1938,6 +2029,24 @@ final class SettingsDialog extends Dialog<MachineSettings>
         ports.setDisable(bus == null || bus.minPorts() == bus.maxPorts());
         CheckBox cache = new CheckBox("Use host I/O cache");
         cache.setSelected(base.hostIoCache());
+        ComboBox<String> busChoice = new ComboBox<>();
+        for (String b : BUS_ORDER)
+        {
+            SettingsOptions.Bus other = options.buses().get(b);
+            if (b.equals(base.bus())
+                || other != null && canAddController(b) && StorageCheck.fits(List.copyOf(c.devices()), other))
+                busChoice.getItems().add(b);
+        }
+        busChoice.setValue(base.bus());
+        busChoice.setMaxWidth(Double.MAX_VALUE);
+        busChoice.setTooltip(new Tooltip("Only the buses that can hold all of this controller's devices are listed"));
+        busChoice.setDisable(!full() || busChoice.getItems().size() < 2);
+        /* Later: the tree is rebuilt, and this form with it, while the list is still closing. */
+        busChoice.valueProperty().addListener((o, was, now) ->
+        {
+            if (now != null && !now.equals(base.bus()))
+                Platform.runLater(() -> changeBus(c, now));
+        });
         Runnable apply = () ->
         {
             c.edit(ctrlName.getText(), type.getValue(), ports.getValue(), cache.isSelected());
@@ -1955,11 +2064,15 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
         GridPane g = form();
         row(g, 0, "Name", ctrlName);
-        row(g, 1, "Type", type);
-        row(g, 2, "Ports", withNote(ports, bus == null ? "" : "up to " + bus.maxPorts()));
-        row(g, 3, "", cache);
-        String about = base.bus() + " bus · " + c.devices().size() + (c.devices().size() == 1 ? " device" : " devices")
-                       + (base.isNew() ? " · added when you save" : "");
+        row(g, 1, "Bus", busChoice);
+        row(g, 2, "Type", type);
+        row(g, 3, "Ports", withNote(ports, bus == null ? "" : "up to " + bus.maxPorts()));
+        row(g, 4, "", cache);
+        boolean rebused = !base.isNew() && original.storage().stream()
+                .anyMatch(o -> o.name().equals(base.originalName()) && !o.bus().equals(base.bus()));
+        String about = c.devices().size() + (c.devices().size() == 1 ? " device" : " devices")
+                       + (base.isNew() ? " · added when you save"
+                          : rebused ? " · made anew on this bus when you save" : "");
         Label info = muted(about);
         info.setWrapText(true);
         g.setDisable(!full());
@@ -1995,11 +2108,15 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
         GridPane g = form();
         row(g, 0, "Slot", slot);
-        String medium = a.isNewDisk() ? "New " + gigabytes(a.newDiskBytes() / (1024 * 1024)) + " VDI, made on save"
+        String medium = a.isNewDisk() ? "New " + gigabytes(a.newDiskBytes() / (1024 * 1024)) + " "
+                                        + StorageCheck.formatOf(a.mediumLocation())
+                                        + (a.newDiskFixed() ? ", pre-allocated" : "") + ", made on save"
                         : a.mediumLocation().isEmpty() ? "Empty" : a.mediumName().isEmpty()
                                                                    ? new File(a.mediumLocation()).getName()
                                                                    : a.mediumName();
-        row(g, 1, a.type().equals("HardDisk") ? "Disk" : "Medium", new Label(medium));
+        Label mediumLabel = new Label(medium);
+        mediumLabel.setWrapText(true);
+        row(g, 1, a.type().equals("HardDisk") ? "Disk" : "Medium", mediumLabel);
         int r = 2;
         if (!a.type().equals("HardDisk"))
         {
@@ -2010,14 +2127,17 @@ final class SettingsDialog extends Dialog<MachineSettings>
             /* Main mounts and unmounts media on a running machine too, but not with a saved state. */
             choose.setDisable(!(full() || running()));
             eject.setDisable(a.mediumLocation().isEmpty() || !(full() || running()));
-            choose.setOnAction(e ->
-            {
-                File f = chooseMedium(getDialogPane().getScene().getWindow(), a.type());
-                if (f != null)
-                    replace(d, a.withMedium(f.getAbsolutePath(), f.getName()));
-            });
+            choose.setOnAction(e -> pickMedium(a.type(), m -> replace(d, a.withMedium(m.location(), m.name()))));
             eject.setOnAction(e -> replace(d, a.withMedium("", "")));
             row(g, r++, "", new HBox(6, choose, eject));
+        }
+        else if (full())
+        {
+            /* Another disk in the same slot: detached and attached when saved, the old one's file kept. */
+            Button choose = new Button("Other Disk…", Icons.of(Material2OutlinedAL.INSERT_DRIVE_FILE));
+            choose.getStyleClass().add(Styles.SMALL);
+            choose.setOnAction(e -> pickMedium("HardDisk", m -> replace(d, a.withMedium(m.location(), m.name()))));
+            row(g, r++, "", choose);
         }
         if (!a.mediumLocation().isEmpty())
         {
@@ -2045,7 +2165,37 @@ final class SettingsDialog extends Dialog<MachineSettings>
             row(g, r++, "", live);
         }
         if (canHotPlug(d.controller(), a.type()))
-            row(g, r, "", hotPlug);
+            row(g, r++, "", hotPlug);
+        if (a.type().equals("HardDisk"))
+        {
+            ComboBox<String> group = new ComboBox<>();
+            fillGroups(group, BandwidthCheck.DISK, a.bandwidthGroup());
+            group.setTooltip(new Tooltip("A bandwidth group limits how fast the disks in it read and write, together"));
+            group.setDisable(!full());
+            group.valueProperty().addListener((o, was, now) ->
+            {
+                String name = now == null || now.equals(NO_GROUP) ? "" : now;
+                if (!name.equals(a.bandwidthGroup()))
+                    Platform.runLater(() -> replace(d, a.withBandwidthGroup(name)));
+            });
+            /* An icon only: the form column is narrow, and the group's name needs the room. */
+            Button groups = new Button("", Icons.of(Material2OutlinedMZ.TUNE));
+            groups.setTooltip(new Tooltip("Disk bandwidth groups…"));
+            groups.setAccessibleText("Disk bandwidth groups");
+            groups.getStyleClass().add(Styles.BUTTON_ICON);
+            groups.setDisable(options.access() == SettingsOptions.Access.READ_ONLY);
+            groups.setOnAction(e ->
+            {
+                editBandwidthGroups(BandwidthCheck.DISK);
+                rebuildStorageTree(new Device(d.controller(), d.controller().devices().stream()
+                        .filter(x -> x.sameSlot(a) && x.type().equals(a.type())).findFirst().orElse(a)));
+            });
+            group.setMaxWidth(Double.MAX_VALUE);
+            HBox.setHgrow(group, Priority.ALWAYS);
+            HBox groupRow = new HBox(6, group, groups);
+            groupRow.setAlignment(Pos.CENTER_LEFT);
+            row(g, r, "Bandwidth", groupRow);
+        }
         Runnable apply = () -> replace(d, a.withFlags(ssd.isSelected(), hotPlug.isSelected(), live.isSelected()));
         for (CheckBox cb : new CheckBox[] { ssd, live, hotPlug })
             cb.selectedProperty().addListener(o -> apply.run());
@@ -2061,6 +2211,13 @@ final class SettingsDialog extends Dialog<MachineSettings>
         Set<String> planned = plannedDisks();
         TextField location = new TextField(StorageCheck.newDiskPath(options.machineFolder(), name.getText(),
                                                                     p -> new File(p).exists(), planned));
+        ComboBox<String> format = choice(StorageCheck.DISK_FORMATS, DISK_FORMATS, "VDI");
+        CheckBox fixed = new CheckBox("Pre-allocate full size");
+        fixed.setTooltip(new Tooltip("The file takes its full size on the host at once, which takes a while to "
+                                     + "write; the guest's writes can then be a little faster"));
+        /* The file's extension says the format, as in the Qt wizard. */
+        format.valueProperty().addListener((o, was, now) ->
+                location.setText(StorageCheck.withFormat(location.getText().strip(), now)));
         location.setPrefColumnCount(32);
         Button browse = new Button("Browse…");
         browse.setOnAction(e ->
@@ -2071,11 +2228,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
             if (now.getParentFile() != null && now.getParentFile().isDirectory())
                 chooser.setInitialDirectory(now.getParentFile());
             chooser.setInitialFileName(now.getName());
-            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("VDI disk images", "*.vdi"));
+            String ext = StorageCheck.extension(format.getValue());
+            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(format.getValue() + " disk images",
+                                                                              "*" + ext));
             File f = chooser.showSaveDialog(dlg.getDialogPane().getScene().getWindow());
             if (f != null)
-                location.setText(f.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".vdi")
-                                 ? f.getAbsolutePath() : f.getAbsolutePath() + ".vdi");
+                location.setText(StorageCheck.withFormat(f.getAbsolutePath(), format.getValue()));
         });
         OsTypeInfo os = osType.getValue();
         long recommended = os == null ? 0 : os.recommendedHddBytes();
@@ -2089,11 +2247,18 @@ final class SettingsDialog extends Dialog<MachineSettings>
         HBox pathRow = new HBox(6, location, browse);
         HBox.setHgrow(location, Priority.ALWAYS);
         row(g, 0, "File", pathRow);
-        row(g, 1, "Size", withNote(size, "GB"));
-        Label about = muted("A dynamically allocated VDI: the file grows as the guest writes to it, up to this size.");
+        row(g, 1, "Format", format);
+        row(g, 2, "Size", withNote(size, "GB"));
+        row(g, 3, "", fixed);
+        Label about = muted("");
+        about.textProperty().bind(javafx.beans.binding.Bindings.when(fixed.selectedProperty())
+                .then("The file takes the full size now. Making it takes as long as writing that much, "
+                      + "while the settings are saved.")
+                .otherwise("Dynamically allocated: the file grows as the guest writes to it, up to this size."));
         about.setWrapText(true);
-        row(g, 2, "", about);
-        row(g, 3, "", problem);
+        about.setMinHeight(Region.USE_PREF_SIZE);
+        row(g, 4, "", about);
+        row(g, 5, "", problem);
         dlg.getDialogPane().setContent(g);
         dlg.getDialogPane().setPrefWidth(560);
         ButtonType ok = new ButtonType("Add", ButtonBar.ButtonData.OK_DONE);
@@ -2101,14 +2266,20 @@ final class SettingsDialog extends Dialog<MachineSettings>
         Runnable check = () ->
         {
             String path = location.getText().strip();
+            String ext = StorageCheck.extension(format.getValue());
             String text = !new File(path).isAbsolute() ? "Give the full path of the new file."
-                          : !path.toLowerCase(java.util.Locale.ROOT).endsWith(".vdi") ? "The file name must end in .vdi."
+                          : !StorageCheck.formatOf(path).equals(format.getValue())
+                            ? "The file name must end in " + ext + " for a " + format.getValue() + "."
                           : new File(path).exists() ? "That file already exists."
-                          : planned.contains(path) ? "Another new disk already uses that file." : "";
+                          : planned.contains(path) ? "Another new disk already uses that file."
+                          : format.getValue().equals("VHD") && size.getValue() * GB > StorageCheck.MAX_VHD_BYTES
+                            ? "A VHD can be at most 2040 GB." : "";
             problem.setText(text);
             dlg.getDialogPane().lookupButton(ok).setDisable(!text.isEmpty());
         };
         location.textProperty().addListener(o -> check.run());
+        format.valueProperty().addListener(o -> check.run());
+        size.valueProperty().addListener(o -> check.run());
         check.run();
         dlg.setResultConverter(b ->
         {
@@ -2116,7 +2287,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 return null;
             File f = new File(location.getText().strip());
             return new Attachment(slot[0], slot[1], "HardDisk", f.getPath(), f.getName(), false, false, false,
-                                  size.getValue() * GB);
+                                  size.getValue() * GB, fixed.isSelected(), "");
         });
         return dlg.showAndWait();
     }
@@ -2130,6 +2301,277 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 if (a.isNewDisk())
                     out.add(a.mediumLocation());
         return out;
+    }
+
+    /** Sets the media the picker lists; without it, only files can be chosen. */
+    void setMediaSource(Function<String, CompletableFuture<List<MediumChoice>>> source)
+    {
+        mediaSource = source;
+    }
+
+    /**
+     * Lets the user choose a medium for a device of this type, as the Qt
+     * GUI's medium selector: the host's drives and the images VirtualBox
+     * knows, or a file. Hard disks that this dialog has attached already
+     * are left out. then gets the choice; nothing happens on Cancel.
+     */
+    private void pickMedium(String type, java.util.function.Consumer<MediumChoice> then)
+    {
+        Window owner = getDialogPane().getScene().getWindow();
+        if (mediaSource == null)
+        {
+            File f = chooseMedium(owner, type);
+            if (f != null)
+                then.accept(new MediumChoice(f.getAbsolutePath(), f.getName(), false));
+            return;
+        }
+        Set<String> inUse = new java.util.HashSet<>();
+        if (type.equals("HardDisk"))
+            for (StorageController c : storage)
+                for (Attachment a : c.devices())
+                    if (a.type().equals("HardDisk"))
+                        inUse.add(a.mediumLocation());
+
+        Dialog<MediumChoice> dlg = new Dialog<>();
+        dlg.initOwner(owner);
+        dlg.setTitle(switch (type)
+        {
+            case "DVD" -> "Choose an Optical Disk";
+            case "Floppy" -> "Choose a Floppy Disk";
+            default -> "Choose a Hard Disk";
+        });
+        ObservableList<MediumChoice> all = FXCollections.observableArrayList();
+        javafx.collections.transformation.FilteredList<MediumChoice> shown = new javafx.collections.transformation
+                .FilteredList<>(all);
+        TableView<MediumChoice> table = new TableView<>(shown);
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        table.setPlaceholder(muted("Reading the media VirtualBox knows…"));
+        table.getColumns().add(column("Name", 200, MediumChoice::name));
+        table.getColumns().add(column("Size", 90, m -> m.hostDrive() ? "Host drive" : size(m.size())));
+        table.getColumns().add(column("Format", 70, MediumChoice::format));
+        table.getColumns().add(column("Location", 330, m -> m.hostDrive() ? "" : m.location()));
+        table.setPrefHeight(320);
+        atlantafx.base.controls.CustomTextField search = new atlantafx.base.controls.CustomTextField();
+        search.setPromptText("Search by name or location");
+        search.setLeft(Icons.of(Material2OutlinedMZ.SEARCH));
+        search.textProperty().subscribe(t ->
+        {
+            String q = t == null ? "" : t.strip().toLowerCase(Locale.ROOT);
+            shown.setPredicate(m -> q.isEmpty() || m.name().toLowerCase(Locale.ROOT).contains(q)
+                                    || m.location().toLowerCase(Locale.ROOT).contains(q));
+        });
+        Label note = muted(type.equals("HardDisk")
+                           ? "Disks in use by another machine, or by a snapshot, are not listed."
+                           : "Images VirtualBox knows whose file is there.");
+        VBox box = new VBox(8, search, table, note);
+        VBox.setVgrow(table, Priority.ALWAYS);
+        box.setPrefSize(740, 380);
+        box.setMinWidth(740); /* Without it the dialog opens 600 wide. */
+        dlg.getDialogPane().setContent(box);
+        dlg.setResizable(true);
+
+        ButtonType choose = new ButtonType("Choose", ButtonBar.ButtonData.OK_DONE);
+        ButtonType file = new ButtonType("Add File…", ButtonBar.ButtonData.LEFT);
+        dlg.getDialogPane().getButtonTypes().setAll(file, choose, ButtonType.CANCEL);
+        Node chooseButton = dlg.getDialogPane().lookupButton(choose);
+        chooseButton.disableProperty().bind(table.getSelectionModel().selectedItemProperty().isNull());
+        /* Add File… asks for the file at once, and the dialog ends with it. */
+        Button fileButton = (Button) dlg.getDialogPane().lookupButton(file);
+        fileButton.addEventFilter(javafx.event.ActionEvent.ACTION, e ->
+        {
+            e.consume();
+            File f = chooseMedium(dlg.getDialogPane().getScene().getWindow(), type);
+            if (f != null)
+            {
+                dlg.setResult(new MediumChoice(f.getAbsolutePath(), f.getName(), false));
+                dlg.close();
+            }
+        });
+        table.setOnMouseClicked(e ->
+        {
+            if (e.getClickCount() == 2 && table.getSelectionModel().getSelectedItem() != null)
+            {
+                dlg.setResult(table.getSelectionModel().getSelectedItem());
+                dlg.close();
+            }
+        });
+        dlg.setResultConverter(b -> b == choose ? table.getSelectionModel().getSelectedItem() : null);
+
+        mediaSource.apply(type).whenCompleteAsync((list, err) ->
+        {
+            if (err != null)
+            {
+                table.setPlaceholder(muted("The media could not be read: " + ManagerView.describe(err)));
+                return;
+            }
+            all.setAll(list.stream().filter(m -> !inUse.contains(m.location())).toList());
+            table.setPlaceholder(muted("No " + (type.equals("HardDisk") ? "free disks" : "images")
+                                       + ". Add one from a file."));
+        }, Platform::runLater);
+        Platform.runLater(search::requestFocus);
+        dlg.showAndWait().ifPresent(then);
+    }
+
+    private static String size(long bytes)
+    {
+        if (bytes <= 0)
+            return "";
+        if (bytes >= GB)
+            return String.format("%.1f GB", bytes / (double) GB);
+        return Math.max(1, bytes / (1024 * 1024)) + " MB";
+    }
+
+    /** Fills a group choice with NO_GROUP and the groups of this type, and selects current. */
+    private void fillGroups(ComboBox<String> box, String type, String current)
+    {
+        List<String> items = new ArrayList<>();
+        items.add(NO_GROUP);
+        items.addAll(BandwidthCheck.namesOf(bandwidth, type));
+        if (!current.isEmpty() && !items.contains(current))
+            items.add(current);
+        box.getItems().setAll(items);
+        box.setValue(current.isEmpty() ? NO_GROUP : current);
+    }
+
+    /**
+     * The bandwidth groups of one type: a table with their limits, which
+     * change in any state, and while the machine is off Add and Remove. OK
+     * puts them back; disks and adapters in a removed group leave it.
+     */
+    private void editBandwidthGroups(String type)
+    {
+        bandwidthDialog(type).showAndWait();
+    }
+
+    Dialog<ButtonType> bandwidthDialog(String type)
+    {
+        boolean disk = type.equals(BandwidthCheck.DISK);
+        Dialog<ButtonType> d = new Dialog<>();
+        d.initOwner(getDialogPane().getScene().getWindow());
+        d.setTitle(disk ? "Disk Bandwidth Groups" : "Network Bandwidth Groups");
+        ObservableList<BandwidthGroup> work = FXCollections.observableArrayList(
+                bandwidth.stream().filter(g -> g.type().equals(type)).toList());
+        Map<String, Integer> uses = BandwidthCheck.uses(collect().storage(), collect().network());
+        TableView<BandwidthGroup> table = new TableView<>(work);
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        Label empty = muted(disk ? "No groups. A group limits how fast the disks in it read and write, together."
+                                 : "No groups. A group limits how fast the adapters in it send, together.");
+        empty.setWrapText(true);
+        empty.setMaxWidth(400);
+        empty.setTextAlignment(javafx.scene.text.TextAlignment.CENTER);
+        table.setPlaceholder(empty);
+        table.getColumns().add(column("Name", 180, BandwidthGroup::name));
+        table.getColumns().add(column("Limit", 110, BandwidthCheck::describe));
+        table.getColumns().add(column("Used by", 120, g ->
+        {
+            int n = uses.getOrDefault(g.name(), 0);
+            String what = disk ? (n == 1 ? " disk" : " disks") : (n == 1 ? " adapter" : " adapters");
+            return n == 0 ? "Nothing" : n + what;
+        }));
+        table.setPrefHeight(200);
+
+        /* Limits in MB/s; for a network group 0 is no limit, a disk group needs at least 1. */
+        Spinner<Integer> limit = intSpinner(disk ? 1 : 0, 100_000, disk ? 20 : 10, 1);
+        limit.setPrefWidth(110);
+        Label limitLabel = new Label("Limit");
+        HBox limitRow = new HBox(8, limitLabel, withNote(limit, disk ? "MB/s" : "MB/s  (0: no limit)"));
+        limitRow.setAlignment(Pos.CENTER_LEFT);
+        limitRow.disableProperty().bind(table.getSelectionModel().selectedItemProperty().isNull());
+        table.getSelectionModel().selectedItemProperty().subscribe(g ->
+        {
+            if (g != null)
+                limit.getValueFactory().setValue((int) Math.min(100_000, g.maxBytesPerSec() / BandwidthCheck.MB));
+        });
+        limit.valueProperty().addListener((o, was, now) ->
+        {
+            BandwidthGroup g = table.getSelectionModel().getSelectedItem();
+            if (g != null && now != null && g.maxBytesPerSec() != now * BandwidthCheck.MB)
+            {
+                int i = work.indexOf(g);
+                work.set(i, g.withLimit(now * BandwidthCheck.MB));
+                table.getSelectionModel().select(i);
+            }
+        });
+
+        TextField newName = new TextField();
+        newName.setPromptText("Name of a new group");
+        newName.setPrefColumnCount(18);
+        Button add = new Button("Add", Icons.of(Material2OutlinedAL.ADD));
+        Button remove = new Button("Remove", Icons.of(Material2OutlinedAL.DELETE));
+        Label problem = new Label();
+        problem.getStyleClass().add(Styles.DANGER);
+        problem.setWrapText(true);
+        Runnable checkName = () ->
+        {
+            List<BandwidthGroup> others = new ArrayList<>(work);
+            /* Names are shared between disk and network groups. */
+            bandwidth.stream().filter(g -> !g.type().equals(type)).forEach(others::add);
+            String bad = newName.getText().isEmpty() ? "" : BandwidthCheck.nameProblem(newName.getText(), type, others);
+            problem.setText(bad);
+            add.setDisable(newName.getText().isEmpty() || !bad.isEmpty()
+                           || !disk && work.size() >= BandwidthCheck.MAX_NETWORK_GROUPS);
+        };
+        newName.textProperty().addListener(o -> checkName.run());
+        work.addListener((javafx.collections.ListChangeListener<BandwidthGroup>) c -> checkName.run());
+        checkName.run();
+        add.setOnAction(e ->
+        {
+            work.add(new BandwidthGroup(newName.getText(), type, (disk ? 20L : 10L) * BandwidthCheck.MB));
+            table.getSelectionModel().selectLast();
+            newName.clear();
+        });
+        newName.setOnAction(e ->
+        {
+            if (!add.isDisabled())
+                add.fire();
+        });
+        remove.disableProperty().bind(table.getSelectionModel().selectedItemProperty().isNull());
+        remove.setOnAction(e -> work.remove(table.getSelectionModel().getSelectedItem()));
+        HBox addRow = new HBox(8, newName, add, new Spacer(), remove);
+        addRow.setAlignment(Pos.CENTER_LEFT);
+        /* Main adds and removes groups only while the machine is off; limits change in any state. */
+        addRow.setDisable(!full());
+        Label note = muted(full() ? "Removing a group takes its " + (disk ? "disks" : "adapters") + " out of it."
+                                  : "While the machine " + (running() ? "runs" : "is saved")
+                                    + ", only the limits can change, and a running machine follows them at once.");
+        note.setWrapText(true);
+        note.setMinHeight(Region.USE_PREF_SIZE);
+        VBox box = new VBox(10, table, limitRow, addRow, problem, note);
+        d.getDialogPane().setContent(box);
+        d.getDialogPane().setPrefWidth(520);
+        d.getDialogPane().getButtonTypes().setAll(ButtonType.OK, ButtonType.CANCEL);
+        if (!work.isEmpty())
+            table.getSelectionModel().selectFirst();
+        d.setResultConverter(b ->
+        {
+            if (b == ButtonType.OK)
+                putBandwidthGroups(type, work);
+            return b;
+        });
+        return d;
+    }
+
+    /** Replaces the groups of type with groups; what was in a group that went leaves it. */
+    private void putBandwidthGroups(String type, List<BandwidthGroup> groups)
+    {
+        List<BandwidthGroup> now = new ArrayList<>(bandwidth.stream().filter(g -> !g.type().equals(type)).toList());
+        now.addAll(groups);
+        now.sort(Comparator.comparing(BandwidthGroup::name));
+        Set<String> names = new java.util.HashSet<>(BandwidthCheck.namesOf(now, type));
+        bandwidth.setAll(now);
+        if (type.equals(BandwidthCheck.DISK))
+            for (StorageController c : storage)
+                for (Attachment a : List.copyOf(c.devices()))
+                    if (!a.bandwidthGroup().isEmpty() && !names.contains(a.bandwidthGroup()))
+                        c.devices().set(c.devices().indexOf(a), a.withBandwidthGroup(""));
+        for (NicControls n : nics)
+        {
+            String current = n.bandwidth().getValue();
+            fillGroups(n.bandwidth(), BandwidthCheck.NETWORK,
+                       current == null || current.equals(NO_GROUP) || !names.contains(current)
+                       && type.equals(BandwidthCheck.NETWORK) ? "" : current);
+        }
+        revalidate();
     }
 
     private static File chooseFile(Window owner, String title, String what, String... patterns)

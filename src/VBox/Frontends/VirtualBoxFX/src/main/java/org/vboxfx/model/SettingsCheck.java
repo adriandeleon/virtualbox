@@ -76,6 +76,7 @@ public final class SettingsCheck
             out.add("Display: the " + d.controller() + " controller does not support 3D acceleration.");
 
         out.addAll(StorageCheck.problems(s.storage(), o.buses(), path -> new File(path).exists()));
+        out.addAll(BandwidthCheck.problems(s.bandwidthGroups(), s.storage(), s.network()));
 
         for (MachineSettings.Adapter n : s.network())
         {
@@ -367,7 +368,12 @@ public final class SettingsCheck
                 || !n0.mac().equalsIgnoreCase(n1.mac()))
                 out.add("Network: adapter " + (n1.slot() + 1) + "'s on/off, type and MAC address "
                         + only("powered off"));
+            else if (!n0.bandwidthGroup().equals(n1.bandwidthGroup()))
+                out.add("Network: adapter " + (n1.slot() + 1) + "'s bandwidth group " + only("powered off"));
         }
+        /* Main changes a limit in any state, and a running machine follows it at once. */
+        if (!BandwidthCheck.onlyLimits(before.bandwidthGroups(), after.bandwidthGroups()))
+            out.add("Bandwidth groups can be added and removed only while the machine is powered off.");
 
         if (!before.usbController().equals(after.usbController()))
             out.add("USB: the controller " + only("powered off"));

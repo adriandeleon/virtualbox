@@ -459,4 +459,29 @@ class SettingsCheckTest
         assertEquals(List.of("The machine's settings cannot be changed now."),
                      SettingsCheck.lockedChanges(v, other, SettingsOptions.Access.READ_ONLY, Map.of()));
     }
+
+    @Test
+    void onlyBandwidthLimitsChangeWhileTheMachineRuns()
+    {
+        MachineSettings.BandwidthGroup g = new MachineSettings.BandwidthGroup("slow", "Disk", 20L << 20);
+        MachineSettings v = valid().withBandwidthGroups(List.of(g));
+        MachineSettings faster = v.withBandwidthGroups(List.of(g.withLimit(40L << 20)));
+        for (SettingsOptions.Access a : List.of(SettingsOptions.Access.RUNNING, SettingsOptions.Access.SAVED))
+        {
+            assertEquals(List.of(), SettingsCheck.lockedChanges(v, faster, a, Map.of()));
+            assertEquals(List.of("Bandwidth groups can be added and removed only while the machine is powered off."),
+                         SettingsCheck.lockedChanges(v, valid(), a, Map.of()));
+        }
+        Adapter n = v.network().get(0);
+        MachineSettings grouped = v.withNetwork(List.of(new Adapter(n.slot(), n.enabled(), n.attachment(),
+                                                                    n.networkName(), n.adapterType(), n.mac(),
+                                                                    n.cableConnected(), n.promiscuous(),
+                                                                    n.portForwards(), "slow"),
+                                                        v.network().get(1)));
+        assertEquals(List.of("Network: adapter 1's bandwidth group can be changed only while the machine is "
+                             + "powered off."),
+                     SettingsCheck.lockedChanges(v, grouped, SettingsOptions.Access.RUNNING, Map.of()));
+        /* A network adapter in a disk group. */
+        assertEquals(1, SettingsCheck.problems(grouped, OPTIONS, Set.of()).size());
+    }
 }

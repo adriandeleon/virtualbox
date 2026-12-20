@@ -1077,8 +1077,10 @@ public final class ManagerView extends BorderPane
         CompletableFuture<List<OsTypeInfo>> types = client.guestOsTypes();
         return CompletableFuture.allOf(options, settings, types).thenApplyAsync(v ->
         {
-            return new SettingsDialog(getScene().getWindow(), settings.join(), options.join(), types.join(),
-                                      otherNames(id));
+            SettingsDialog d = new SettingsDialog(getScene().getWindow(), settings.join(), options.join(),
+                                                  types.join(), otherNames(id));
+            d.setMediaSource(type -> client.mediumChoices(type, id));
+            return d;
         }, Platform::runLater);
     }
 

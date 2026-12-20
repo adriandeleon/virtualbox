@@ -26,6 +26,12 @@ public final class StorageCheck
     /** The smallest new disk the Qt wizard allows. */
     public static final long MIN_DISK_BYTES = 4L * 1024 * 1024;
 
+    /** The formats a new disk can have, as in the Qt wizard; the file extension says which. */
+    public static final List<String> DISK_FORMATS = List.of("VDI", "VMDK", "VHD");
+
+    /** The largest VHD: the format's own limit, which VirtualBox's backend keeps to (2040 GB). */
+    public static final long MAX_VHD_BYTES = 2040L * 1024 * 1024 * 1024;
+
     /** The Qt editor's name for a new controller of each type (UIStorageSettingsEditor). */
     private static final Map<String, String> TEMPLATES = Map.ofEntries(
             Map.entry("PIIX3", "PIIX3"), Map.entry("PIIX4", "PIIX4"), Map.entry("ICH6", "ICH6"),
@@ -82,15 +88,95 @@ public final class StorageCheck
     /** A file name for a new disk in folder: "NAME.vdi", or "NAME_1.vdi" … when taken on disk or in the dialog. */
     public static String newDiskPath(String folder, String machineName, Predicate<String> exists, Set<String> taken)
     {
+        return newDiskPath(folder, machineName, "VDI", exists, taken);
+    }
+
+    /** As newDiskPath, for a disk in format (one of DISK_FORMATS). */
+    public static String newDiskPath(String folder, String machineName, String format, Predicate<String> exists,
+                                     Set<String> taken)
+    {
         String base = machineName.replaceAll("[\\\\/:*?\"<>|]", "_").strip();
         if (base.isEmpty())
             base = "disk";
         for (int i = 0; ; i++)
         {
-            String path = new File(folder, base + (i == 0 ? "" : "_" + i) + ".vdi").getPath();
+            String path = new File(folder, base + (i == 0 ? "" : "_" + i) + extension(format)).getPath();
             if (!exists.test(path) && !taken.contains(path))
                 return path;
         }
+    }
+
+    /** The file extension of a disk format: ".vdi", ".vmdk" or ".vhd". */
+    public static String extension(String format)
+    {
+        return "." + format.toLowerCase(Locale.ROOT);
+    }
+
+    /** The format a file's extension names, or "" if it is none of DISK_FORMATS. */
+    public static String formatOf(String path)
+    {
+        String lower = path.toLowerCase(Locale.ROOT);
+        return DISK_FORMATS.stream().filter(f -> lower.endsWith(extension(f))).findFirst().orElse("");
+    }
+
+    /** path with the extension of format in place of a disk format's extension, or added. */
+    public static String withFormat(String path, String format)
+    {
+        String now = formatOf(path);
+        String base = now.isEmpty() ? path : path.substring(0, path.length() - extension(now).length());
+        return base + extension(format);
+    }
+
+    /**
+     * Whether bus can hold all of devices: each type, and enough slots.
+     * Main has no way to change a controller's bus, so the dialog makes a new
+     * one (as the Qt GUI does) and moves the devices.
+     */
+    public static boolean fits(List<Attachment> devices, Bus bus)
+    {
+        return devices.stream().allMatch(a -> bus.deviceTypes().contains(a.type()))
+               && devices.size() <= bus.maxPorts() * bus.devicesPerPort();
+    }
+
+    /**
+     * The devices, each on a slot of bus: where it is if that slot exists
+     * there and no device before it took it, else on the first free one,
+     * in the order they are in. null if they do not fit.
+     */
+    public static List<Attachment> moveTo(List<Attachment> devices, Bus bus)
+    {
+        if (!fits(devices, bus))
+            return null;
+        List<int[]> slots = slots(bus);
+        Set<String> taken = new HashSet<>();
+        List<Attachment> keep = new ArrayList<>();
+        for (Attachment a : devices)
+            if (a.port() < bus.maxPorts() && a.device() < bus.devicesPerPort()
+                && taken.add(a.port() + ":" + a.device()))
+                keep.add(a);
+        List<Attachment> out = new ArrayList<>();
+        for (Attachment a : devices)
+        {
+            if (keep.contains(a))
+            {
+                out.add(a);
+                continue;
+            }
+            for (int[] s : slots)
+                if (taken.add(s[0] + ":" + s[1]))
+                {
+                    out.add(a.withSlot(s[0], s[1]));
+                    break;
+                }
+        }
+        return out;
+    }
+
+    /** The port count a controller on bus needs for devices: at least its minimum, enough for the last. */
+    public static long portsFor(List<Attachment> devices, Bus bus)
+    {
+        long need = devices.stream().mapToLong(a -> a.port() + 1L).max().orElse(0);
+        return Math.min(bus.maxPorts(), Math.max(Math.max(1, bus.minPorts()), need));
     }
 
     /**
@@ -150,8 +236,11 @@ public final class StorageCheck
                     else if (exists.test(a.mediumLocation()))
                         out.add("Storage: " + new File(a.mediumLocation()).getName()
                                 + " already exists; choose another name for the new disk.");
-                    if (!a.mediumLocation().toLowerCase(Locale.ROOT).endsWith(".vdi"))
-                        out.add("Storage: a new disk is a VDI file; its name must end in .vdi.");
+                    String format = formatOf(a.mediumLocation());
+                    if (format.isEmpty())
+                        out.add("Storage: a new disk's name must end in .vdi, .vmdk or .vhd, for its format.");
+                    else if (format.equals("VHD") && a.newDiskBytes() > MAX_VHD_BYTES)
+                        out.add("Storage: a VHD can be at most 2040 GB (" + where + ").");
                     newDisks.add(a.mediumLocation());
                 }
             }

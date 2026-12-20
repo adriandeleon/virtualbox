@@ -202,13 +202,34 @@ launches the existing Qt `VirtualBoxVM` window via
   - Checked as in Qt, plus Main's bus limits: names given and different,
     devices within the ports and of a type the bus takes, a disk chosen for
     every hard disk slot, no disk attached twice, new disk files free and
-    named `.vdi`.
+    named for their format.
   - Saved in the order Main needs: removed controllers go first, devices
     that moved are detached, renames go through a temporary name (so two
     controllers can swap names), then controllers are configured and added,
     new disks created, devices attached and their flags set. If Main
     refuses anything, the session's changes are discarded and the disks
     this save created are deleted.
+  - *Bus* (Phase 22): a controller can move to another bus, as in Qt. The
+    list has only the buses that take all its devices and can have one more
+    controller. Devices keep their slot where it exists on the new bus and
+    take the first free one otherwise; the type becomes the bus's first, and
+    the ports grow to fit. On save the controller is removed and made anew.
+  - *New Disk…* (Phase 22) also asks for the format, VDI, VMDK or VHD, and
+    whether to pre-allocate the full size. The file name's extension follows
+    the format; a VHD can be at most 2040 GB.
+  - *Existing Disk…*, *Other Disk…* and a drive's *Choose…* (Phase 22) open a
+    list of what VirtualBox knows, as Qt's medium selector does: the host's
+    drives, then images with their size and format, searchable. Disks that
+    another machine or a snapshot uses are left out, and so are disks already
+    in this dialog. *Add File…* still takes any file.
+  - *Bandwidth* (Phase 22): a hard disk can be put in a bandwidth group, and
+    so can a network adapter (*Network*, *Bandwidth group*). *Groups…* lists
+    the machine's groups of that kind, with their limit in MB/s and what uses
+    them. Groups are added and removed only while the machine is off (Main's
+    rule). Removing one takes its disks or adapters out of it. Limits can be
+    changed in any state, and a running machine follows them at once. A disk
+    group needs at least 1 MB/s; a network group's 0 means no limit. The Qt
+    GUI has no editor for these; VBoxManage `bandwidthctl` does the same.
 - **Settings of a running or saved machine** (Phase 10): the dialog opens
   with a note saying what can change, and enables only what Main changes
   in that state (`Machine::i_checkStateDependency` and the setters' own
@@ -480,7 +501,7 @@ Options (Maven properties passed through to the app):
 | `vboxfx.snapshotOva` | *(empty)* | also render the Import dialog for this appliance (nothing is imported) |
 | `vboxfx.snapshotDrop` | *(empty)* | `NAME=GROUP`: also move machine NAME into GROUP as a drop would. **This changes the machine**: for test machines only |
 | `vboxfx.snapshotIso` | *(empty)* | also render the New VM dialog with this installer ISO (nothing is created) |
-| `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB`, `dvd:CTRL`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
+| `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB[,FORMAT][,fixed]`, `dvd:CTRL`, `attach:CTRL=FILE`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `bus:CTRL=BUS`, `bw:GROUP=Disk\|Network/MB`, `bwlimit:GROUP=MB`, `bwdel:GROUP`, `bwdisk:DEV=GROUP`, `bwnic:SLOT=GROUP`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
 | `vboxfx.snapshotGroups` | *(empty)* | `op;op;…`, each run through the manager's own code and captured as `-groups-N.png`: `search:TEXT`, `sort:/PATH`, `rename:/PATH=NAME`, `ungroup:/PATH`. **All but search change machines or the stored layout**: for test machines only |
 | `vboxfx.snapshotPick` | *(empty)* | select the snapshot of this NAME in the Snapshots tab: capture its details as `-snapshot-details.png` and the Clone dialog from it as `-snapshot-clone.png` (nothing is cloned) |
 | `vboxfx.snapshotActions` | *(empty)* | `MACHINE\|op;op;…`: only presses these machine actions, captures `-action-N.png` after each (questions are captured and answered with yes), then exits: `start`, `show`, `headless`, `detachable`, `pause`, `resume`, `reset`, `save`, `discard`, `poweroff`, `folder`, `move:FOLDER`, `add:FILE`, `menu` and `menubar` (the context and Machine menus), `edit:KIND` (a quick edit as from its link, e.g. `edit:MEMORY`, `edit:DRIVE/CONTROLLER/PORT/DEVICE`, `edit:NETWORK/SLOT`), `tab:N`, `wait:MS`, `activity` and `overview` (print what the VM Activity tab and the overview show). **Starts, stops and moves the machine**: for test machines only |
@@ -567,6 +588,34 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 22 (2026-12-20), on three machines made by VBoxManage (64 MB each): one
+with an IDE and a SATA controller, one with a disk in a disk group and an
+adapter in a network group, and one with a disk another machine cannot use,
+plus two free disks and an ISO VirtualBox knows. Same sandbox as Phase 21, the
+app driven with real mouse and keyboard input and by
+`vboxfx.snapshotStorage`. The results were read back with `VBoxManage
+showvminfo`, `showmediuminfo`, `bandwidthctl` and the `.vbox` files:
+
+| Check | Result |
+|---|---|
+| IDE with a disk and a drive moved to SCSI | An LsiLogic controller with 16 ports, the disk on port 0 and the drive on port 1 |
+| The bus list | Without SCSI once the machine has one SCSI controller; with IDE once none is left |
+| SATA with two disks moved to PCIe, and by script to VirtioSCSI | NVMe or virtio-scsi with both disks; *Optical* is off on NVMe |
+| *New Disk…*: VMDK, 1 GB, pre-allocated; by script a VHD | A fixed VMDK (`-flat.vmdk` of 1 GiB); a dynamic VHD; the file name follows the format |
+| *Existing Disk…* | Lists the two free disks with their size, not the one another machine uses nor this machine's own; the chosen one is attached |
+| A drive's *Choose…* | Lists the ISO; it is mounted on save |
+| Disk and network groups: added, a duplicate name, assigned, saved | Stored with their limits (5 and 2 MiB/s); the disk and the adapter are in them; a duplicate is refused |
+| A network group of 0 MB/s | Stored as no limit |
+| A group in use removed | Gone from Main; its disk is in no group |
+| Running: the group choice, *Groups…*, a limit raised from 20 to 40 MB/s | The choice and Add are off; Main has 40 MiB/s while it runs |
+| Settings opened and saved without a change | `settings round trip unchanged` |
+| Light | Nothing cut off |
+| `mvn test` | 133 tests pass (8 new) |
+
+Not tested: whether a running machine's disks really slow to the new limit (its
+log shows only the limit it started with), a host's own drives in the list
+(the sandbox has none), the dark theme, Windows and macOS hosts.
 
 Phase 21 (2026-12-20), on two machines made by VBoxManage (64 MB each), one
 run three times and one never started. Same sandbox as Phase 20, the app driven
@@ -1151,9 +1200,7 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - `finalize()`-based cleanup in the bridge will break once the JDK removes
   finalization; it needs `Cleaner` or explicit release before that.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
-- Settings not yet: changing a controller's bus (Qt can), a new disk's
-  format or fixed size, choosing a disk from the media list rather than
-  a file, host drives (passthrough), bandwidth groups, disk encryption,
+- Settings not yet: host drives (passthrough), disk encryption,
   resetting secure boot's keys to the defaults (Qt can), the keyboard
   device, paravirtualization debug options, a serial port's UART type, a USB filter's
   masked interfaces, recording limits (time, size) and per-screen
