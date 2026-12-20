@@ -2027,7 +2027,6 @@ void SessionMachine::i_takeSnapshotHandler(TakeSnapshotTask &task)
          * variants do the entire work. This ensures that the state is in sync
          * with the VM process (in particular the VM execution state).
          */
-        bool fNeedClientMachineStateUpdate = false;
         if (   mData->mMachineState == MachineState_LiveSnapshotting
             || mData->mMachineState == MachineState_OnlineSnapshotting
             || mData->mMachineState == MachineState_Snapshotting)
@@ -2036,30 +2035,44 @@ void SessionMachine::i_takeSnapshotHandler(TakeSnapshotTask &task)
                 i_setMachineState(task.m_machineStateBackup); /**************** 4 Machine::i_saveStateSettings*/
             else
             {
+                /* The VM process must not be called while owning the lock.  When the guest
+                 * powers itself off, Console::i_vmstateChangeCallback() waits for our lock
+                 * while owning the console lock, which the calls below need. */
+                alock.release();
+
                 MachineState_T enmMachineState = MachineState_Null;
                 HRESULT hrc2 = task.m_pDirectControl->COMGETTER(NominalState)(&enmMachineState);
-                if (FAILED(hrc2) || enmMachineState == MachineState_Null)
+                if (SUCCEEDED(hrc2))
                 {
-                    AssertMsgFailed(("state=%s\n", ::stringifyMachineState(enmMachineState)));
-                    // pure nonsense, try to continue somehow
-                    enmMachineState = MachineState_Aborted;
-                }
-                if (enmMachineState == MachineState_Paused)
-                {
-                    if (fSuspendedBySave)
+                    if (enmMachineState == MachineState_Paused)
                     {
-                        alock.release();
-                        hrc2 = task.m_pDirectControl->ResumeWithReason(Reason_Snapshot);
-                        alock.acquire();
-                        if (SUCCEEDED(hrc2))
+                        if (   !fSuspendedBySave
+                            || SUCCEEDED(task.m_pDirectControl->ResumeWithReason(Reason_Snapshot)))
                             enmMachineState = task.m_machineStateBackup;
                     }
-                    else
+                    /* The VM process does the state change itself when the VM is powering off. */
+                    else if (   enmMachineState == MachineState_Stopping
+                             || enmMachineState == MachineState_PoweredOff)
                         enmMachineState = task.m_machineStateBackup;
+
+                    /* Update the client first, so that any later state change there finds it in
+                     * the right state and makes it to us after this one. */
+                    if (enmMachineState != MachineState_Null)
+                        task.m_pDirectControl->UpdateMachineState(enmMachineState);
                 }
-                if (enmMachineState != mData->mMachineState)
+
+                alock.acquire();
+
+                /* Don't overwrite what the VM process did in the meantime, like Stopping. */
+                if (   mData->mMachineState == MachineState_LiveSnapshotting
+                    || mData->mMachineState == MachineState_OnlineSnapshotting)
                 {
-                    fNeedClientMachineStateUpdate = true;
+                    if (FAILED(hrc2) || enmMachineState == MachineState_Null)
+                    {
+                        AssertMsgFailed(("hrc2=%Rhrc state=%s\n", hrc2, ::stringifyMachineState(enmMachineState)));
+                        // pure nonsense, try to continue somehow
+                        enmMachineState = MachineState_Aborted;
+                    }
                     i_setMachineState(enmMachineState);
                 }
             }
@@ -2080,9 +2093,6 @@ void SessionMachine::i_takeSnapshotHandler(TakeSnapshotTask &task)
         }
         LogFlowThisFunc(("local mMachineState=%s remote mMachineState=%s\n",
                          ::stringifyMachineState(mData->mMachineState), ::stringifyMachineState(enmMachineState)));
-
-        if (fNeedClientMachineStateUpdate)
-            i_updateMachineStateOnClient();
     }
 
     task.m_pProgress->i_notifyComplete(hrc);
