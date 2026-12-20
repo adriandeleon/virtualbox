@@ -1618,6 +1618,10 @@ private:
 
     ConsoleTaskData mConsoleTaskData;
 
+    /** Progress object of the last SaveStateTask, NULL if there was none.
+     * #uninit() waits for its completion, see there for the reason. */
+    ComObjPtr<Progress> mSaveStateProgress;
+
     /** client token for this machine */
     ClientToken *mClientToken;
 

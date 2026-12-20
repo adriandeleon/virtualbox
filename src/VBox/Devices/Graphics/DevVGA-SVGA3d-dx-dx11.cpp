@@ -329,7 +329,8 @@ typedef struct DXBOUNDINDEXBUFFER
  *   - allocate a large dynamic buffer
  *   - update the buffer with constant data in SetSingleConstantBuffer using MAP_NO_OVERWRITE
  *   - use xSSetConstantBuffers1 with offset in setupPipeline
- *   - keep track of current offFree and when the buffer is full issue a query and get a new buffer
+ *   - keep track of current offFree and when the buffer is full get a new buffer
+ *   - issue a query for a full buffer after a draw, when no constant buffer slot uses the buffer anymore
  *   - when query finishes the buffer can be reused
  */
 
@@ -341,6 +342,7 @@ typedef struct DXCONSTANTBUFFERSTATE
     ID3D11Buffer *apConstantBuffer[SVGA3D_DX_MAX_CONSTBUFFERS];
     UINT           aFirstConstant[SVGA3D_DX_MAX_CONSTBUFFERS];
     UINT           aNumConstants[SVGA3D_DX_MAX_CONSTBUFFERS];
+    DXUPLOADBUFFER *apUploadBuffer[SVGA3D_DX_MAX_CONSTBUFFERS]; /* The owners of apConstantBuffer elements. */
 } DXCONSTANTBUFFERSTATE;
 
 /* 8 * maximum constant buffer size (4096 * 16) */
@@ -6521,6 +6523,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetSingleConstantBuffer(PVGASTATECC pThis
     if (sid == SVGA3D_INVALID_ID)
     {
         /* Clear the constant buffer slot. */
+        dxUploadBufferBind(&pCb->apUploadBuffer[slot], NULL);
         pCb->apConstantBuffer[slot] = NULL;
         pCb->aFirstConstant[slot] = 0;
         pCb->aNumConstants[slot] = 0; /* <- this marks slot as empty. */
@@ -6584,6 +6587,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetSingleConstantBuffer(PVGASTATECC pThis
         vmsvga3dSurfaceUnmap(pThisCC, &image, &map, /* fWritten = */ false);
         AssertReturn(SUCCEEDED(hr), VERR_NO_MEMORY);
 
+        dxUploadBufferBind(&pCb->apUploadBuffer[slot], pUploadBuffer);
         pCb->apConstantBuffer[slot] = pUploadBuffer->pUploadBuffer;
         pCb->aFirstConstant[slot] = pUploadBuffer->offFree / 16;
         pCb->aNumConstants[slot] = cbConstantAligned / 16;

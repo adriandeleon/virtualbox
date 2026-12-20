@@ -359,6 +359,11 @@ void NvramStore::uninit()
 HRESULT NvramStore::getNonVolatileStorageFile(com::Utf8Str &aNonVolatileStorageFile)
 {
 #ifndef VBOX_COM_INPROC
+    /* Keep the machine from being uninitialized while we use it. This must be
+     * done before locking it, as it waits for us with the lock held. */
+    AutoCaller machineCaller(m->pParent);
+    if (FAILED(machineCaller.hrc())) return machineCaller.hrc();
+
     Utf8Str strTmp;
     {
         AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
