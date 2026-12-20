@@ -524,7 +524,7 @@ HRESULT MachineMoveVM::init()
 
     /* save all VM data */
     m_pMachine->i_setModified(Machine::IsModified_MachineData);
-    hrc = m_pMachine->SaveSettings();
+    hrc = m_pMachine->i_saveAllSettings(true /* fMoveTask */);
     if (FAILED(hrc))
         return hrc;
 
@@ -603,12 +603,27 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
         if (FAILED(hrc))
         {
             taskMoveVM->m_result = hrc;
+            machine->i_moveDone();
             if (!taskMoveVM->m_pProgress.isNull())
                 taskMoveVM->m_pProgress->i_notifyComplete(taskMoveVM->m_result);
             return;
         }
         strTargetFolder.append(Utf8Str(bstrMachineName));
     }
+
+    /* What the rollback has to restore besides the files. */
+    Utf8Str strOrgConfigFile;
+    Utf8Str strOrgConfigFileFull;
+    Utf8Str strOrgStateFilePath;
+    Utf8Str strOrgNVRAMFile;
+    {
+        AutoReadLock alock(machine COMMA_LOCKVAL_SRC_POS);
+        strOrgConfigFile     = machine->mData->m_strConfigFile;
+        strOrgConfigFileFull = machine->mData->m_strConfigFileFull;
+        strOrgStateFilePath  = machine->mSSData->strStateFilePath;
+    }
+    strOrgNVRAMFile = machine->mNvramStore->i_getNonVolatileStorageFile();
+    bool fFilePathsUpdated = false;  /* Set once the paths of the state and NVRAM files were changed. */
 
     RTCList<Utf8Str> newFiles;       /* All extra created files (save states, ...) */
     RTCList<Utf8Str> originalFiles;  /* All original files except images */
@@ -651,6 +666,8 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
      * - update global settings
      */
 
+    Utf8Str strTrgSnapshotFolder; /* The absolute name of the target snapshot folder, empty until known. */
+
     try
     {
         /* Move all disks */
@@ -663,7 +680,6 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
         settings::MachineConfigFile *machineConfFile = machineData->pMachineConfigFile;
 
         /* Copy all save state files. */
-        Utf8Str strTrgSnapshotFolder;
         {
             /* When the current snapshot folder is absolute we reset it to the
              * default relative folder. */
@@ -702,8 +718,7 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
                 if (FAILED(hrc))
                     throw hrc;
 
-                int vrc = RTFileCopyEx(sft.strFile.c_str(), strTrgSaveState.c_str(), 0,
-                                       MachineMoveVM::copyFileProgress, &taskMoveVM->m_pProgress);
+                int vrc = taskMoveVM->copyFile(sft.strFile, strTrgSaveState, newFiles);
                 if (RT_FAILURE(vrc))
                     throw machine->setErrorBoth(VBOX_E_IPRT_ERROR, vrc,
                                                 tr("Could not copy state file '%s' to '%s' (%Rrc)"),
@@ -711,8 +726,6 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
                                                 strTrgSaveState.c_str(),
                                                 vrc);
 
-                /* save new file in case of restoring */
-                newFiles.append(strTrgSaveState);
                 /* save original file for deletion in the end */
                 originalFiles.append(sft.strFile);
                 ++itState;
@@ -732,8 +745,7 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
                 if (FAILED(hrc))
                     throw hrc;
 
-                int vrc = RTFileCopyEx(sft.strFile.c_str(), strTrgNVRAM.c_str(), 0,
-                                       MachineMoveVM::copyFileProgress, &taskMoveVM->m_pProgress);
+                int vrc = taskMoveVM->copyFile(sft.strFile, strTrgNVRAM, newFiles);
                 if (RT_FAILURE(vrc))
                     throw machine->setErrorBoth(VBOX_E_IPRT_ERROR, vrc,
                                                 tr("Could not copy NVRAM file '%s' to '%s' (%Rrc)"),
@@ -741,8 +753,6 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
                                                 strTrgNVRAM.c_str(),
                                                 vrc);
 
-                /* save new file in case of restoring */
-                newFiles.append(strTrgNVRAM);
                 /* save original file for deletion in the end */
                 originalFiles.append(sft.strFile);
                 ++itNVRAM;
@@ -754,6 +764,7 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
          * very important step!
          */
         Log2(("Update state file path\n"));
+        fFilePathsUpdated = true;
         /** @todo r=klaus: this update is not necessarily matching what the
          * above code has set as the new folders, so it needs reimplementing */
         taskMoveVM->updatePathsToStateFiles(taskMoveVM->m_vmFolders[VBox_MachineFolder],
@@ -815,8 +826,7 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
                 throw hrc;
             strSettingsFilePath = bstr_settingsFilePath;
 
-            int vrc = RTFileCopyEx(strSettingsFilePath.c_str(), strTargetSettingsFilePath.c_str(), 0,
-                                   MachineMoveVM::copyFileProgress, &taskMoveVM->m_pProgress);
+            int vrc = taskMoveVM->copyFile(strSettingsFilePath, strTargetSettingsFilePath, newFiles);
             if (RT_FAILURE(vrc))
                 throw machine->setErrorBoth(VBOX_E_IPRT_ERROR, vrc,
                                             tr("Could not copy the setting file '%s' to '%s' (%Rrc)"),
@@ -827,8 +837,6 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
             Log2(("The setting file %s has been copied into the folder %s\n",
                   strSettingsFilePath.c_str(), strTargetSettingsFilePath.stripFilename().c_str()));
 
-            /* save new file in case of restoring */
-            newFiles.append(strTargetSettingsFilePath);
             /* save original file for deletion in the end */
             originalFiles.append(strSettingsFilePath);
 
@@ -880,8 +888,7 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
                         if (FAILED(hrc))
                             throw hrc;
 
-                        int vrc = RTFileCopyEx(strFullSourceFilePath.c_str(), strFullTargetFilePath.c_str(), 0,
-                                               MachineMoveVM::copyFileProgress, &taskMoveVM->m_pProgress);
+                        int vrc = taskMoveVM->copyFile(strFullSourceFilePath, strFullTargetFilePath, newFiles);
                         if (RT_FAILURE(vrc))
                             throw machine->setErrorBoth(VBOX_E_IPRT_ERROR, vrc,
                                                         tr("Could not copy log file '%s' to '%s' (%Rrc)"),
@@ -892,8 +899,6 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
                         Log2(("The log file %s has been copied into the folder %s\n", strFullSourceFilePath.c_str(),
                               strFullTargetFilePath.stripFilename().c_str()));
 
-                        /* save new file in case of restoring */
-                        newFiles.append(strFullTargetFilePath);
                         /* save original file for deletion in the end */
                         originalFiles.append(strFullSourceFilePath);
 
@@ -903,8 +908,14 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
             }
         }
 
+        /* Everything is at the new location. Canceling has to fail from here on, as
+         * otherwise the machine would be moved although the client believes that it
+         * isn't, and deleting the original files would stop halfway. */
+        if (FAILED(taskMoveVM->m_pProgress->NotifyPointOfNoReturn()))
+            throw E_FAIL; /* canceled, see the cleanup below */
+
         /* save all VM data */
-        hrc = machine->SaveSettings();
+        hrc = machine->i_saveAllSettings(true /* fMoveTask */);
         if (FAILED(hrc))
             throw hrc;
 
@@ -945,137 +956,147 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
     /* Cleanup on failure */
     if (FAILED(hrc))
     {
-        Machine::Data *machineData = machine->mData.data();
+        /* Keep the reason of the failure, as the calls below change the error info. */
+        ErrorInfoKeeper eik;
 
-        /* Restoring the original media */
+        /*
+         * Canceling isn't possible any more during the rollback. If that has already
+         * happened then the progress object can't be used for the rollback, because it
+         * refuses to start further operations, and waiting for another progress object
+         * through it would cancel that one too.
+         */
+        bool const fCanceled = FAILED(taskMoveVM->m_pProgress->NotifyPointOfNoReturn());
+
+        /*
+         * Undo as much as possible. A step which fails doesn't keep the others from
+         * being done, as the settings must match the actual location of the files.
+         */
+        HRESULT hrcRollback = S_OK; /* the first failure */
+        Utf8Str strRollbackError;
         try
         {
-            /*
-             * Fix the progress counter
-             * In instance, the whole "move vm" operation is failed on 5th step. But total count is 20.
-             * Where 20 = 2 * 10 operations, where 10 is the real number of operations. And this value was doubled
-             * earlier in the init() exactly for one reason - rollback operation. Because in this case we must do
-             * the same operations but in backward direction.
-             * Thus now we want to correct the progress counter from 5 to 15. Why?
-             * Because we should have evaluated the counter as "20/2 + (20/2 - 5)" = 15 or just "20 - 5" = 15
-             * And because the 5th step failed it shouldn't be counted.
-             * As result, we need to rollback 4 operations.
-             * Thus we start from "operation + 1" and finish when "i < operationCount - operation".
-             */
-
-            /** @todo r=vvp: Do we need to check each return result here? Looks excessively
-             *  and what to do with any failure here? We are already in the rollback action.
-             *  Throw only the important errors?
-             *  We MUST finish this action anyway to avoid garbage and get the original VM state. */
-            /* ! Apparently we should update the Progress object !*/
-            ULONG operationCount = 0;
-            hrc = taskMoveVM->m_pProgress->COMGETTER(OperationCount)(&operationCount);
-            if (FAILED(hrc))
-                throw hrc;
-            ULONG operation = 0;
-            hrc = taskMoveVM->m_pProgress->COMGETTER(Operation)(&operation);
-            if (FAILED(hrc))
-                throw hrc;
-            Bstr bstrOperationDescription;
-            hrc = taskMoveVM->m_pProgress->COMGETTER(OperationDescription)(bstrOperationDescription.asOutParam());
-            if (FAILED(hrc))
-                throw hrc;
-            Utf8Str strOperationDescription = bstrOperationDescription;
-            ULONG operationPercent = 0;
-            hrc = taskMoveVM->m_pProgress->COMGETTER(OperationPercent)(&operationPercent);
-            if (FAILED(hrc))
-                throw hrc;
-            Bstr bstrMachineName;
-            hrc = machine->COMGETTER(Name)(bstrMachineName.asOutParam());
-            if (FAILED(hrc))
-                throw hrc;
-
-            Log2(("Moving machine %s was failed on operation %s\n",
-                  Utf8Str(bstrMachineName.raw()).c_str(), Utf8Str(bstrOperationDescription.raw()).c_str()));
-
-            for (ULONG i = operation + 1; i < operationCount - operation; ++i)
-                taskMoveVM->m_pProgress->SetNextOperation(BstrFmt(tr("Skipping empty operation %d..."), i + 1).raw(), 1);
-
-            hrc = taskMoveVM->moveAllDisks(taskMoveVM->m_finalMediaMap);
-            if (FAILED(hrc))
-                throw hrc;
-
-            /* Revert original paths to the state files */
-            taskMoveVM->updatePathsToStateFiles(strTargetFolder,
-                                                taskMoveVM->m_vmFolders[VBox_MachineFolder]);
-
-            /* Revert original paths to the NVRAM files */
-            taskMoveVM->updatePathsToNVRAMFiles(strTargetFolder,
-                                                taskMoveVM->m_vmFolders[VBox_MachineFolder]);
-
-            /* Delete all created files. Here we update progress object */
-            hrc = taskMoveVM->deleteFiles(newFiles);
-            if (FAILED(hrc))
+            if (!fCanceled)
             {
-                Log2(("Rollback scenario: can't delete new created files. Check the destination folder.\n"));
-                throw hrc;
+                /*
+                 * Fix the progress counter
+                 * In instance, the whole "move vm" operation is failed on 5th step. But total count is 20.
+                 * Where 20 = 2 * 10 operations, where 10 is the real number of operations. And this value was doubled
+                 * earlier in the init() exactly for one reason - rollback operation. Because in this case we must do
+                 * the same operations but in backward direction.
+                 * Thus now we want to correct the progress counter from 5 to 15. Why?
+                 * Because we should have evaluated the counter as "20/2 + (20/2 - 5)" = 15 or just "20 - 5" = 15
+                 * And because the 5th step failed it shouldn't be counted.
+                 * As result, we need to rollback 4 operations.
+                 * Thus we start from "operation + 1" and finish when "i < operationCount - operation".
+                 */
+                ULONG operationCount = 0;
+                taskMoveVM->m_pProgress->COMGETTER(OperationCount)(&operationCount);
+                ULONG operation = 0;
+                taskMoveVM->m_pProgress->COMGETTER(Operation)(&operation);
+                Log2(("Moving the machine failed on operation %u of %u\n", operation, operationCount));
+
+                for (ULONG i = operation + 1; i < operationCount - operation; ++i)
+                    taskMoveVM->m_pProgress->SetNextOperation(BstrFmt(tr("Skipping empty operation %d..."), i + 1).raw(), 1);
             }
 
-            /* Delete destination folder */
+            /* Restore the original path of the settings file. This comes first, because
+             * moving the disks back saves the settings too. */
+            {
+                AutoWriteLock alock(machine COMMA_LOCKVAL_SRC_POS);
+                machine->mData->m_strConfigFileFull = strOrgConfigFileFull;
+                machine->mData->m_strConfigFile     = strOrgConfigFile;
+            }
+
+            /* Revert the paths of the state and NVRAM files, but only if they were changed,
+             * as paths outside of the target folder would be damaged. */
+            if (fFilePathsUpdated)
+            {
+                taskMoveVM->updatePathsToStateFiles(strTargetFolder, taskMoveVM->m_vmFolders[VBox_MachineFolder]);
+                taskMoveVM->updatePathsToNVRAMFiles(strTargetFolder, taskMoveVM->m_vmFolders[VBox_MachineFolder]);
+                {
+                    AutoWriteLock alock(machine COMMA_LOCKVAL_SRC_POS);
+                    machine->mSSData->strStateFilePath = strOrgStateFilePath;
+                }
+                machine->mNvramStore->i_updateNonVolatileStorageFile(strOrgNVRAMFile);
+            }
+
+            /* Move the disks back */
+            hrcRollback = taskMoveVM->restoreAllDisks(taskMoveVM->m_finalMediaMap, fCanceled);
+            if (FAILED(hrcRollback))
+                strRollbackError = ErrorInfo().getText();
+
+            /* Delete all created files */
+            HRESULT hrc2 = taskMoveVM->deleteFiles(newFiles);
+            if (FAILED(hrc2) && SUCCEEDED(hrcRollback))
+            {
+                hrcRollback = hrc2;
+                strRollbackError = ErrorInfo().getText();
+            }
+
+            /* Delete the destination folder and its subfolders. This does nothing if they
+             * aren't empty, i.e. contain anything which isn't part of the machine. */
+            Utf8Str const &strOrgSnapshotFolder = taskMoveVM->m_vmFolders[VBox_SnapshotFolder];
+            if (strOrgSnapshotFolder.isNotEmpty()) /* see moveAllDisks() */
+                RTDirRemove(Utf8StrFmt("%s%c%s", strTargetFolder.c_str(), RTPATH_DELIMITER,
+                                       RTPathFilename(strOrgSnapshotFolder.c_str())).c_str());
+            if (strTrgSnapshotFolder.isNotEmpty())
+                RTDirRemove(strTrgSnapshotFolder.c_str());
+            RTDirRemove(Utf8StrFmt("%s%cLogs", strTargetFolder.c_str(), RTPATH_DELIMITER).c_str());
             int vrc = RTDirRemove(strTargetFolder.c_str());
-            if (RT_FAILURE(vrc))
-            {
-                Log2(("Rollback scenario: can't delete new destination folder.\n"));
-                throw machine->setErrorVrc(vrc, tr("Rollback scenario: can't delete new destination folder."));
-            }
+            Log2(("Rollback scenario: deleting the destination folder: %Rrc\n", vrc)); RT_NOREF(vrc);
 
             /* save all VM data */
+            hrc2 = machine->i_saveAllSettings(true /* fMoveTask */);
+            if (FAILED(hrc2) && SUCCEEDED(hrcRollback))
             {
-                AutoWriteLock  srcLock(machine COMMA_LOCKVAL_SRC_POS);
-                srcLock.release();
-                hrc = machine->SaveSettings();
-                if (FAILED(hrc))
-                {
-                    Log2(("Rollback scenario: can't save machine settings.\n"));
-                    throw hrc;
-                }
-                srcLock.acquire();
-            }
-
-            /* Restore an original path to XML setting file */
-            {
-                Log2(("Rollback scenario: restoration of the original path to XML setting file\n"));
-                Utf8Str strOriginalSettingsFilePath = taskMoveVM->m_vmFolders[VBox_MachineFolder];
-                strOriginalSettingsFilePath.append(RTPATH_DELIMITER).append(Utf8Str(bstrMachineName)).append(".vbox");
-                machineData->m_strConfigFileFull = strOriginalSettingsFilePath;
-                machine->mParent->i_copyPathRelativeToConfig(strOriginalSettingsFilePath, machineData->m_strConfigFile);
+                hrcRollback = hrc2;
+                strRollbackError = ErrorInfo().getText();
             }
 
             /* Marks the global registry for uuid as modified */
-            {
-                AutoWriteLock  srcLock(machine COMMA_LOCKVAL_SRC_POS);
-                srcLock.release();
-                Guid uuid = machine->mParent->i_getGlobalRegistryId();
-                machine->mParent->i_markRegistryModified(uuid);
-                srcLock.acquire();
-            }
+            Guid uuid = machine->mParent->i_getGlobalRegistryId();
+            machine->mParent->i_markRegistryModified(uuid);
 
             /* save the global settings; for that we should hold only the VirtualBox lock */
             {
                 AutoWriteLock vboxLock(machine->mParent COMMA_LOCKVAL_SRC_POS);
-                hrc = machine->mParent->i_saveSettings();
-                if (FAILED(hrc))
-                {
-                    Log2(("Rollback scenario: can't save global settings.\n"));
-                    throw hrc;
-                }
+                hrc2 = machine->mParent->i_saveSettings();
             }
-        }
-        catch(HRESULT aRc)
-        {
-            hrc = aRc;
-            Log2(("Rollback scenario: restoration the original media failed. Machine can be corrupted.\n"));
+            if (FAILED(hrc2) && SUCCEEDED(hrcRollback))
+            {
+                hrcRollback = hrc2;
+                strRollbackError = ErrorInfo().getText();
+            }
         }
         catch (...)
         {
-            Log2(("Rollback scenario: restoration the original media failed. Machine can be corrupted.\n"));
-            hrc = VirtualBoxBase::handleUnexpectedExceptions(machine, RT_SRC_POS);
+            hrcRollback = VirtualBoxBase::handleUnexpectedExceptions(machine, RT_SRC_POS);
+            strRollbackError = ErrorInfo().getText();
         }
+
+        /*
+         * Report why the machine wasn't moved. A problem with the rollback is only
+         * added to that, it must not replace the reason.
+         */
+        if (FAILED(hrcRollback))
+            LogRel(("Moving the machine back to '%s' failed: %Rhrc %s\n",
+                    strOrgConfigFileFull.c_str(), hrcRollback, strRollbackError.c_str()));
+        if (fCanceled || FAILED(hrcRollback))
+        {
+            if (fCanceled)
+                taskMoveVM->m_result = E_FAIL;
+            Utf8Str strError = fCanceled ? Utf8Str(tr("Moving the virtual machine was canceled")) : Utf8Str(eik.getText());
+            if (FAILED(hrcRollback))
+            {
+                strError.append("\n");
+                strError.appendPrintf(tr("Moving the virtual machine back to its original folder failed: %s (%Rhrc)"),
+                                      strRollbackError.c_str(), hrcRollback);
+            }
+            eik.forget();
+            machine->setError(taskMoveVM->m_result, "%s", strError.c_str());
+        }
+        /* else: the destructor of eik restores the original error info */
+
         /* In case of failure the progress object on the other side (user side) get notification about operation
            completion but the operation percentage may not be set to 100% */
     }
@@ -1115,6 +1136,9 @@ void MachineMoveVM::i_MoveVMThreadTask(MachineMoveVM *task)
             RTDirRemove(taskMoveVM->m_vmFolders[VBox_MachineFolder].c_str());
     }
 
+    /* Before completing the progress object, as clients may go on at once then. */
+    machine->i_moveDone();
+
     if (!taskMoveVM->m_pProgress.isNull())
         taskMoveVM->m_pProgress->i_notifyComplete(taskMoveVM->m_result);
 
@@ -1144,30 +1168,19 @@ HRESULT MachineMoveVM::moveAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &lis
             hrc = pMedium->COMGETTER(Name)(bstrSrcName.asOutParam());
             if (FAILED(hrc)) throw hrc;
 
-            if (strTargetFolder.isNotEmpty())
-            {
-                strTargetImageName = strTargetFolder;
-                hrc = pMedium->COMGETTER(Location)(bstrLocation.asOutParam());
-                if (FAILED(hrc)) throw hrc;
-                strLocation = bstrLocation;
+            strTargetImageName = strTargetFolder;
+            hrc = pMedium->COMGETTER(Location)(bstrLocation.asOutParam());
+            if (FAILED(hrc)) throw hrc;
+            strLocation = bstrLocation;
 
-                if (mt.fSnapshot == true)
-                    strLocation.stripFilename().stripPath().append(RTPATH_DELIMITER).append(Utf8Str(bstrSrcName));
-                else
-                    strLocation.stripPath();
-
-                strTargetImageName.append(RTPATH_DELIMITER).append(strLocation);
-                hrc = m_pProgress->SetNextOperation(BstrFmt(tr("Moving medium '%ls' ..."), bstrSrcName.raw()).raw(), mt.uWeight);
-                if (FAILED(hrc)) throw hrc;
-            }
+            if (mt.fSnapshot == true)
+                strLocation.stripFilename().stripPath().append(RTPATH_DELIMITER).append(Utf8Str(bstrSrcName));
             else
-            {
-                strTargetImageName = mt.strBaseName;//Should contain full path to the image
-                hrc = m_pProgress->SetNextOperation(BstrFmt(tr("Moving medium '%ls' back..."), bstrSrcName.raw()).raw(), mt.uWeight);
-                if (FAILED(hrc)) throw hrc;
-            }
+                strLocation.stripPath();
 
-
+            strTargetImageName.append(RTPATH_DELIMITER).append(strLocation);
+            hrc = m_pProgress->SetNextOperation(BstrFmt(tr("Moving medium '%ls' ..."), bstrSrcName.raw()).raw(), mt.uWeight);
+            if (FAILED(hrc)) throw hrc;
 
             /* consistency: use \ if appropriate on the platform */
             RTPathChangeToDosSlashes(strTargetImageName.mutableRaw(), false);
@@ -1194,6 +1207,13 @@ HRESULT MachineMoveVM::moveAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &lis
                  */
                 /* Wait until the other process has finished. */
                 hrc = m_pProgress->WaitForOtherProgressCompletion(moveDiskProgress, 0 /* indefinite wait */);
+                if (FAILED(hrc))
+                {
+                    /* The above gives up early if it gets canceled at the wrong moment,
+                     * but the rollback must not start while the disk is being moved. */
+                    ErrorInfoKeeper eik;
+                    moveDiskProgress->WaitForCompletion(-1);
+                }
             }
 
             /*acquire the lock back*/
@@ -1222,6 +1242,98 @@ HRESULT MachineMoveVM::moveAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &lis
     }
 
     return hrc;
+}
+
+/**
+ * Moves the disks back to where they were before #moveAllDisks().
+ *
+ * Skips those which have not been moved, and continues if one can't be moved back.
+ *
+ * @returns COM status code of the first failure, with the error info set for it.
+ * @param   listOfDisks     The disks passed to #moveAllDisks().
+ * @param   fCanceled       Whether the progress object of the task was canceled
+ *                          and thus can't be used any more. If not, then it must
+ *                          not be possible to cancel it any more.
+ */
+HRESULT MachineMoveVM::restoreAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &listOfDisks, bool fCanceled)
+{
+    HRESULT hrcRet = S_OK;
+    ErrorInfoKeeper eikRet(true /* aIsNull */);
+
+    for (std::map<Utf8Str, MEDIUMTASKMOVE>::const_iterator it = listOfDisks.begin(); it != listOfDisks.end(); ++it)
+    {
+        ComPtr<IMedium> pMedium = it->second.pMedium;
+        Utf8Str const &strOrgLocation = it->second.strBaseName; /* the full path */
+
+        /* Ask the medium instead of relying on the result of moving it. If that is
+         * canceled too late, the disk has been moved but the progress object has failed. */
+        Bstr bstrLocation;
+        HRESULT hrc = pMedium->COMGETTER(Location)(bstrLocation.asOutParam());
+        if (SUCCEEDED(hrc))
+        {
+            if (RTPathCompare(Utf8Str(bstrLocation).c_str(), strOrgLocation.c_str()) == 0)
+                continue;
+
+            /* This does nothing if the progress object was canceled. */
+            m_pProgress->SetNextOperation(BstrFmt(tr("Moving medium '%s' back..."),
+                                                  RTPathFilename(strOrgLocation.c_str())).raw(),
+                                          it->second.uWeight);
+
+            ComPtr<IProgress> pMoveDiskProgress;
+            hrc = pMedium->MoveTo(Bstr(strOrgLocation).raw(), pMoveDiskProgress.asOutParam());
+            if (SUCCEEDED(hrc))
+            {
+                if (!fCanceled)
+                    hrc = m_pProgress->WaitForOtherProgressCompletion(pMoveDiskProgress, 0 /* indefinite wait */);
+                else
+                {
+                    /* Not through m_pProgress, as that would cancel this as well. */
+                    hrc = pMoveDiskProgress->WaitForCompletion(-1);
+                    LONG iRc = S_OK;
+                    if (SUCCEEDED(hrc))
+                        hrc = pMoveDiskProgress->COMGETTER(ResultCode)(&iRc);
+                    if (SUCCEEDED(hrc) && FAILED((HRESULT)iRc))
+                    {
+                        hrc = (HRESULT)iRc;
+                        m_pMachine->setError(ProgressErrorInfo(pMoveDiskProgress));
+                    }
+                }
+            }
+        }
+
+        if (FAILED(hrc))
+        {
+            LogRel(("Moving the medium '%ls' back to '%s' failed: %Rhrc\n", bstrLocation.raw(), strOrgLocation.c_str(), hrc));
+            if (SUCCEEDED(hrcRet))
+            {
+                hrcRet = hrc;
+                eikRet.fetch();
+            }
+        }
+    }
+
+    return hrcRet;
+}
+
+/**
+ * Copies a file, making sure that a partial copy does not stay behind.
+ *
+ * @returns VBox status code.
+ * @param   strSource   The file to copy.
+ * @param   strTarget   Where to copy it to.
+ * @param   newFiles    List which the target is added to on success, for deleting
+ *                      it when rolling back.
+ */
+int MachineMoveVM::copyFile(const Utf8Str &strSource, const Utf8Str &strTarget, RTCList<Utf8Str> &newFiles)
+{
+    /* RTFileCopyEx() neither replaces an existing file nor cleans up if it fails. */
+    bool const fExisted = RTFileExists(strTarget.c_str());
+    int const vrc = RTFileCopyEx(strSource.c_str(), strTarget.c_str(), 0, MachineMoveVM::copyFileProgress, &m_pProgress);
+    if (RT_SUCCESS(vrc))
+        newFiles.append(strTarget);
+    else if (!fExisted)
+        RTFileDelete(strTarget.c_str());
+    return vrc;
 }
 
 void MachineMoveVM::updatePathsToStateFiles(const Utf8Str &sourcePath, const Utf8Str &targetPath)
@@ -1334,24 +1446,33 @@ HRESULT MachineMoveVM::getFilesList(const Utf8Str &strRootFolder, fileList_t &fi
     return hrc;
 }
 
+/**
+ * Deletes files, continuing if one of them can't be deleted.
+ *
+ * @returns COM status code of the first failure, with the error info set for it.
+ * @param   listOfFiles     The files to delete.
+ */
 HRESULT MachineMoveVM::deleteFiles(const RTCList<Utf8Str> &listOfFiles)
 {
     HRESULT hrc = S_OK;
-    /* Delete all created files. */
+    ErrorInfoKeeper eik(true /* aIsNull */);
+
     for (size_t i = 0; i < listOfFiles.size(); ++i)
     {
         Log2(("Deleting file %s ...\n", listOfFiles.at(i).c_str()));
-        hrc = m_pProgress->SetNextOperation(BstrFmt(tr("Deleting file %s..."), listOfFiles.at(i).c_str()).raw(), 1);
-        if (FAILED(hrc)) return hrc;
+        /* This fails if the progress object was canceled, which must not keep the files from being deleted. */
+        m_pProgress->SetNextOperation(BstrFmt(tr("Deleting file %s..."), listOfFiles.at(i).c_str()).raw(), 1);
 
         int vrc = RTFileDelete(listOfFiles.at(i).c_str());
-        if (RT_FAILURE(vrc))
-            return m_pMachine->setErrorBoth(VBOX_E_IPRT_ERROR, vrc,
-                                            tr("Could not delete file '%s' (%Rrc)"),
-                                            listOfFiles.at(i).c_str(), vrc);
-
-        else
+        if (RT_SUCCESS(vrc))
             Log2(("File %s has been deleted\n", listOfFiles.at(i).c_str()));
+        else if (SUCCEEDED(hrc))
+        {
+            hrc = m_pMachine->setErrorBoth(VBOX_E_IPRT_ERROR, vrc,
+                                           tr("Could not delete file '%s' (%Rrc)"),
+                                           listOfFiles.at(i).c_str(), vrc);
+            eik.fetch();
+        }
     }
 
     return hrc;

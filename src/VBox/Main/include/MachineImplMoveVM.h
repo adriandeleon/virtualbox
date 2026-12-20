@@ -136,8 +136,9 @@ private:
     HRESULT deleteFiles(const RTCList<Utf8Str> &listOfFiles);
     void updatePathsToStateFiles(const Utf8Str &sourcePath, const Utf8Str &targetPath);
     void updatePathsToNVRAMFiles(const Utf8Str &sourcePath, const Utf8Str &targetPath);
-    HRESULT moveAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &listOfDisks, const Utf8Str &strTargetFolder = Utf8Str::Empty);
-    HRESULT restoreAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &listOfDisks);
+    HRESULT moveAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &listOfDisks, const Utf8Str &strTargetFolder);
+    HRESULT restoreAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &listOfDisks, bool fCanceled);
+    int copyFile(const Utf8Str &strSource, const Utf8Str &strTarget, RTCList<Utf8Str> &newFiles);
     HRESULT isMediumTypeSupportedForMoving(const ComPtr<IMedium> &pMedium);
 };
 

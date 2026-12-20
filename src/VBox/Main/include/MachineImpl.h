@@ -98,6 +98,7 @@ class USBDeviceFilters;
 class Snapshot;
 class SharedFolder;
 class HostUSBDevice;
+class MachineMoveVM;
 class StorageController;
 class SessionMachine;
 #ifdef VBOX_WITH_UNATTENDED
@@ -202,6 +203,14 @@ public:
         uint32_t            mMachineStateDeps;
         RTSEMEVENTMULTI     mMachineStateDepsSem;
         uint32_t            mMachineStateChangePending;
+
+        /** Set while #moveTo() or the task started by it is moving the machine.
+         * As moving doesn't change the machine state, this is what keeps
+         * conflicting operations from being started, see #i_checkNotMoving(). */
+        bool                mfMoving;
+        /** Number of running tasks which clone the machine or a snapshot of it.
+         * The machine can't be moved meanwhile, as they access its files. */
+        uint32_t            mcCloneTasks;
 
         BOOL                mCurrentStateModified;
         /** Guest properties have been modified and need saving since the
@@ -710,11 +719,16 @@ public:
 
     static HRESULT i_setErrorStatic(HRESULT aResultCode, const char *pcszMsg, ...);
 
+    HRESULT i_checkNotMoving();
+    void i_moveDone();
+    void i_cloneDone();
+    HRESULT i_saveAllSettings(bool fMoveTask);
+
 protected:
 
     class ClientToken;
 
-    HRESULT i_checkStateDependency(StateDependency aDepType);
+    HRESULT i_checkStateDependency(StateDependency aDepType, bool fMoveTask = false);
 
     Machine *i_getMachine();
 
@@ -1417,6 +1431,8 @@ public:
 #else /* VBOX_WITH_GENERIC_SESSION_WATCHER */
     IToken *i_getToken();
 #endif /* VBOX_WITH_GENERIC_SESSION_WATCHER */
+    HRESULT i_startMoveTask(MachineMoveVM *aTask, const ComObjPtr<Progress> &aProgress);
+
     // getClientToken must be only used by callers who can guarantee that
     // the object cannot be deleted in the mean time, i.e. have a caller/lock.
     ClientToken *i_getClientToken();
@@ -1623,6 +1639,16 @@ private:
      * #uninit() waits for its completion, see there for the reason. One is
      * enough, as the machine state allows only one such task at a time. */
     ComObjPtr<Progress> mSaveSettingsTaskProgress;
+
+    /** Progress objects of the tasks moving the machine, see #i_startMoveTask().
+     * #uninit() waits for these as well. Data::mfMoving prevents moves from
+     * overlapping each other or the above tasks, but it is reset shortly before
+     * the progress object completes. */
+    std::list<ComObjPtr<Progress> > mMoveTaskProgresses;
+
+    /** Set by #uninit() once it has waited for all tasks, to prevent new move
+     * tasks from being started. */
+    bool mfUninitPending;
 
     /** client token for this machine */
     ClientToken *mClientToken;
