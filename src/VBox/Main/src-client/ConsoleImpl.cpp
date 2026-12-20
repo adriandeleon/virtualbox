@@ -506,6 +506,8 @@ Console::Console()
 #ifdef VBOX_WITH_DRAG_AND_DROP
     , m_hHgcmSvcExtDragAndDrop(NULL)
 #endif
+    , mSaveStateCancelLock(LOCKCLASS_LISTOFOTHEROBJECTS /* must be higher than LOCKCLASS_OTHEROBJECT */)
+    , mfSaveStateCancelable(false)
 {
     RT_ZERO(maLedSets);
     RT_ZERO(maLedTypes);
@@ -2445,6 +2447,11 @@ HRESULT Console::powerDown(ComPtr<IProgress> &aProgress)
                                    Bstr("PowerOff").raw(), Bstr("RDONLYGUEST").raw());
         mMachine->SaveSettings();
         alock.acquire();
+
+        /* The VM may have powered itself off while we weren't owning the lock. */
+        if (   mMachineState == MachineState_Stopping
+            || !Global::IsOnline(mMachineState))
+            return setError(VBOX_E_INVALID_VM_STATE, tr("The virtual machine is being powered down"));
     }
 #endif
 
@@ -7649,6 +7656,10 @@ HRESULT Console::i_saveState(Reason_T aReason, const ComPtr<IProgress> &aProgres
 
             mpVmm2UserMethods->pISnapshot = aSnapshot;
             mptrCancelableProgress = aProgress;
+            {
+                AutoWriteLock cancelLock(mSaveStateCancelLock COMMA_LOCKVAL_SRC_POS);
+                mfSaveStateCancelable = true;
+            }
 
             SsmStream ssmStream(this, ptrVM.vtable(), m_pKeyStore, bstrStateKeyId, bstrStateKeyStore);
             int vrc = ssmStream.create(aStateFilePath.c_str());
@@ -7683,6 +7694,11 @@ HRESULT Console::i_saveState(Reason_T aReason, const ComPtr<IProgress> &aProgres
                 }
             }
 
+            {
+                /* Must be done before giving up ptrVM, see i_cancelSaveState(). */
+                AutoWriteLock cancelLock(mSaveStateCancelLock COMMA_LOCKVAL_SRC_POS);
+                mfSaveStateCancelable = false;
+            }
             mpVmm2UserMethods->pISnapshot = NULL;
             mptrCancelableProgress.setNull();
             if (RT_SUCCESS(vrc))
@@ -7730,7 +7746,13 @@ HRESULT Console::i_saveState(Reason_T aReason, const ComPtr<IProgress> &aProgres
 /**
  * Internal entry point for cancelling a VM save state.
  *
- * @note Locks this object for writing.
+ * This is called by the cancelation callback of the progress object, i.e. while
+ * VBoxSVC owns the lock of that object.  When it is Console::powerDown() which
+ * cancels the operation, that method waits for us while owning the console lock.
+ * So, waiting for the console lock here (SafeVMPtr does that too) would be a
+ * deadlock.
+ *
+ * @note Does not lock this object, only mSaveStateCancelLock.
  */
 HRESULT Console::i_cancelSaveState()
 {
@@ -7739,16 +7761,13 @@ HRESULT Console::i_cancelSaveState()
     AutoCaller autoCaller(this);
     if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
-    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
-
-    /* Get the VM handle. */
-    SafeVMPtr ptrVM(this);
-    HRESULT hrc = ptrVM.hrc();
-    if (SUCCEEDED(hrc))
-        ptrVM.vtable()->pfnSSMR3Cancel(ptrVM.rawUVM());
+    /* i_saveState() keeps the VM handle valid until it has cleared the flag. */
+    AutoWriteLock cancelLock(mSaveStateCancelLock COMMA_LOCKVAL_SRC_POS);
+    if (mfSaveStateCancelable)
+        mpVMM->pfnSSMR3Cancel(mpUVM);
 
     LogFlowFuncLeave();
-    return hrc;
+    return S_OK;
 }
 
 #ifdef VBOX_WITH_AUDIO_RECORDING
@@ -7880,6 +7899,12 @@ HRESULT Console::i_updateMachineState(MachineState_T aMachineState)
     AssertComRCReturnRC(autoCaller.hrc());
 
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+    /* Powering down may have started (or finished) while the server was ending a
+     * snapshot operation, see SessionMachine::i_takeSnapshotHandler(). */
+    if (   mMachineState == MachineState_Stopping
+        || mMachineState == MachineState_PoweredOff)
+        return S_OK;
 
     AssertReturn(   mMachineState == MachineState_Saving
                  || mMachineState == MachineState_OnlineSnapshotting
@@ -10234,6 +10259,7 @@ Console::i_vmstateChangeCallback(PUVM pUVM, PCVMMR3VTABLE pVMM, VMSTATE enmState
 
                 case MachineState_TeleportingPausedVM:
                 case MachineState_Saving:
+                case MachineState_Stopping: /* powering down after canceling a live snapshot or teleportation */
                     /* ignore */
                     break;
 
@@ -10254,6 +10280,11 @@ Console::i_vmstateChangeCallback(PUVM pUVM, PCVMMR3VTABLE pVMM, VMSTATE enmState
                 AutoWriteLock alock(that COMMA_LOCKVAL_SRC_POS);
 
                 if (that->mVMStateChangeCallbackDisabled)
+                    break;
+
+                /* Powering down has started while the VM was being resumed, e.g. after
+                 * canceling an online snapshot.  The power down thread handles the state. */
+                if (that->mMachineState == MachineState_Stopping)
                     break;
 
                 Assert(   (   (   that->mMachineState == MachineState_Starting
