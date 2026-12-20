@@ -112,6 +112,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Linux hosts: 3D: Fixed wrong colors with OpenGL logic operations
+          (glLogicOp) in Linux guests using the VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
         <para>GUI: Fixed wrong screen contents, and wrong or aborted recordings,
           when only a part of the guest screen changes in VMs using a detachable
           GUI</para>

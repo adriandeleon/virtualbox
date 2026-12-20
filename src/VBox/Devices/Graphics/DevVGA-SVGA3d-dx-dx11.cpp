@@ -4885,6 +4885,33 @@ static uint32_t dxMaxForcedSampleCount(DXDEVICE *pDXDevice)
 }
 
 
+/**
+ * Checks whether the guest can use logic operations with all render target formats.
+ *
+ * The guest uses them to implement glLogicOp, i.e. mostly with UNORM render targets.
+ * D3D11 allows logic operations only for UINT render targets, the result is undefined for
+ * other formats. Vulkan does not have this restriction, therefore report them only for DXVK.
+ *
+ * @returns true if supported.
+ * @param   pDXDevice   The device.
+ */
+static bool dxIsLogicOpSupported(DXDEVICE *pDXDevice)
+{
+#ifdef VBOX_WITH_DXVK
+    if (!pDXDevice->pDevice)
+        return false;
+
+    D3D11_FEATURE_DATA_D3D11_OPTIONS Options;
+    RT_ZERO(Options);
+    HRESULT hr = pDXDevice->pDevice->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &Options, sizeof(Options));
+    return SUCCEEDED(hr) && Options.OutputMergerLogicOp;
+#else
+    RT_NOREF(pDXDevice);
+    return false;
+#endif
+}
+
+
 static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCapIndex idx3dCaps, uint32_t *pu32Val)
 {
     PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
@@ -5424,7 +5451,7 @@ static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCap
         break;
 
     case SVGA3D_DEVCAP_LOGIC_BLENDOPS:
-        *pu32Val = 0; /* boolean */
+        *pu32Val = dxIsLogicOpSupported(&pState->pBackend->dxDevice); /* boolean */
         break;
 
     case SVGA3D_DEVCAP_RESERVED_1:
