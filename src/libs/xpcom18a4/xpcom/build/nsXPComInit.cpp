@@ -325,7 +325,7 @@ static const nsModuleComponentInfo components[] = {
 
 const int components_length = sizeof(components) / sizeof(components[0]);
 
-// gDebug will be freed during shutdown.
+// VBox: gDebug is not freed during shutdown, other threads may still be using it.
 static nsIDebug* gDebug = nsnull;
 nsresult NS_COM NS_GetDebug(nsIDebug** result)
 {
@@ -813,8 +813,6 @@ nsresult NS_COM NS_ShutdownXPCOM(nsIServiceManager* servMgr)
     EmptyEnumeratorImpl::Shutdown();
 
     NS_PurgeAtomTable();
-
-    NS_IF_RELEASE(gDebug);
 
 #ifdef NS_BUILD_REFCNT_LOGGING
     nsTraceRefcntImpl::DumpStatistics();
