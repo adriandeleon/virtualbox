@@ -342,12 +342,31 @@ static DECLCALLBACK(int) flashR3LiveExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, ui
 
 
 /**
+ * Writes the flash content to the NVRAM store.
+ *
+ * @param   pThis               The flash device instance data, the driver below must be attached.
+ */
+static void flashR3SaveToNvramStore(PDEVFLASHCFI pThis)
+{
+    AssertPtr(pThis->pszFlashFile);
+    int rc = pThis->Lun0.pDrvVfs->pfnWriteAll(pThis->Lun0.pDrvVfs, FLASH_CFI_VFS_NAMESPACE, pThis->pszFlashFile,
+                                              pThis->pbFlash, pThis->cbFlashSize);
+    if (RT_FAILURE(rc))
+        LogRel(("FlashCFI: Failed to save flash file to NVRAM store: %Rrc\n", rc));
+}
+
+
+/**
  * @callback_method_impl{FNSSMDEVSAVEEXEC}
  */
 static DECLCALLBACK(int) flashR3SaveExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM)
 {
     PDEVFLASHCFI    pThis = PDMDEVINS_2_DATA(pDevIns, PDEVFLASHCFI);
     PCPDMDEVHLPR3   pHlp  = pDevIns->pHlpR3;
+
+    /* Bring the NVRAM store up to date, a snapshot includes the NVRAM file as well. */
+    if (pThis->Lun0.pDrvVfs)
+        flashR3SaveToNvramStore(pThis);
 
     /* The config. */
     flashR3LiveExec(pDevIns, pSSM, SSM_PASS_FINAL);
@@ -455,17 +474,12 @@ static DECLCALLBACK(void) flashR3PowerOff(PPDMDEVINS pDevIns)
     PDEVFLASHCFI pThis = PDMDEVINS_2_DATA(pDevIns, PDEVFLASHCFI);
     int          rc    = VINF_SUCCESS;
 
-    if (!pThis->fStateSaved)
+    /* The NVRAM store knows itself whether it must leave its file alone because the state was saved. */
+    if (pThis->Lun0.pDrvVfs)
+        flashR3SaveToNvramStore(pThis);
+    else if (!pThis->fStateSaved)
     {
-        if (pThis->Lun0.pDrvVfs)
-        {
-            AssertPtr(pThis->pszFlashFile);
-            rc = pThis->Lun0.pDrvVfs->pfnWriteAll(pThis->Lun0.pDrvVfs, FLASH_CFI_VFS_NAMESPACE, pThis->pszFlashFile,
-                                                  pThis->pbFlash, pThis->cbFlashSize);
-            if (RT_FAILURE(rc))
-                LogRel(("FlashCFI: Failed to save flash file to NVRAM store: %Rrc\n", rc));
-        }
-        else if (pThis->pszFlashFile)
+        if (pThis->pszFlashFile)
         {
             RTFILE hFlashFile = NIL_RTFILE;
 

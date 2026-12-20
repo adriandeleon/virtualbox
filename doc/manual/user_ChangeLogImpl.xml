@@ -100,8 +100,20 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>GUI: Fixed wrong screen contents, and wrong or aborted recordings,
+          when only a part of the guest screen changes in VMs using a detachable
+          GUI</para>
+      </listitem>
+
+      <listitem>
         <para>NAT: Fixed ICMP traceroute missing intermediate hops when using
           NAT networking</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed saving the state of a virtual machine sometimes
+          failing with "The object is not ready", and the saved state then
+          being lost when VirtualBox was restarted</para>
       </listitem>
 
       <listitem>
@@ -131,6 +143,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Recording: Fixed recordings of headless VMs only containing the
+          first picture</para>
+      </listitem>
+
+      <listitem>
         <para>VBoxManage: Added natnetwork log and dhcpserver log commands
           to display NAT network and DHCP server log files</para>
       </listitem>
@@ -143,6 +160,11 @@ Rules for adding a changelog entry to make them look more uniform:
       <listitem>
         <para>VBoxManage: Added the --json option to the list and showvminfo
           commands for output that is easy to process by scripts</para>
+      </listitem>
+
+      <listitem>
+        <para>VBoxManage: Fixed crashes, errors and incomplete output when running
+          several showvminfo commands for the same powered-off VM in parallel</para>
       </listitem>
 
       <listitem>

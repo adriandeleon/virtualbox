@@ -12728,6 +12728,36 @@ void SessionMachine::uninit(Uninit::Reason aReason)
     if (aReason != Uninit::Unexpected)
         selfRef = this;
 
+    /*
+     *  Let a pending SaveStateTask finish first. The VM process closes its
+     *  session as soon as the VM has been saved, while the task still has to
+     *  store the path of the saved state file in the machine settings. The
+     *  caller held by the task doesn't prevent trouble, because AutoUninitSpan
+     *  makes all new (nested) callers fail while it waits for the existing ones,
+     *  and saving the settings needs new ones. The task also finishes if the
+     *  client process has died, as then its call to the client fails.
+     *
+     *  The state check avoids replacing the error info if init() has failed.
+     */
+    if (getObjectState().getState() == ObjectState::Ready)
+    {
+        ComObjPtr<Progress> pSaveStateProgress;
+        {
+            AutoCaller autoCaller(this);
+            if (autoCaller.isOk())
+            {
+                AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
+                pSaveStateProgress = mSaveStateProgress;
+            }
+        }
+        if (pSaveStateProgress.isNotNull())
+        {
+            LogFlowThisFunc(("Waiting for the save state task...\n"));
+            pSaveStateProgress->WaitForCompletion(-1);
+            LogFlowThisFunc(("The save state task is done\n"));
+        }
+    }
+
     /* Enclose the state transition Ready->InUninit->NotReady */
     AutoUninitSpan autoUninitSpan(this);
     if (autoUninitSpan.uninitDone())
@@ -12960,6 +12990,9 @@ void SessionMachine::uninit(Uninit::Reason aReason)
                                                      tr("The VM session was aborted"));
         mConsoleTaskData.mProgress.setNull();
     }
+
+    /* the progress object references us as its initiator, so break the cycle */
+    mSaveStateProgress.setNull();
 
     /* remove the association between the peer machine and this session machine */
     Assert(   (SessionMachine*)mData->mSession.mMachine == this
@@ -13208,6 +13241,9 @@ HRESULT SessionMachine::i_saveStateWithReason(Reason_T aReason, ComPtr<IProgress
     hrc = pTask->createThread();
     if (FAILED(hrc))
         return hrc;
+
+    /* from now on uninit() has to wait for the task */
+    mSaveStateProgress = pProgress;
 
     /* set the state to Saving (expected by Session::SaveStateWithReason()) */
     i_setMachineState(MachineState_Saving);
