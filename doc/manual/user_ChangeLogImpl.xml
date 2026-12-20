@@ -100,6 +100,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>GUI: Fixed wrong screen contents, and wrong or aborted recordings,
+          when only a part of the guest screen changes in VMs using a detachable
+          GUI</para>
+      </listitem>
+
+      <listitem>
         <para>NAT: Fixed ICMP traceroute missing intermediate hops when using
           NAT networking</para>
       </listitem>
