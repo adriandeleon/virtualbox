@@ -994,6 +994,14 @@ HRESULT Shutdown()
             }
         }
     }
+    else if (!RTThreadIsMain(RTThreadSelf()))
+    {
+        /* The main thread is shutting down XPCOM and no longer hands out
+         * services, e.g. when a worker thread is terminated by an object
+         * destroyed in NS_ShutdownXPCOM(). Only the main thread uninitializes
+         * XPCOM, so there is nothing to do here. */
+        hrc = NS_OK;
+    }
 
 #endif /* !defined(VBOX_WITH_XPCOM) */
 
