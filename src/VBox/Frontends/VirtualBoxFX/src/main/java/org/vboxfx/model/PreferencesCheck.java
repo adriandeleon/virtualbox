@@ -29,6 +29,9 @@ public final class PreferencesCheck
     /** Qt's limits for a "Hint" maximum guest screen size. */
     public static final int MIN_WIDTH = 640, MIN_HEIGHT = 480, MAX_SIZE = 16384;
 
+    /** Qt's limits for the font size, in percent. */
+    public static final int MIN_FONT = 40, MAX_FONT = 200;
+
     /** The Qt update periods, in seconds (VBoxUpdateData::populate). */
     public static final Map<Long, String> UPDATE_PERIODS = periods();
 
@@ -135,6 +138,31 @@ public final class PreferencesCheck
             }
         }
         return out;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Font size and colour theme                                         */
+    /* ------------------------------------------------------------------ */
+
+    /** UIExtraDataManager::fontScaleFactor: 100 unless a number within the limits is stored. */
+    public static int fontPercent(String raw)
+    {
+        try
+        {
+            int percent = Integer.parseInt(raw == null ? "" : raw.strip());
+            return percent < MIN_FONT || percent > MAX_FONT ? 100 : percent;
+        }
+        catch (NumberFormatException e)
+        {
+            return 100;
+        }
+    }
+
+    /** "Light", "Dark", or "" for the host's theme, which anything else means too. */
+    public static String theme(String raw)
+    {
+        String s = raw == null ? "" : raw.strip();
+        return Stream.of("Light", "Dark").filter(s::equalsIgnoreCase).findFirst().orElse("");
     }
 
     /* ------------------------------------------------------------------ */
@@ -282,6 +310,10 @@ public final class PreferencesCheck
         int scale = scalePercent(p.scaleFactors());
         if (scale < 100 || scale > maxScale)
             out.add("The scale factor must be between 100% and " + maxScale + "%.");
+        out.addAll(Shortcuts.problems(Shortcuts.Pool.MACHINE,
+                                      Shortcuts.read(Shortcuts.Pool.MACHINE, p.machineShortcuts())));
+        out.addAll(Shortcuts.problems(Shortcuts.Pool.MANAGER,
+                                      Shortcuts.read(Shortcuts.Pool.MANAGER, p.managerShortcuts())));
         return out;
     }
 

@@ -18,6 +18,11 @@ package org.vboxfx.api;
  * @param activateHoveredWindow GUI/ActivateHoveredMachineWindow
  * @param disableHostScreenSaver GUI/DisableHostScreenSaver
  * @param autoCapture          GUI/Input/AutoCapture
+ * @param hostKey              GUI/Input/HostKeyCombination, see HostKey
+ * @param managerShortcuts     GUI/Input/SelectorShortcuts, see Shortcuts
+ * @param machineShortcuts     GUI/Input/MachineShortcuts
+ * @param colorTheme           GUI/ColorTheme: "Light", "Dark", or "" to follow the host; Windows hosts only
+ * @param fontScale            GUI/FontScaleFactor in percent, "" for 100
  */
 public record GlobalPreferences(String defaultMachineFolder, String vrdeAuthLibrary,
                                 boolean updateSupported, boolean updateEnabled, long updateFrequency,
@@ -26,7 +31,9 @@ public record GlobalPreferences(String defaultMachineFolder, String vrdeAuthLibr
                                 String languageId,
                                 String maxGuestResolution, String scaleFactors,
                                 String activateHoveredWindow, String disableHostScreenSaver,
-                                String autoCapture)
+                                String autoCapture, String hostKey,
+                                String managerShortcuts, String machineShortcuts,
+                                String colorTheme, String fontScale)
 {
     /** The extradata keys, in the Qt GUI's names. */
     public static final String KEY_LANGUAGE = "GUI/LanguageID";
@@ -35,4 +42,9 @@ public record GlobalPreferences(String defaultMachineFolder, String vrdeAuthLibr
     public static final String KEY_HOVER = "GUI/ActivateHoveredMachineWindow";
     public static final String KEY_SCREEN_SAVER = "GUI/DisableHostScreenSaver";
     public static final String KEY_AUTO_CAPTURE = "GUI/Input/AutoCapture";
+    public static final String KEY_HOST_KEY = "GUI/Input/HostKeyCombination";
+    public static final String KEY_MANAGER_SHORTCUTS = "GUI/Input/SelectorShortcuts";
+    public static final String KEY_MACHINE_SHORTCUTS = "GUI/Input/MachineShortcuts";
+    public static final String KEY_COLOR_THEME = "GUI/ColorTheme";
+    public static final String KEY_FONT_SCALE = "GUI/FontScaleFactor";
 }

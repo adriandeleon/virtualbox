@@ -27,7 +27,10 @@ import java.util.function.DoubleConsumer;
 import java.util.stream.Stream;
 
 import org.virtualbox_7_3.AccessMode;
+import org.virtualbox_7_3.AdditionsFacilityStatus;
+import org.virtualbox_7_3.AdditionsFacilityType;
 import org.virtualbox_7_3.AudioControllerType;
+import org.virtualbox_7_3.AudioDriverType;
 import org.virtualbox_7_3.AuthType;
 import org.virtualbox_7_3.BitmapFormat;
 import org.virtualbox_7_3.CPUArchitecture;
@@ -35,6 +38,7 @@ import org.virtualbox_7_3.CPUPropertyTypeX86;
 import org.virtualbox_7_3.ChipsetType;
 import org.virtualbox_7_3.CleanupMode;
 import org.virtualbox_7_3.ClipboardMode;
+import org.virtualbox_7_3.BandwidthGroupType;
 import org.virtualbox_7_3.DeviceType;
 import org.virtualbox_7_3.DnDMode;
 import org.virtualbox_7_3.FirmwareType;
@@ -54,6 +58,8 @@ import org.virtualbox_7_3.IEvent;
 import org.virtualbox_7_3.IEventListener;
 import org.virtualbox_7_3.IEventSource;
 import org.virtualbox_7_3.IAudioAdapter;
+import org.virtualbox_7_3.IBandwidthControl;
+import org.virtualbox_7_3.IBandwidthGroup;
 import org.virtualbox_7_3.IExtPack;
 import org.virtualbox_7_3.IVirtualSystemDescription;
 import org.virtualbox_7_3.ImportOptions;
@@ -67,6 +73,7 @@ import org.virtualbox_7_3.IHostNetworkInterface;
 import org.virtualbox_7_3.HostNetworkInterfaceType;
 import org.virtualbox_7_3.IHostOnlyNetwork;
 import org.virtualbox_7_3.IMachine;
+import org.virtualbox_7_3.IMachineDebugger;
 import org.virtualbox_7_3.IMachineEvent;
 import org.virtualbox_7_3.IMachineRegisteredEvent;
 import org.virtualbox_7_3.IMachineStateChangedEvent;
@@ -76,6 +83,7 @@ import org.virtualbox_7_3.INATNetwork;
 import org.virtualbox_7_3.INATEngine;
 import org.virtualbox_7_3.INetworkAdapter;
 import org.virtualbox_7_3.INvramStore;
+import org.virtualbox_7_3.IPerformanceCollector;
 import org.virtualbox_7_3.NetworkAdapterPromiscModePolicy;
 import org.virtualbox_7_3.NATProtocol;
 import org.virtualbox_7_3.IPlatformProperties;
@@ -101,7 +109,10 @@ import org.virtualbox_7_3.IUnattended;
 import org.virtualbox_7_3.IUpdateAgent;
 import org.virtualbox_7_3.IVirtualBox;
 import org.virtualbox_7_3.IVirtualBoxErrorInfo;
+import org.virtualbox_7_3.KeyboardHIDType;
 import org.virtualbox_7_3.LockType;
+import org.virtualbox_7_3.MachineState;
+import org.virtualbox_7_3.MediumState;
 import org.virtualbox_7_3.MediumType;
 import org.virtualbox_7_3.MediumVariant;
 import org.virtualbox_7_3.NetworkAdapterType;
@@ -115,13 +126,16 @@ import org.virtualbox_7_3.SessionState;
 import org.virtualbox_7_3.StorageBus;
 import org.virtualbox_7_3.StorageControllerType;
 import org.virtualbox_7_3.TpmType;
+import org.virtualbox_7_3.UartType;
 import org.virtualbox_7_3.UpdateChannel;
 import org.virtualbox_7_3.USBControllerType;
 import org.virtualbox_7_3.VBoxEventType;
 import org.virtualbox_7_3.VBoxException;
 import org.virtualbox_7_3.VMExecutionEngine;
 import org.virtualbox_7_3.VirtualBoxManager;
+import org.virtualbox_7_3.xpcom.IUnknown;
 
+import org.mozilla.interfaces.nsISupports;
 import org.mozilla.xpcom.XPCOMException;
 
 /**
@@ -151,6 +165,9 @@ public final class VBoxClient implements AutoCloseable
     private static final int VBOX_E_INVALID_VM_STATE = 0x80BB0002;
     /** VBox/err.h; Main gives it as the result detail when the guest has locked a drive. */
     private static final int VERR_PDM_MEDIA_LOCKED = -2815;
+
+    /** For IMachineDebugger::getCPULoad: the average over all of the machine's processors. */
+    private static final long ALL_CPUS = 0x7fffffffL;
 
     private static final List<VBoxEventType> EVENT_TYPES = List.of(
             VBoxEventType.OnMachineStateChanged,
@@ -521,8 +538,7 @@ public final class VBoxClient implements AutoCloseable
                     media.put(medium.getLocation(), detailsMedium(medium));
             }
             return new MachineDetails(readSettings(m, Reading.OVERVIEW), osTypeName(m.getOSTypeId()),
-                                      m.getEffectiveParavirtProvider().name(),
-                                      m.getAudioSettings().getAdapter().getAudioDriver().name(), Map.copyOf(media));
+                                      m.getEffectiveParavirtProvider().name(), Map.copyOf(media));
         });
     }
 
@@ -597,6 +613,122 @@ public final class VBoxClient implements AutoCloseable
         });
     }
 
+    /**
+     * What each of the machines uses, by id, with the same calls as the Qt
+     * GUI's activity monitor. One that is not running, or cannot be read just
+     * now, is left out. Takes a shared lock on each for the moment.
+     */
+    public CompletableFuture<Map<String, VmActivity>> activity(List<String> ids)
+    {
+        return call(() ->
+        {
+            Map<String, VmActivity> out = new HashMap<>();
+            for (String id : ids)
+                try
+                {
+                    IMachine m = vbox.findMachine(id);
+                    if (m.getState() == MachineState.Running)
+                        out.put(id, activity(m));
+                }
+                catch (VBoxException | VBoxApiException e)
+                {
+                    /* It was stopped or removed meanwhile, or is still starting. */
+                }
+            return out;
+        });
+    }
+
+    private VmActivity activity(IMachine m)
+    {
+        ISession session = mgr.getSessionObject();
+        m.lockMachine(session, LockType.Shared);
+        try
+        {
+            IConsole console = runningConsole(session);
+            IMachineDebugger debugger = console.getDebugger();
+            Holder<Long> guest = new Holder<>(), vmm = new Holder<>();
+            debugger.getCPULoad(ALL_CPUS, guest, new Holder<>(), vmm);
+            VmStatistics s = VmStatistics.parse(debugger.getStats(VmStatistics.PATTERN, false));
+            long nanos = System.nanoTime();
+            /* The last values stay in the collector when the Guest Additions stop. */
+            Map<String, Double> memory = console.getGuest().getFacilityStatus(AdditionsFacilityType.VBoxService,
+                                                                              new Holder<>())
+                                         != AdditionsFacilityStatus.Active ? Map.of()
+                                         : metrics(m, "Guest/RAM/Usage", "Guest/RAM/Usage/Total,Guest/RAM/Usage/Free");
+            return new VmActivity(nanos, guest.value, vmm.value,
+                                  memory.getOrDefault("Guest/RAM/Usage/Total", 0.0).longValue(),
+                                  memory.getOrDefault("Guest/RAM/Usage/Free", 0.0).longValue(),
+                                  s.networkReceived(), s.networkSent(), s.diskRead(), s.diskWritten(),
+                                  s.usbRead(), s.usbWritten(), s.exits());
+        }
+        finally
+        {
+            safeRun(session::unlockMachine);
+        }
+    }
+
+    /** The host's load. The first call makes VBoxSVC measure it, so the processor's comes a second or two later. */
+    public CompletableFuture<HostActivity> hostActivity()
+    {
+        return call(() ->
+        {
+            IHost host = vbox.getHost();
+            Map<String, Double> cpu = metrics(host, "CPU/Load", "CPU/Load/User,CPU/Load/Kernel");
+            /* Only the root file system is there, as "FS/{/}/Usage" or with a drive's name. */
+            Map<String, Double> disk = metrics(host, "FS/*", "FS/*/Total,FS/*/Free");
+            return new HostActivity(cpu.getOrDefault("CPU/Load/User", -1.0), cpu.getOrDefault("CPU/Load/Kernel", -1.0),
+                                    host.getMemorySize(), host.getMemoryAvailable(),
+                                    endingWith(disk, "/Total"), endingWith(disk, "/Free"));
+        });
+    }
+
+    private static long endingWith(Map<String, Double> metrics, String end)
+    {
+        return metrics.entrySet().stream().filter(e -> e.getKey().endsWith(end)).findFirst()
+                      .map(e -> e.getValue().longValue()).orElse(-1L);
+    }
+
+    /**
+     * The latest values of an object's metrics, by name. Those that nobody has
+     * turned on yet are turned on, every second, as the Qt GUI does; others
+     * keep the interval they have, which "VBoxManage metrics" can set.
+     *
+     * @param base  which ones to turn on
+     * @param names which values to return, separated by commas
+     */
+    private Map<String, Double> metrics(IUnknown object, String base, String names)
+    {
+        IPerformanceCollector collector = vbox.getPerformanceCollector();
+        /*
+         * Not IPerformanceCollector::queryMetricsData of the glue: it fails on
+         * the returned objects, as its IUnknown has no nsISupports constructor.
+         */
+        String[][] found = new String[1][];
+        long[][] scales = new long[1][], indices = new long[1][], lengths = new long[1][];
+        int[] data;
+        try
+        {
+            data = collector.getTypedWrapped().queryMetricsData(
+                    1, new String[] { names }, 1, new nsISupports[] { (nsISupports) object.getWrapped() },
+                    null, found, null, new nsISupports[1][], null, new String[1][], null, scales,
+                    null, new long[1][], null, indices, null, lengths, null);
+        }
+        catch (XPCOMException e)
+        {
+            throw new VBoxException(e.getMessage(), e); /* As the glue does. */
+        }
+        Map<String, Double> values = new HashMap<>();
+        for (int i = 0; i < found[0].length; i++)
+            /* "CPU/Load/User:avg" and the like are over several values. */
+            if (lengths[0][i] > 0 && found[0][i].indexOf(':') < 0)
+                values.put(found[0][i], data[(int) (indices[0][i] + lengths[0][i] - 1)] / (double) scales[0][i]);
+        List<IUnknown> objects = List.of(object);
+        if (values.isEmpty()
+            && collector.getMetrics(List.of(names), objects).stream().anyMatch(x -> x.getPeriod() == 0))
+            collector.setupMetrics(List.of(base), objects, 1L, 1L);
+        return values;
+    }
+
     private static ScreenImage savedScreen(IMachine m)
     {
         Holder<Long> w = new Holder<>(), h = new Holder<>();
@@ -641,17 +773,8 @@ public final class VBoxClient implements AutoCloseable
      */
     private SettingsOptions.Access access(IMachine m)
     {
-        VmState state = VmState.fromMain(m.getState().name());
-        boolean unlocked = m.getSessionState() == SessionState.Unlocked;
-        if (state == VmState.RUNNING || state == VmState.PAUSED)
-            return SettingsOptions.Access.RUNNING;
-        if (!unlocked)
-            return SettingsOptions.Access.READ_ONLY;
-        if (state == VmState.POWERED_OFF || state == VmState.ABORTED)
-            return SettingsOptions.Access.FULL;
-        if (state == VmState.SAVED || state == VmState.ABORTED_SAVED)
-            return SettingsOptions.Access.SAVED;
-        return SettingsOptions.Access.READ_ONLY;
+        return SettingsOptions.Access.of(VmState.fromMain(m.getState().name()),
+                                         m.getSessionState() == SessionState.Unlocked);
     }
 
     /** What the settings dialog may offer for the machine, and whether it can be edited now. */
@@ -757,8 +880,11 @@ public final class VBoxClient implements AutoCloseable
                         throw e;
                     }
                 }
+                writeWindow(sm, before.window(), after.window(), failed);
                 if (running)
                     liveSteps(sm, before, after, created, failed);
+                if (!failed.isEmpty())
+                    throw new VBoxApiException(String.join("\n", failed) + "\nThe other changes were saved.", 0, null);
             }
             finally
             {
@@ -775,8 +901,7 @@ public final class VBoxClient implements AutoCloseable
      * leaves Main believing that the machine still uses it (i_commitMedia
      * only drops disks attached before), so an undo is no option; instead
      * each step is saved by itself. Main undoes a step it refuses. The others
-     * are still tried, and the error names those that failed, after what
-     * failed already has.
+     * are still tried; those that fail are added to failed.
      */
     private void liveSteps(IMachine sm, MachineSettings before, MachineSettings after, List<IMedium> created,
                            List<String> failed)
@@ -812,6 +937,15 @@ public final class VBoxClient implements AutoCloseable
                 }
             }
 
+        /* Detaching needs the guest to let the processor go, so it can fail where attaching does not. */
+        List<Long> cpus0 = before.system().attachedCpus(), cpus1 = after.system().attachedCpus();
+        for (long id : cpus0)
+            if (!cpus1.contains(id))
+                liveStep(sm, "Processor " + id + " could not be detached", failed, () -> sm.hotUnplugCPU(id));
+        for (long id : cpus1)
+            if (!cpus0.contains(id))
+                liveStep(sm, "Processor " + id + " could not be attached", failed, () -> sm.hotPlugCPU(id));
+
         boolean record = after.recording().enabled();
         if (before.recording().enabled() != record)
             liveStep(sm, "Recording could not be " + (record ? "started" : "stopped"), failed, () ->
@@ -837,8 +971,28 @@ public final class VBoxClient implements AutoCloseable
                     throw e;
                 }
             });
-        if (!failed.isEmpty())
-            throw new VBoxApiException(String.join("\n", failed) + "\nThe other changes were saved.", 0, null);
+    }
+
+    /**
+     * The window's settings, once the others are saved: Main saves every
+     * change of extra data at once, and with it whatever else the session has
+     * changed, which could then not be taken back any more.
+     */
+    private void writeWindow(IMachine sm, WindowSettings before, WindowSettings after, List<String> failed)
+    {
+        try
+        {
+            for (Map.Entry<String, String> e : after.changesFrom(before).entrySet())
+            {
+                String key = e.getKey(), value = e.getValue();
+                boolean global = value.isEmpty() && !nonNull(vbox.getExtraData(key)).isEmpty();
+                sm.setExtraData(key, global ? WindowSettings.explicitDefault(key) : value);
+            }
+        }
+        catch (RuntimeException e)
+        {
+            failed.add("The user interface settings could not be changed: " + translate(e).getMessage());
+        }
     }
 
     /** Runs and saves one of liveSteps' steps; adds what went wrong to failed and returns false if Main refuses it. */
@@ -1138,12 +1292,17 @@ public final class VBoxClient implements AutoCloseable
     {
         return call(() ->
         {
-            String lower = path.toLowerCase(java.util.Locale.ROOT);
-            String format = lower.endsWith(".vmdk") ? "VMDK" : lower.endsWith(".vhd") ? "VHD" : "VDI";
-            IMedium disk = vbox.createMedium(format, path, AccessMode.ReadWrite, DeviceType.HardDisk);
+            IMedium disk = vbox.createMedium(diskFormat(path), path, AccessMode.ReadWrite, DeviceType.HardDisk);
             return track(disk.createBaseStorage(bytes, List.of(fixed ? MediumVariant.Fixed : MediumVariant.Standard)),
                          percent, () -> {});
         }).thenCompose(f -> f);
+    }
+
+    /** The format a new disk at path gets: the one its extension names, VDI otherwise. */
+    private static String diskFormat(String path)
+    {
+        String lower = path.toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".vmdk") ? "VMDK" : lower.endsWith(".vhd") ? "VHD" : "VDI";
     }
 
     /** Grows a hard disk to bytes. Main refuses to shrink, and some formats cannot be resized. */
@@ -1581,7 +1740,12 @@ public final class VBoxClient implements AutoCloseable
                                          nonNull(vbox.getExtraData(GlobalPreferences.KEY_SCALE)),
                                          nonNull(vbox.getExtraData(GlobalPreferences.KEY_HOVER)),
                                          nonNull(vbox.getExtraData(GlobalPreferences.KEY_SCREEN_SAVER)),
-                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_AUTO_CAPTURE)));
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_AUTO_CAPTURE)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_HOST_KEY)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_MANAGER_SHORTCUTS)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_MACHINE_SHORTCUTS)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_COLOR_THEME)),
+                                         nonNull(vbox.getExtraData(GlobalPreferences.KEY_FONT_SCALE)));
         });
     }
 
@@ -1625,6 +1789,13 @@ public final class VBoxClient implements AutoCloseable
             extra.put(GlobalPreferences.KEY_SCREEN_SAVER,
                       new String[] { before.disableHostScreenSaver(), after.disableHostScreenSaver() });
             extra.put(GlobalPreferences.KEY_AUTO_CAPTURE, new String[] { before.autoCapture(), after.autoCapture() });
+            extra.put(GlobalPreferences.KEY_HOST_KEY, new String[] { before.hostKey(), after.hostKey() });
+            extra.put(GlobalPreferences.KEY_MANAGER_SHORTCUTS,
+                      new String[] { before.managerShortcuts(), after.managerShortcuts() });
+            extra.put(GlobalPreferences.KEY_MACHINE_SHORTCUTS,
+                      new String[] { before.machineShortcuts(), after.machineShortcuts() });
+            extra.put(GlobalPreferences.KEY_COLOR_THEME, new String[] { before.colorTheme(), after.colorTheme() });
+            extra.put(GlobalPreferences.KEY_FONT_SCALE, new String[] { before.fontScale(), after.fontScale() });
             for (Map.Entry<String, String[]> e : extra.entrySet())
                 if (!e.getValue()[0].equals(e.getValue()[1]))
                     vbox.setExtraData(e.getKey(), e.getValue()[1]);
@@ -1679,6 +1850,48 @@ public final class VBoxClient implements AutoCloseable
             }
             /* Decoded once, so a character split between chunks stays whole; bad bytes become U+FFFD. */
             return new LogText(file, buf.toString(StandardCharsets.UTF_8), offset, Math.max(total, offset), truncated);
+        });
+    }
+
+    /**
+     * The log files of VBoxSVC, the service behind every VirtualBox program,
+     * newest first. Main has no call for them: they are VBoxSVC.log and its
+     * older copies in the VirtualBox home folder.
+     */
+    public CompletableFuture<List<LogFile>> serviceLogFiles()
+    {
+        return call(vbox::getHomeFolder).thenApplyAsync(home ->
+        {
+            List<LogFile> out = new ArrayList<>();
+            String[] names = new File(home).list((dir, n) -> n.matches("VBoxSVC\\.log(\\.\\d{1,4})?"));
+            for (String n : names == null ? new String[0] : names)
+            {
+                String number = n.substring("VBoxSVC.log".length());
+                out.add(new LogFile(number.isEmpty() ? 0 : Integer.parseInt(number.substring(1)), n,
+                                    new File(home, n).getPath()));
+            }
+            out.sort(java.util.Comparator.comparingInt(LogFile::index));
+            return out;
+        });
+    }
+
+    /** Reads up to limit bytes of a file from serviceLogFiles, straight from the disk. */
+    public CompletableFuture<LogText> readServiceLog(LogFile file, long limit)
+    {
+        return CompletableFuture.supplyAsync(() ->
+        {
+            File f = new File(file.path());
+            try (java.io.InputStream in = new java.io.FileInputStream(f))
+            {
+                byte[] bytes = in.readNBytes((int) Math.min(limit, Integer.MAX_VALUE - 8));
+                long total = Math.max(f.length(), bytes.length);
+                return new LogText(file, new String(bytes, StandardCharsets.UTF_8), bytes.length, total,
+                                   total > bytes.length);
+            }
+            catch (java.io.IOException e)
+            {
+                throw new java.io.UncheckedIOException(e);
+            }
         });
     }
 
@@ -1913,7 +2126,8 @@ public final class VBoxClient implements AutoCloseable
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.PAE),
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.HWVirt), m.getParavirtProvider().name(),
                 x86 != null && x86.getHWVirtExProperty(HWVirtExPropertyType.NestedPaging),
-                m.getVMExecutionEngine().name());
+                m.getVMExecutionEngine().name(), m.getKeyboardHIDType().name(), text(m.getParavirtDebug()),
+                m.getCPUHotPlugEnabled(), attachedCpus(m), false);
 
         IGraphicsAdapter g = m.getGraphicsAdapter();
         MachineSettings.Display display = new MachineSettings.Display(
@@ -1930,7 +2144,8 @@ public final class VBoxClient implements AutoCloseable
                                                            medium == null ? "" : medium.getLocation(),
                                                            medium == null ? "" : medium.getName(),
                                                            a.getNonRotational(), a.getHotPluggable(),
-                                                           a.getTemporaryEject(), 0));
+                                                           a.getTemporaryEject(), 0, false,
+                                                           groupName(a.getBandwidthGroup())));
             }
             devices.sort(Comparator.comparingInt(MachineSettings.Attachment::port)
                                    .thenComparingInt(MachineSettings.Attachment::device));
@@ -1940,7 +2155,8 @@ public final class VBoxClient implements AutoCloseable
         }
 
         IAudioAdapter audio = m.getAudioSettings().getAdapter();
-        MachineSettings.Audio sound = new MachineSettings.Audio(audio.getEnabled(), audio.getAudioController().name(),
+        MachineSettings.Audio sound = new MachineSettings.Audio(audio.getEnabled(), audio.getAudioDriver().name(),
+                                                                audio.getAudioController().name(),
                                                                 audio.getEnabledIn(), audio.getEnabledOut());
 
         List<MachineSettings.Adapter> network = new ArrayList<>();
@@ -1951,7 +2167,8 @@ public final class VBoxClient implements AutoCloseable
             network.add(new MachineSettings.Adapter(slot, n.getEnabled(), att.name(), networkName(n, att),
                                                     n.getAdapterType().name(), n.getMACAddress(),
                                                     n.getCableConnected(), n.getPromiscModePolicy().name(),
-                                                    portForwards(n.getNATEngine())));
+                                                    portForwards(n.getNATEngine()),
+                                                    groupName(n.getBandwidthGroup())));
         }
 
         List<MachineSettings.SharedFolder> shared = new ArrayList<>();
@@ -1966,7 +2183,8 @@ public final class VBoxClient implements AutoCloseable
         {
             ISerialPort p = m.getSerialPort(slot);
             serial.add(new MachineSettings.SerialPort(slot, p.getEnabled(), p.getIRQ(), p.getIOAddress(),
-                                                      p.getHostMode().name(), p.getServer(), text(p.getPath())));
+                                                      p.getHostMode().name(), p.getServer(), text(p.getPath()),
+                                                      p.getUartType().name()));
         }
 
         IVRDEServer vrde = m.getVRDEServer();
@@ -1976,7 +2194,41 @@ public final class VBoxClient implements AutoCloseable
 
         return new MachineSettings(general, system, display, List.copyOf(storage), sound, List.copyOf(network),
                                    usbType(m), List.copyOf(shared), usbFilters(m), List.copyOf(serial), remote,
-                                   how == Reading.FULL ? liveRecording(m) : recording(m));
+                                   how == Reading.FULL ? liveRecording(m) : recording(m),
+                                   how == Reading.SNAPSHOT ? WindowSettings.DEFAULT : windowSettings(m),
+                                   bandwidthGroups(m));
+    }
+
+    private static String groupName(IBandwidthGroup g)
+    {
+        return g == null ? "" : g.getName();
+    }
+
+    /** The machine's bandwidth groups, by name. */
+    private static List<MachineSettings.BandwidthGroup> bandwidthGroups(IMachine m)
+    {
+        List<MachineSettings.BandwidthGroup> out = new ArrayList<>();
+        for (IBandwidthGroup g : m.getBandwidthControl().getAllBandwidthGroups())
+            out.add(new MachineSettings.BandwidthGroup(g.getName(), g.getType().name(), g.getMaxBytesPerSec()));
+        out.sort(Comparator.comparing(MachineSettings.BandwidthGroup::name));
+        return List.copyOf(out);
+    }
+
+    /**
+     * The window's settings in the extra data, the machine's before the
+     * global ones, as the Qt GUI reads them. A machine has one set of extra
+     * data for all its snapshots.
+     */
+    private WindowSettings windowSettings(IMachine m)
+    {
+        Map<String, String> values = new HashMap<>();
+        for (String key : vbox.getExtraDataKeys())
+            if (WindowSettings.KEYS.contains(key))
+                values.put(key, vbox.getExtraData(key));
+        for (String key : m.getExtraDataKeys())
+            if (WindowSettings.KEYS.contains(key))
+                values.put(key, m.getExtraData(key));
+        return new WindowSettings(values);
     }
 
     private static String text(String s)
@@ -2216,7 +2468,9 @@ public final class VBoxClient implements AutoCloseable
                         .stream().filter(n -> !n.equals("NotSet")).toList(),
                 host.getProcessorFeature(ProcessorFeature.PAE),
                 host.getProcessorFeature(ProcessorFeature.NestedHWVirt),
-                host.getProcessorFeature(ProcessorFeature.NestedPaging));
+                host.getProcessorFeature(ProcessorFeature.NestedPaging), names(sp.getSupportedAudioDriverTypes()),
+                names(sp.getSupportedKeyboardHIDTypes()).stream().filter(n -> !n.equals("None")).toList(),
+                names(pp.getSupportedUartTypes()));
     }
 
     /**
@@ -2254,8 +2508,9 @@ public final class VBoxClient implements AutoCloseable
         MachineSettings.SystemSettings s0 = before.system(), s1 = after.system();
         if (s0.memoryMb() != s1.memoryMb())
             sm.setMemorySize(s1.memoryMb());
-        if (s0.cpus() != s1.cpus())
-            sm.setCPUCount(s1.cpus());
+        /* Processors attached to a running machine change in liveSteps. */
+        if (undo == null)
+            writeCpus(sm, s0, s1);
         if (!s0.firmware().equals(s1.firmware()))
             sm.getFirmwareSettings().setFirmwareType(FirmwareType.valueOf(s1.firmware()));
         if (!s0.bootOrder().equals(s1.bootOrder()))
@@ -2279,6 +2534,10 @@ public final class VBoxClient implements AutoCloseable
             sm.getPlatform().getX86().setHWVirtExProperty(HWVirtExPropertyType.NestedPaging, s1.nestedPaging());
         if (!s0.paravirt().equals(s1.paravirt()))
             sm.setParavirtProvider(ParavirtProvider.valueOf(s1.paravirt()));
+        if (!s0.paravirtDebug().equals(s1.paravirtDebug()))
+            sm.setParavirtDebug(s1.paravirtDebug());
+        if (!s0.keyboard().equals(s1.keyboard()))
+            sm.setKeyboardHIDType(KeyboardHIDType.valueOf(s1.keyboard()));
         if (!s0.executionEngine().equals(s1.executionEngine()))
             sm.setVMExecutionEngine(VMExecutionEngine.valueOf(s1.executionEngine()));
         /* The execution cap and secure boot are set by applySettings. */
@@ -2295,6 +2554,7 @@ public final class VBoxClient implements AutoCloseable
         if (d0.monitors() != d1.monitors())
             gfx.setMonitorCount(d1.monitors());
 
+        writeBandwidthLimits(sm, before.bandwidthGroups(), after.bandwidthGroups(), undo);
         if (undo != null)
             writeRunningMedia(sm, before.storage(), after.storage(), created, undo, force);
         else
@@ -2304,6 +2564,8 @@ public final class VBoxClient implements AutoCloseable
         IAudioAdapter audio = sm.getAudioSettings().getAdapter();
         if (a0.enabled() != a1.enabled())
             audio.setEnabled(a1.enabled());
+        if (!a0.driver().equals(a1.driver()))
+            audio.setAudioDriver(AudioDriverType.valueOf(a1.driver()));
         if (!a0.controller().equals(a1.controller()))
             audio.setAudioController(AudioControllerType.valueOf(a1.controller()));
         if (a0.input() != a1.input())
@@ -2330,9 +2592,17 @@ public final class VBoxClient implements AutoCloseable
                 n.setCableConnected(n1.cableConnected());
             if (n0 == null || !n0.promiscuous().equals(n1.promiscuous()))
                 n.setPromiscModePolicy(NetworkAdapterPromiscModePolicy.valueOf(n1.promiscuous()));
+            if (n0 == null || !n0.bandwidthGroup().equals(n1.bandwidthGroup()))
+                n.setBandwidthGroup(bandwidthGroup(sm, n1.bandwidthGroup()));
             if (n0 == null || n0.enabled() != n1.enabled())
                 n.setEnabled(n1.enabled());
         }
+        /* Only now that nothing uses them: Main refuses to delete a group in use. */
+        Set<String> keep = new HashSet<>();
+        after.bandwidthGroups().forEach(g -> keep.add(g.name()));
+        for (MachineSettings.BandwidthGroup g : before.bandwidthGroups())
+            if (!keep.contains(g.name()))
+                sm.getBandwidthControl().deleteBandwidthGroup(g.name());
 
         if (!before.usbController().equals(after.usbController()))
         {
@@ -2403,6 +2673,8 @@ public final class VBoxClient implements AutoCloseable
                 p.setHostMode(PortMode.valueOf(p1.hostMode()));
             if (pathChanged && !pathFirst)
                 p.setPath(p1.path());
+            if (p0 == null || !p0.uartType().equals(p1.uartType()))
+                p.setUartType(UartType.valueOf(p1.uartType()));
             if (p0 == null || p0.enabled() != p1.enabled())
                 p.setEnabled(p1.enabled());
         }
@@ -2486,7 +2758,7 @@ public final class VBoxClient implements AutoCloseable
     private static void writeSecureBoot(IMachine sm, MachineSettings.SystemSettings s0,
                                         MachineSettings.SystemSettings s1)
     {
-        if (s0.secureBoot() == s1.secureBoot())
+        if (s0.secureBoot() == s1.secureBoot() && !(s1.secureBoot() && s1.resetSecureBootKeys()))
             return;
         INvramStore nvram = sm.getNonVolatileStore();
         if (!s1.secureBoot())
@@ -2505,6 +2777,14 @@ public final class VBoxClient implements AutoCloseable
             nvram.initUefiVariableStore(0L);
             store = nvram.getUefiVariableStore();
         }
+        if (s1.resetSecureBootKeys())
+        {
+            /* As the Qt GUI's Reset Secure Boot Keys: the default keys again, whatever the guest enrolled. */
+            store.enrollOraclePlatformKey();
+            store.enrollDefaultMsSignatures();
+            store.setSecureBootEnabled(true);
+            return;
+        }
         try
         {
             store.setSecureBootEnabled(true);
@@ -2516,6 +2796,54 @@ public final class VBoxClient implements AutoCloseable
             store.enrollDefaultMsSignatures();
             store.setSecureBootEnabled(true);
         }
+    }
+
+    /** The ids of the processors attached, with CPU hot-plug; empty without it. */
+    private static List<Long> attachedCpus(IMachine m)
+    {
+        if (!m.getCPUHotPlugEnabled())
+            return List.of();
+        List<Long> ids = new ArrayList<>();
+        for (long i = 0; i < m.getCPUCount(); i++)
+            if (m.getCPUStatus(i))
+                ids.add(i);
+        return ids;
+    }
+
+    /**
+     * The processor count, CPU hot-plug and the processors attached, of a
+     * machine that is off, in the order Main allows: it refuses a count
+     * below a processor still attached, and turning hot-plug off unless
+     * exactly the processors below the count are attached. Turning it on
+     * attaches all of them, so the unwanted ones are detached after.
+     */
+    private static void writeCpus(IMachine sm, MachineSettings.SystemSettings s0,
+                                  MachineSettings.SystemSettings s1)
+    {
+        Set<Long> was = new HashSet<>(s0.attachedIds());
+        Set<Long> want = new HashSet<>(s1.attachedIds());
+        if (s0.cpuHotPlug())
+        {
+            for (long id : s0.attachedCpus())
+                if (!want.contains(id))
+                    sm.hotUnplugCPU(id);
+            if (s0.cpus() != s1.cpus())
+                sm.setCPUCount(s1.cpus());
+            for (long id : s1.attachedIds())
+                if (!was.contains(id))
+                    sm.hotPlugCPU(id);
+            if (!s1.cpuHotPlug())
+                sm.setCPUHotPlugEnabled(false);
+            return;
+        }
+        if (s0.cpus() != s1.cpus())
+            sm.setCPUCount(s1.cpus());
+        if (!s1.cpuHotPlug())
+            return;
+        sm.setCPUHotPlugEnabled(true);
+        for (long id = 0; id < s1.cpus(); id++)
+            if (!want.contains(id))
+                sm.hotUnplugCPU(id);
     }
 
     /**
@@ -2653,6 +2981,41 @@ public final class VBoxClient implements AutoCloseable
     }
 
     /**
+     * Creates the bandwidth groups that are new and sets the limits that
+     * changed; deleting the groups that went waits until nothing uses them.
+     * Main applies a limit to a running machine at once and discardSettings
+     * does not take it back there, so with undo each adds its opposite.
+     */
+    private static void writeBandwidthLimits(IMachine sm, List<MachineSettings.BandwidthGroup> before,
+                                             List<MachineSettings.BandwidthGroup> after, List<Runnable> undo)
+    {
+        if (before.equals(after))
+            return;
+        IBandwidthControl control = sm.getBandwidthControl();
+        Map<String, MachineSettings.BandwidthGroup> old = new HashMap<>();
+        before.forEach(g -> old.put(g.name(), g));
+        for (MachineSettings.BandwidthGroup g1 : after)
+        {
+            MachineSettings.BandwidthGroup g0 = old.get(g1.name());
+            if (g0 == null)
+                control.createBandwidthGroup(g1.name(), BandwidthGroupType.valueOf(g1.type()), g1.maxBytesPerSec());
+            else if (g0.maxBytesPerSec() != g1.maxBytesPerSec())
+            {
+                IBandwidthGroup g = control.getBandwidthGroup(g1.name());
+                g.setMaxBytesPerSec(g1.maxBytesPerSec());
+                if (undo != null)
+                    undo.add(() -> g.setMaxBytesPerSec(g0.maxBytesPerSec()));
+            }
+        }
+    }
+
+    /** The machine's bandwidth group of this name, or null for "". */
+    private static IBandwidthGroup bandwidthGroup(IMachine sm, String name)
+    {
+        return name.isEmpty() ? null : sm.getBandwidthControl().getBandwidthGroup(name);
+    }
+
+    /**
      * Applies the Storage page in the order Main needs: controllers that are
      * gone are removed with their devices; devices that moved, went or now
      * hold another disk are detached; controllers are renamed (through a
@@ -2662,11 +3025,17 @@ public final class VBoxClient implements AutoCloseable
      * the save fails.
      */
     private void writeStorage(IMachine sm, List<MachineSettings.Controller> before,
-                              List<MachineSettings.Controller> after, List<IMedium> created)
+                              List<MachineSettings.Controller> wanted, List<IMedium> created)
     {
         Map<String, MachineSettings.Controller> old = new HashMap<>();
         for (MachineSettings.Controller c : before)
             old.put(c.name(), c);
+        /* Main cannot change a controller's bus: as in the Qt GUI, such a one is removed and added anew. */
+        List<MachineSettings.Controller> after = wanted.stream()
+                .map(c -> c.isNew() || old.get(c.originalName()).bus().equals(c.bus()) ? c
+                          : new MachineSettings.Controller(c.name(), c.bus(), c.type(), c.portCount(),
+                                                           c.hostIoCache(), "", c.attachments()))
+                .toList();
         Set<String> kept = new HashSet<>();
         for (MachineSettings.Controller c : after)
             if (!c.isNew())
@@ -2731,6 +3100,9 @@ public final class VBoxClient implements AutoCloseable
                     sm.temporaryEjectDevice(c1.name(), a1.port(), a1.device(), a1.tempEject());
                 if (!usb && type != DeviceType.Floppy && a1.hotPluggable() != (a0 != null && a0.hotPluggable()))
                     sm.setHotPluggableForDevice(c1.name(), a1.port(), a1.device(), a1.hotPluggable());
+                if (!a1.bandwidthGroup().equals(a0 == null ? "" : a0.bandwidthGroup()))
+                    sm.setBandwidthGroupForDevice(c1.name(), a1.port(), a1.device(),
+                                                  bandwidthGroup(sm, a1.bandwidthGroup()));
             }
         }
     }
@@ -2743,11 +3115,13 @@ public final class VBoxClient implements AutoCloseable
             for (MachineSettings.Attachment a : c1.attachments())
                 if (a.isNewDisk())
                 {
-                    IMedium disk = vbox.createMedium("VDI", a.mediumLocation(), AccessMode.ReadWrite,
-                                                     DeviceType.HardDisk);
+                    IMedium disk = vbox.createMedium(diskFormat(a.mediumLocation()), a.mediumLocation(),
+                                                     AccessMode.ReadWrite, DeviceType.HardDisk);
                     created.add(disk);
-                    /* A dynamically allocated VDI takes moments to create, so wait here. */
-                    IProgress progress = disk.createBaseStorage(a.newDiskBytes(), List.of(MediumVariant.Standard));
+                    /* A dynamically allocated disk takes moments to create, so wait here. A pre-allocated one
+                       takes as long as writing its size, the same as when the Qt GUI makes it. */
+                    IProgress progress = disk.createBaseStorage(a.newDiskBytes(),
+                            List.of(a.newDiskFixed() ? MediumVariant.Fixed : MediumVariant.Standard));
                     progress.waitForCompletion(-1);
                     if (progress.getResultCode() != 0)
                     {
@@ -2846,8 +3220,83 @@ public final class VBoxClient implements AutoCloseable
     {
         if (a.mediumLocation().isEmpty())
             return null;
+        /* A drive of the host is there already; opened by its path it would be taken for an image. */
+        for (IMedium drive : hostDrives(type))
+            if (drive.getLocation().equals(a.mediumLocation()))
+                return drive;
         AccessMode mode = type == DeviceType.HardDisk ? AccessMode.ReadWrite : AccessMode.ReadOnly;
         return vbox.openMedium(a.mediumLocation(), type, mode, false);
+    }
+
+    private List<IMedium> hostDrives(DeviceType type)
+    {
+        return type == DeviceType.DVD ? vbox.getHost().getDVDDrives()
+               : type == DeviceType.Floppy ? vbox.getHost().getFloppyDrives() : List.of();
+    }
+
+    /**
+     * What can be put into a drive of this type ("DVD", "Floppy"), or in place
+     * of a disk ("HardDisk"): the host's drives and the images VirtualBox
+     * knows whose file is there. Only an optical image can be in use by
+     * several machines at once, so the others are left out while one has them.
+     */
+    public CompletableFuture<List<MediumChoice>> mediumChoices(String deviceType)
+    {
+        return mediumChoices(deviceType, "");
+    }
+
+    /**
+     * As mediumChoices(deviceType), but an image that only machine ownId
+     * uses is listed too: its Settings dialog may have taken it out of the
+     * slot it is in. A disk that is part of one of its snapshots is not.
+     */
+    public CompletableFuture<List<MediumChoice>> mediumChoices(String deviceType, String ownId)
+    {
+        return call(() ->
+        {
+            DeviceType type = DeviceType.valueOf(deviceType);
+            List<MediumChoice> out = new ArrayList<>();
+            for (IMedium d : hostDrives(type))
+                out.add(new MediumChoice(d.getLocation(), d.getName(), true));
+            List<MediumChoice> images = new ArrayList<>();
+            for (IMedium m : type == DeviceType.DVD ? vbox.getDVDImages()
+                             : type == DeviceType.Floppy ? vbox.getFloppyImages() : vbox.getHardDisks())
+                if ((type == DeviceType.DVD || m.getMachineIds().isEmpty() || onlyCurrentStateOf(m, ownId))
+                    && m.getChildren().isEmpty() && new File(m.getLocation()).exists()
+                    && known(m))
+                    images.add(new MediumChoice(m.getLocation(), m.getName(), false,
+                                                type == DeviceType.HardDisk ? m.getLogicalSize() : m.getSize(),
+                                                m.getFormat()));
+            images.sort(Comparator.comparing(MediumChoice::name, String.CASE_INSENSITIVE_ORDER));
+            out.addAll(images);
+            return List.copyOf(out);
+        });
+    }
+
+    /**
+     * Whether m can be read. Main reads a medium's size only once it has
+     * been opened, so an image nothing has used since VBoxSVC started is
+     * refreshed first, as the Qt GUI's medium enumerator does.
+     */
+    private static boolean known(IMedium m)
+    {
+        if (m.getState() != MediumState.NotCreated && m.getState() != MediumState.Inaccessible
+            && (m.getLogicalSize() > 0 || m.getSize() > 0))
+            return true;
+        try
+        {
+            return m.refreshState() != MediumState.Inaccessible;
+        }
+        catch (RuntimeException e)
+        {
+            return false;
+        }
+    }
+
+    /** Whether machine id uses m, and only in its current state. */
+    private static boolean onlyCurrentStateOf(IMedium m, String id)
+    {
+        return !id.isEmpty() && m.getMachineIds().equals(List.of(id)) && m.getSnapshotIds(id).equals(List.of(id));
     }
 
     private static boolean has3d(IGraphicsAdapter g)

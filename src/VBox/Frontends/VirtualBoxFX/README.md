@@ -22,6 +22,14 @@ launches the existing Qt `VirtualBoxVM` window via
     page, and the context menu shows and hides sections. This is kept in
     `GUI/Details/Elements`, which the Qt manager uses too; FX keeps the
     entries it does not know.
+  - **Quick edits** (Phase 20): values that the machine's state lets you
+    change are links, as in Qt. Name, OS type, memory, video memory, boot
+    order and network open a small dialog; graphics, audio and USB
+    controller, host audio driver, hard disk, disc and the window's settings
+    a menu. A hard disk can be changed while the machine is off, a disc also
+    while it runs. Only the value that was changed is written.
+  - The *User Interface* section (how the machine's window opens and which
+    bars it has) is hidden at first, as in Qt; the context menu shows it.
   - A **preview** of the first screen: live while the machine runs, dimmed
     while it is paused or saved. Its menu sets how often it is renewed
     (`GUI/Details/Elements/Preview/UpdateInterval`). Nothing is asked for
@@ -138,6 +146,33 @@ launches the existing Qt `VirtualBoxVM` window via
     a small live preview. A click on the name selects that machine.
   - *Ctrl+A* adds a machine to the list, as in the Qt manager; it does not
     select all.
+- **User interface** (Phase 20, *Settings > User Interface*): how the
+  machine's own window looks. This is the Qt runtime window's extra data, so
+  the Qt manager shows and changes the same:
+  - The visual state it opens in: normal, full-screen, seamless or scaled.
+  - The menu bar, its menus and what each of them shows.
+  - The status bar, which indicators it has and in what order (drag them, or
+    *Move Left* and *Move Right* in their context menu).
+  - The mini toolbar of the full-screen and seamless modes, at the top or the
+    bottom.
+
+  Only what changed is written, after the machine's settings. Names that FX
+  does not know are kept. Where the global extra data says otherwise, the
+  default is written out for the machine, or the global value would show.
+- **VM activity** (Phase 19):
+  - The *VM Activity* tab charts the last two minutes of the selected
+    machine: CPU (guest and VMM), memory, network, disk and USB, each with
+    its current value, average and total. Point at a chart to read the values
+    at that moment. The machine is asked once a second, only while the tab
+    can be seen. The charts stand still while it is paused and start anew
+    when it is started again.
+  - Memory needs the Guest Additions running in the guest, as in Qt. VM
+    exits have a chart only with Qt's `GUI/VMActivityMonitorShowVMExits`.
+  - *Save to File…* writes what the charts show as tab-separated text.
+  - *Tools > VM Activity Overview…* shows the host's CPU, memory and root
+    file system, and a sortable table of what every running machine uses. A
+    double click opens that machine's tab. The *Columns* to show and *Show
+    machines that are not running* are stored where the Qt manager keeps them.
 - **Groups** (Phase 5): drag a machine, all selected ones (Phase 18) or a
   whole group to another group or to another place in the tree. Drop machines
   on the middle of another machine's row to put them in a new group with it,
@@ -167,13 +202,34 @@ launches the existing Qt `VirtualBoxVM` window via
   - Checked as in Qt, plus Main's bus limits: names given and different,
     devices within the ports and of a type the bus takes, a disk chosen for
     every hard disk slot, no disk attached twice, new disk files free and
-    named `.vdi`.
+    named for their format.
   - Saved in the order Main needs: removed controllers go first, devices
     that moved are detached, renames go through a temporary name (so two
     controllers can swap names), then controllers are configured and added,
     new disks created, devices attached and their flags set. If Main
     refuses anything, the session's changes are discarded and the disks
     this save created are deleted.
+  - *Bus* (Phase 22): a controller can move to another bus, as in Qt. The
+    list has only the buses that take all its devices and can have one more
+    controller. Devices keep their slot where it exists on the new bus and
+    take the first free one otherwise; the type becomes the bus's first, and
+    the ports grow to fit. On save the controller is removed and made anew.
+  - *New Disk…* (Phase 22) also asks for the format, VDI, VMDK or VHD, and
+    whether to pre-allocate the full size. The file name's extension follows
+    the format; a VHD can be at most 2040 GB.
+  - *Existing Disk…*, *Other Disk…* and a drive's *Choose…* (Phase 22) open a
+    list of what VirtualBox knows, as Qt's medium selector does: the host's
+    drives, then images with their size and format, searchable. Disks that
+    another machine or a snapshot uses are left out, and so are disks already
+    in this dialog. *Add File…* still takes any file.
+  - *Bandwidth* (Phase 22): a hard disk can be put in a bandwidth group, and
+    so can a network adapter (*Network*, *Bandwidth group*). *Groups…* lists
+    the machine's groups of that kind, with their limit in MB/s and what uses
+    them. Groups are added and removed only while the machine is off (Main's
+    rule). Removing one takes its disks or adapters out of it. Limits can be
+    changed in any state, and a running machine follows them at once. A disk
+    group needs at least 1 MB/s; a network group's 0 means no limit. The Qt
+    GUI has no editor for these; VBoxManage `bandwidthctl` does the same.
 - **Settings of a running or saved machine** (Phase 10): the dialog opens
   with a note saying what can change, and enables only what Main changes
   in that state (`Machine::i_checkStateDependency` and the setters' own
@@ -216,7 +272,8 @@ launches the existing Qt `VirtualBoxVM` window via
   - Serial Ports (powered off only, as in Qt): a tab per port; COM1–COM4
     or a user-defined IRQ and I/O port; the mode (disconnected, host pipe,
     host device, raw file, TCP); *Connect to an existing pipe or socket*
-    for a pipe or TCP; and the path or address. Checked as in Qt: IRQs and
+    for a pipe or TCP; the path or address; and (Phase 23) the UART type
+    (16450, 16550A, 16750). Checked as in Qt: IRQs and
     I/O ports differ, paths differ, and every connected port has one. Main
     refuses a mode that needs a path while the path is empty, so a new path
     is set before the mode and an emptied one after it.
@@ -294,6 +351,25 @@ launches the existing Qt `VirtualBoxVM` window via
     A USB pointing device without a USB controller is a problem, as in
     Qt's validation. The execution cap carries Qt's notes (below 40%; below
     100% with more than one processor).
+  - *Device extras* (Phase 23). The Qt GUI has only the first; the others
+    are what VBoxManage `modifyvm` sets.
+    - *Reset Keys to Default* beside *Enable Secure Boot* (on the Firmware row), as Qt's button:
+      after a question like Qt's, the default keys (Oracle's platform key and
+      Microsoft's signatures) are enrolled again on save.
+    - *Keyboard*: PS/2 or USB, as `getSupportedKeyboardHIDTypes` lists
+      them; a USB keyboard needs a USB controller, as a USB mouse does.
+    - *CPU hot-plug* (Processor): *Processors* becomes the most the machine
+      can have, and a box for each says whether it is attached (processor 0
+      always is). Turning it on attaches all, as Main does. While the
+      machine runs, only the boxes can change: processors are attached and
+      detached after the save, one by one, and a detach the guest refuses
+      (it needs the Guest Additions) is reported. Saved in the order Main
+      allows: detach, then the count, then attach, then hot-plug off.
+    - *Debug options* (Acceleration) for the Hyper-V interface's debugger.
+      Checked as Main reads them when the machine starts, where an unknown
+      key stops it: `key=value` separated by commas, spaces included, keys
+      `enabled`, `address`, `port`, `vendor`, `vsinterface` and
+      `hypercallinterface`.
   - Secure boot needs EFI firmware, and is kept as it was on any other.
     Turning it on works as in Qt: a machine without a UEFI variable store
     gets one (`INvramStore::initUefiVariableStore`), with Oracle's platform
@@ -354,10 +430,35 @@ launches the existing Qt `VirtualBoxVM` window via
   the mouse, the host screen saver and keyboard capture. Settings live where
   the Qt manager keeps them (system properties, the host update agent, global
   extradata), so both managers show the same; only what changed is written.
+  - *Input* (Phase 21): the host key combination, up to three keys. They are
+    picked from a menu, not pressed as in Qt, because JavaFX does not tell the
+    left Ctrl, Alt or Shift from the right one.
+  - *Shortcuts* (Phase 21): the keyboard shortcuts of machine windows and of
+    the Qt manager, in a table that can be searched. Click the field and press
+    the keys. Changed ones are bold; keys used twice in the same window are
+    red and stop *Save*, as in Qt. Only what differs from Qt's defaults is
+    stored.
+  - This manager's menus and log windows use the same manager shortcuts and
+    follow a change at once. Its own F5 (*Refresh*) and F2 (*Rename Group*)
+    give way to a shortcut with those keys. Keys that can be typed, such as a
+    plain letter, are refused: they would run while you search.
+  - *Display* also has the font size of VirtualBox's own windows (40 to 200 %)
+    and their colour theme (Phase 21). As in Qt, the theme can only be chosen
+    on Windows; on Linux and macOS those windows follow the desktop.
 - **Logs** (Phase 5, *Machine > Show Log…*, Ctrl+L): VBox.log, its older
   copies and VBoxHardening.log, read through Main, with line numbers; find
   (Enter / Shift+Enter, F3) with a match count, only matching lines, copy
   (Ctrl+C), reload, save a copy. Up to 64 MB of a log is shown.
+  - *Filter* (Phase 21) shows only the lines with any, or all, of some terms.
+    A term is a word or a regular expression, and capitals do not matter; one
+    that is not a valid expression is looked for as plain text. Qt's
+    suggestions (`NAT`, `PGM` and so on) are in a menu. Find then looks in the
+    lines that are left.
+  - *Bookmarks* (Phase 21): click a line's number, or Ctrl+B; F2 and Shift+F2
+    go through them, the menu lists them. They last until the manager exits
+    and go away when the file becomes another run's log.
+  - *Help > VBoxSVC Log…* (Phase 21) shows VBoxSVC.log and its older copies
+    from the VirtualBox home folder in the same kind of window.
 - **Remove**: Remove Only, or Delete All Files (settings, logs, snapshots, hard
   disks, and ISO or floppy images inside the machine's own folder; images
   elsewhere are kept, as in the Qt GUI). Running machines cannot be removed.
@@ -420,10 +521,10 @@ Options (Maven properties passed through to the app):
 | `vboxfx.snapshotOva` | *(empty)* | also render the Import dialog for this appliance (nothing is imported) |
 | `vboxfx.snapshotDrop` | *(empty)* | `NAME=GROUP`: also move machine NAME into GROUP as a drop would. **This changes the machine**: for test machines only |
 | `vboxfx.snapshotIso` | *(empty)* | also render the New VM dialog with this installer ISO (nothing is created) |
-| `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB`, `dvd:CTRL`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
+| `vboxfx.snapshotStorage` | *(empty)* | `MACHINE\|op;op;…`: opens that machine's Settings on Storage, runs each op through the page's own code (`add:TYPE`, `rename:OLD=NEW`, `type:`, `ports:`, `cache:`, `remove:`, `newdisk:CTRL=GB[,FORMAT][,fixed]`, `dvd:CTRL`, `attach:CTRL=FILE`, `mount:DEV=FILE`, `move:DEV=DEV`, `flag:DEV=ssd\|live\|hotplug`, `bus:CTRL=BUS`, `bw:GROUP=Disk\|Network/MB`, `bwlimit:GROUP=MB`, `bwdel:GROUP`, `bwdisk:DEV=GROUP`, `bwnic:SLOT=GROUP`, `select:`; a device is `CTRL@PORT.DEVICE`), captures `-storage-N.png`, then saves and prints what Main reports. **Changes the machine and may create disks**: for test machines only |
 | `vboxfx.snapshotGroups` | *(empty)* | `op;op;…`, each run through the manager's own code and captured as `-groups-N.png`: `search:TEXT`, `sort:/PATH`, `rename:/PATH=NAME`, `ungroup:/PATH`. **All but search change machines or the stored layout**: for test machines only |
 | `vboxfx.snapshotPick` | *(empty)* | select the snapshot of this NAME in the Snapshots tab: capture its details as `-snapshot-details.png` and the Clone dialog from it as `-snapshot-clone.png` (nothing is cloned) |
-| `vboxfx.snapshotActions` | *(empty)* | `MACHINE\|op;op;…`: only presses these machine actions, captures `-action-N.png` after each (questions are captured and answered with yes), then exits: `start`, `show`, `headless`, `detachable`, `pause`, `resume`, `reset`, `save`, `discard`, `poweroff`, `folder`, `move:FOLDER`, `add:FILE`, `menu` and `menubar` (the context and Machine menus). **Starts, stops and moves the machine**: for test machines only |
+| `vboxfx.snapshotActions` | *(empty)* | `MACHINE\|op;op;…`: only presses these machine actions, captures `-action-N.png` after each (questions are captured and answered with yes), then exits: `start`, `show`, `headless`, `detachable`, `pause`, `resume`, `reset`, `save`, `discard`, `poweroff`, `folder`, `move:FOLDER`, `add:FILE`, `menu` and `menubar` (the context and Machine menus), `edit:KIND` (a quick edit as from its link, e.g. `edit:MEMORY`, `edit:DRIVE/CONTROLLER/PORT/DEVICE`, `edit:NETWORK/SLOT`), `tab:N`, `wait:MS`, `activity` and `overview` (print what the VM Activity tab and the overview show). **Starts, stops and moves the machine**: for test machines only |
 | `vboxfx.snapshotInstall` | *(empty)* | with `vboxfx.snapshotIso`: press *Create and Install* for a machine of this NAME, started headless. **This creates and starts a machine**: for testing only |
 
 Scene captures cannot show the title bar buttons or open menus. The capture
@@ -461,10 +562,12 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
                    CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
                    RecordingState / MediumLockedException /
-                   MachineDetails / ScreenImage /
+                   MachineDetails / ScreenImage / VmActivity / HostActivity /
+                   WindowSettings / MediumChoice /
                    GlobalPreferences / LogFile / LogText / IsoInfo /
                    UnattendedSpec
                    are plain values for the UI.
+                   VmStatistics: reads the counters of IMachineDebugger (unit-tested)
 org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
                    GroupDefinitions: the Qt group layout format (unit-tested)
                    SettingsCheck: settings validation, in words (unit-tested)
@@ -473,6 +576,10 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    PreferencesCheck: the Qt preference formats and checks (unit-tested)
                    GroupMoves: new group lists for a drop; Main's group name rules (unit-tested)
                    LogSearch: log lines and find (unit-tested)
+                   LogFilter / LogBookmarks: the log window's filter and marks (unit-tested)
+                   HostKey: the host key combination, on each host (unit-tested)
+                   Shortcuts: the Qt GUI's actions (shortcuts.txt) and stored keys (unit-tested)
+                   QtKeys: Qt key sequences to and from JavaFX (unit-tested)
                    UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
                    MachineFilter: the tree's search (unit-tested)
                    MachineAction: what can be done in which state, and the questions (unit-tested)
@@ -480,11 +587,16 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    FolderCommand: how to open the host's file manager (unit-tested)
                    DetailsLayout: the Qt format of the shown and folded sections (unit-tested)
                    DetailsSummary: the lines of the Details sections (unit-tested)
+                   QuickEdit: one value to change from Details, when and to what (unit-tested)
+                   ActivityMetric / ActivityHistory: what is charted, rates and scales (unit-tested)
+                   ActivityColumn: the overview's columns and Qt's names for them (unit-tested)
                    SettingLabels: names of Main's values, for Settings and Details
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SelectionPane, ScreenPreview, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
+                   WindowPage, QuickEditor,
                    MediaPane, NetworksPane, CloneDialog, ExportDialog,
-                   ImportDialog, PreferencesDialog, LogViewer,
+                   ImportDialog, PreferencesDialog, HostKeyField, ShortcutsEditor, LogViewer,
+                   ActivityPane, ActivityChart, ActivityOverviewPane,
                    WindowActivator, DevCapture
 ```
 
@@ -496,6 +608,143 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 23 (2026-12-20), on two machines made by VBoxManage (64 MB each, the
+interpreter engine, in the same driverless sandbox as Phase 21): one powered
+off, with EFI, secure boot and Hyper-V; one with CPU hot-plug (processors 0
+and 1 of 4 attached), running. Driven through `VBoxClient` from a separate test
+program, then in the app with real mouse and keyboard input and
+`vboxfx.snapshotSettings` (light and dark). The results were read back with
+`VBoxManage showvminfo`, `modifynvram listvars` and the `.vbox` files:
+
+| Check | Result |
+|---|---|
+| Keyboard, UART type and debug options read | PS/2, 16550A, empty; the lists offer PS/2, USB, PS/2 and USB, and the three UARTs |
+| A USB keyboard without a USB controller | A problem; with OHCI none. Saved: `hidkeyboard="usbkbd"`, UART 16750, `paravirtdebug="enabled=1,port=50000"`, read back equal |
+| Hot-plug on with 0 and 2 of 4; then 2 processors (0, 1); 6 (0, 1, 5); off with 3; on with 0 and 3 of 4; off | Each read back as saved, in the order Main allows |
+| Processor 0 detached | A problem; Main also refuses ("It is not possible to detach CPU 0"); nothing changed |
+| The machine started with `enabled=1,port=50000` | Runs, with the Hyper-V debug device |
+| The machine started with `enabled=1, port=50000` (by VBoxManage) | Main refuses to start it: "Unrecognized Hyper-V debug option ' port'"; the dialog reports the space and greys out Save |
+| `db` deleted from the store, then *Reset Keys to Default*, confirmed, saved | A question like Qt's; the button reads *Keys Reset on Save*; after the save `db` is back and secure boot is on. Also by the test program |
+| The reset on a saved machine | Refused by the dialog's check |
+| Running: processor 2 ticked and saved | Attached at once; in the settings file |
+| Running: processor 3 unticked (no guest to release it) | The Activity panel: "Processor 3 could not be detached: Hot-Remove was aborted because the CPU may still be used by the guest. The other changes were saved." |
+| Running: a new processor count, or a USB keyboard | Refused by the dialog's check; Main refuses the keyboard ("not mutable"), and nothing changes |
+| Hot-plug turned off and on in the dialog | The boxes go and come back as the machine has them |
+| Settings opened and saved without a change | `settings round trip unchanged`; the settings file unchanged byte for byte |
+| Light and dark | Nothing cut off |
+| `mvn test` | 136 tests pass (3 new) |
+
+Not tested: a guest that uses hot-plugged processors or releases one (this
+needs a Linux guest with the Guest Additions), a Hyper-V debugger connecting,
+a guest booting with the reset keys, Windows and macOS hosts.
+
+Phase 22 (2026-12-20), on three machines made by VBoxManage (64 MB each): one
+with an IDE and a SATA controller, one with a disk in a disk group and an
+adapter in a network group, and one with a disk another machine cannot use,
+plus two free disks and an ISO VirtualBox knows. Same sandbox as Phase 21, the
+app driven with real mouse and keyboard input and by
+`vboxfx.snapshotStorage`. The results were read back with `VBoxManage
+showvminfo`, `showmediuminfo`, `bandwidthctl` and the `.vbox` files:
+
+| Check | Result |
+|---|---|
+| IDE with a disk and a drive moved to SCSI | An LsiLogic controller with 16 ports, the disk on port 0 and the drive on port 1 |
+| The bus list | Without SCSI once the machine has one SCSI controller; with IDE once none is left |
+| SATA with two disks moved to PCIe, and by script to VirtioSCSI | NVMe or virtio-scsi with both disks; *Optical* is off on NVMe |
+| *New Disk…*: VMDK, 1 GB, pre-allocated; by script a VHD | A fixed VMDK (`-flat.vmdk` of 1 GiB); a dynamic VHD; the file name follows the format |
+| *Existing Disk…* | Lists the two free disks with their size, not the one another machine uses nor this machine's own; the chosen one is attached |
+| A drive's *Choose…* | Lists the ISO; it is mounted on save |
+| Disk and network groups: added, a duplicate name, assigned, saved | Stored with their limits (5 and 2 MiB/s); the disk and the adapter are in them; a duplicate is refused |
+| A network group of 0 MB/s | Stored as no limit |
+| A group in use removed | Gone from Main; its disk is in no group |
+| Running: the group choice, *Groups…*, a limit raised from 20 to 40 MB/s | The choice and Add are off; Main has 40 MiB/s while it runs |
+| Settings opened and saved without a change | `settings round trip unchanged` |
+| Light | Nothing cut off |
+| `mvn test` | 133 tests pass (8 new) |
+
+Not tested: whether a running machine's disks really slow to the new limit (its
+log shows only the limit it started with), a host's own drives in the list
+(the sandbox has none), the dark theme, Windows and macOS hosts.
+
+Phase 21 (2026-12-20), on two machines made by VBoxManage (64 MB each), one
+run three times and one never started. Same sandbox as Phase 20, the app driven
+with real mouse and keyboard input. The stored values were read back with
+`VBoxManage getextradata global`, the filter's counts compared with `grep`:
+
+| Check | Result |
+|---|---|
+| Host key: none, two and three keys, *Default* | Stored as `0`, `65507,65513`, `65507,65508,65513` and `65508`; a fourth key cannot be added |
+| Shortcuts of both windows: new keys, *None*, *Restore Defaults* | Stored in Qt's format, only what differs (`Pause=None,Reset=Z`); nothing left after restoring |
+| The same key twice; a plain letter in the manager | Both red, named below, Save is off; refused with the reason |
+| Preferences saved without a change | Nothing written |
+| Manager shortcuts changed here or with VBoxManage | The menus show and use them at once; *Refresh* gives up F5 when another action has it; a stored plain letter is ignored |
+| Font size | Stored; the colour theme is off on this host, as in Qt |
+| Log filter: any or all terms, a suggestion, an invalid expression, find within it | Same counts as `grep`; the expression is taken as text |
+| Bookmarks: by click, Ctrl+B, F2, Shift+F2, the menu, all removed | Work; those the filter hides are marked in the menu |
+| Reload; a reload after another run | Bookmarks stay; they go when the file is a new one |
+| A 60 MB log with 783,870 lines | Read in 2.8 s, filtered in 0.7 s; its saved copy is identical |
+| Help > VBoxSVC Log… | The log and its older copies |
+| Escape in a log window | Closes a menu, clears the find field, then closes the window |
+| Light, dark | Nothing cut off |
+| `mvn test` | 125 tests pass (12 new) |
+
+Not tested: whether the Qt windows follow the host key, shortcuts and font size
+written here, the colour theme (it applies on Windows only), keyboard layouts
+other than US, Windows and macOS hosts.
+
+Phase 20 (2026-12-20), on two machines made by VBoxManage (64 MB each), one
+kept off and one started, saved and resumed. Same sandbox as Phase 19, so
+without `/dev/vboxdrv`, the app driven with real mouse and keyboard input. The
+results were read back with `VBoxManage showvminfo` and `getextradata`:
+
+| Check | Result |
+|---|---|
+| Off: each value of the quick edits but the OS type and audio controller | Changed in VirtualBox and in Details |
+| OS type, audio controller | Their editors open; closed without a change |
+| Boot order with a device twice; the name of another machine | Said in the dialog; Save is off |
+| Memory of 2 MB, or no number | Red, Save is off; Enter only corrects it |
+| Running | Disc and network are links and change in the running machine; name, OS type, memory, hard disk, audio and USB controller are not links |
+| Saved | Name, audio driver and network are links, discs are not (Main refuses); another driver, then resumed: runs |
+| Memory changed here while VBoxManage changed the CPUs | Both changes kept |
+| Extra data changed with VBoxManage | Shown in Details at once |
+| Status bar off in the global extra data, on for the machine | `true` is written for the machine |
+| Settings page: a menu and an item hidden, an indicator hidden, another dragged to the front | Stored in Qt's format; an item hidden before stays hidden |
+| Keyboard | The changed value keeps the focus; Enter and Space open its editor, Escape closes it |
+| Light, dark, a window 800 pixels wide | Nothing cut off |
+| `mvn test` | 113 tests pass (17 new) |
+
+Not tested: whether the Qt runtime window follows the settings written here,
+a host's own optical or floppy drive, choosing a disc by its file, *Move Left*
+and *Move Right*, Windows and macOS hosts.
+
+Phase 19 (2026-12-20), on three machines made by VBoxManage (64 MB each): one
+that reads and writes its disk all the time, one that boots from the network
+and then keeps changing the screen, and one with a small boot program that
+reports to the host as the Guest Additions do, its memory going up and down.
+Same sandbox and headless GNOME session as Phase 18, the app driven with real
+mouse input and by `vboxfx.snapshotActions`:
+
+| Check | Result |
+|---|---|
+| Disk, network and memory | Charted: the disk loop's rate, a spike for each network boot and the totals twice as high after the second, the reported memory |
+| Reading, as seen by VirtualBox | No events from it |
+| Time, debug build, on a busy host | 17 to 41 ms for a machine, 7 ms for the host |
+| Pause, then resume | The charts stand still and are dimmed; they go on |
+| Power off, then start | A hint; the charts start anew, memory included |
+| No Guest Additions; several machines selected | A hint in place of the memory chart; a hint to select one |
+| Pointing at a chart | The values at that moment |
+| Save to File | 22 rows with 11 columns, as charted; the status line names the file |
+| A narrow pane | The charts go below their values |
+| Overview: sorting, hiding a column, showing all, a paused machine | Sorted; stored under Qt's names; listed, with dashes |
+| Double click in the overview | That machine's VM Activity tab |
+| `GUI/VMActivityMonitorShowVMExits` set with VBoxManage | The VM exits chart appears at once |
+| `mvn test` | 96 tests pass (11 new) |
+
+Not tested: a guest with the real Guest Additions, USB traffic, the guest's
+own CPU share (these machines run with the interpreter, which counts as VMM),
+many machines at once, Windows and macOS hosts, and whether the Qt manager
+follows the columns stored here.
 
 Phase 18 (2026-12-19), on seven machines made by VBoxManage (64 MB, a boot
 floppy that keeps changing the screen; one with a broken settings file), in
@@ -1001,14 +1250,10 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - `finalize()`-based cleanup in the bridge will break once the JDK removes
   finalization; it needs `Cleaner` or explicit release before that.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
-- Settings not yet: changing a controller's bus (Qt can), a new disk's
-  format or fixed size, choosing a disk from the media list rather than
-  a file, host drives (passthrough), bandwidth groups, disk encryption,
-  resetting secure boot's keys to the defaults (Qt can), the keyboard
-  device, paravirtualization debug options, a serial port's UART type, a USB filter's
-  masked interfaces, recording limits (time, size) and per-screen
+- Settings not yet: host drives (passthrough), disk encryption, a USB
+  filter's masked interfaces, recording limits (time, size) and per-screen
   options, remote display properties other than the ports, a Generic
-  attachment's driver properties, hot-plugging CPUs, and releasing a
+  attachment's driver properties, and releasing a
   medium from a running machine in the media manager (it takes a write
   lock, which Main refuses).
 - Main: `WebMWriter::writeSeekHeader` asserts that a recording is longer
@@ -1025,9 +1270,14 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Machine actions not yet: closing only the window of a detachable machine
   from the manager (Qt has the item but not the code), a desktop shortcut,
   and raising a VM window on Windows.
-- Details not yet: values to click on, as in Qt (mount a disc, change the
-  memory), the User Interface section, and secure boot (reading it takes a
-  lock).
+- Java bindings: `IPerformanceCollector.queryMetricsData` of the XPCOM glue
+  always fails (`IUnknown` has no constructor for what `Helper.wrap2` passes).
+  FX calls the generated interface below it instead.
+- VM activity not yet: cloud machines, and the Qt runtime window's own
+  activity page stays as it is.
+- Details not yet: secure boot (reading it takes a lock).
+- User interface not yet: the runtime window's other extra data (scale
+  factor, close actions, guest screen resizing) and macOS's Window menu.
 - Main: a hard disk attached and detached again before the settings are
   saved keeps its reference to the machine until VBoxSVC restarts
   (`Machine::i_commitMedia` drops only disks attached before), so it can
@@ -1054,10 +1304,14 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   layout until the Qt manager saves it; both managers ignore it.
 - Drag and drop: whether Ctrl is held counts when the drag starts. Qt also
   follows it during the drag, but JavaFX does not report keys then.
-- Preferences not yet: the host key and keyboard shortcuts, the Qt windows'
-  colour theme and font size, checking for updates now.
-- Logs not yet: other logs (VBoxSVC, the installer), filters and bookmarks as
-  in the Qt log viewer, several machines in one window.
+- Preferences not yet: checking for updates now.
+- Shortcuts: the list in `shortcuts.txt` was taken from the Qt sources
+  (`globals/UIActionPool*.cpp`) and has to follow them by hand. The debugger's
+  and the macOS Dock's actions are not in it; keys stored for them are kept.
+  Qt's *Snapshot Pane* and *Media Manager* shortcuts and the like can be set,
+  but this manager has no keys for those pages yet.
+- Logs not yet: the installer's log, several machines in one window, line
+  wrapping and the font size.
 - The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and
   `glue-java.xsl` (fork PR #22, merged into `main`, not yet into this branch); the
   workaround here stays correct with or without it.

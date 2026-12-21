@@ -44,7 +44,9 @@ public final class SettingLabels
             "PIIX3", "IDE (PIIX3)", "PIIX4", "IDE (PIIX4)", "ICH6", "IDE (ICH6)", "IntelAhci", "SATA (AHCI)",
             "LsiLogic", "SCSI (LsiLogic)", "BusLogic", "SCSI (BusLogic)", "LsiLogicSas", "SAS (LsiLogic SAS)",
             "I82078", "Floppy (I82078)", "USB", "USB", "NVMe", "NVMe", "VirtioSCSI", "virtio-scsi");
-    public static final Map<String, String> AUDIO_DRIVER = labels("Null", "Null Audio Driver",
+    public static final Map<String, String> AUDIO_DRIVER = labels("Default", "Default", "Null", "Null Audio Driver",
+                                                                  "OSS", "OSS Audio Driver",
+                                                                  "ALSA", "ALSA Audio Driver",
                                                                   "Pulse", "PulseAudio",
                                                                   "WinMM", "Windows Multimedia",
                                                                   "DirectSound", "Windows DirectSound",
@@ -53,6 +55,10 @@ public final class SettingLabels
     public static final Map<String, String> MEDIUM_TYPE = labels("Writethrough", "Write-through",
                                                                  "MultiAttach", "Multi-attach",
                                                                  "Readonly", "Read-only");
+    /** How a machine's window opens (WindowSettings). */
+    public static final Map<String, String> VISUAL_STATE = labels("Normal", "Normal (window)",
+                                                                  "Fullscreen", "Full-screen", "Scale", "Scaled");
+    public static final Map<String, String> MINI_TOOLBAR = labels("Top", "At the top", "Bottom", "At the bottom");
 
     private SettingLabels() {}
 
@@ -60,6 +66,12 @@ public final class SettingLabels
     public static String of(Map<String, String> labels, String value)
     {
         return labels.getOrDefault(value, value);
+    }
+
+    /** "Mini Toolbar" as "Mini toolbar". */
+    static String sentence(String title)
+    {
+        return title.charAt(0) + title.substring(1).toLowerCase(java.util.Locale.ROOT);
     }
 
     private static Map<String, String> labels(String... pairs)

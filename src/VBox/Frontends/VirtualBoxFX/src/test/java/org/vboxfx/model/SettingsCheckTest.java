@@ -18,19 +18,25 @@ import org.vboxfx.api.SettingsOptions;
 
 class SettingsCheckTest
 {
-    private static final SettingsOptions OPTIONS = new SettingsOptions(
-            SettingsOptions.Access.FULL, "", "x86", 4, 16384, 16384, 1, 8, 8, 64,
-            Map.of("VMSVGA", new SettingsOptions.VramRange(2, 256, 256),
-                   "VBoxVGA", new SettingsOptions.VramRange(1, 256, 256)),
-            List.of("VMSVGA"), List.of("BIOS", "EFI"), List.of("Null", "Floppy", "DVD", "HardDisk", "Network"), 4,
-            List.of("None", "v2_0"), List.of("VBoxVGA", "VMSVGA"), List.of("AC97", "HDA"), List.of("I82540EM"), 4,
-            List.of("None", "OHCI"), Map.of(), List.of("eth0"), List.of(), List.of(), List.of(), List.of(), "/vm",
-            List.of("Disabled", "Bidirectional"), List.of("Disabled", "Bidirectional"), 4,
-            List.of("Disconnected", "HostPipe", "HostDevice", "RawFile", "TCP"), List.of("Null", "External", "Guest"),
-            "", List.of("Video", "Audio"), List.of(), List.of("PIIX3", "ICH9"), List.of("PS2Mouse", "USBTablet"),
-            List.of("None", "Default", "KVM"), List.of("Default", "HwVirt", "NativeApi"), true, true, true);
+    static final SettingsOptions OPTIONS = optionsFor(SettingsOptions.Access.FULL);
 
-    private static MachineSettings valid()
+    static SettingsOptions optionsFor(SettingsOptions.Access access)
+    {
+        return new SettingsOptions(
+                access, "", "x86", 4, 16384, 16384, 1, 8, 8, 64,
+                Map.of("VMSVGA", new SettingsOptions.VramRange(2, 256, 256),
+                       "VBoxVGA", new SettingsOptions.VramRange(1, 256, 256)),
+                List.of("VMSVGA"), List.of("BIOS", "EFI"), List.of("Null", "Floppy", "DVD", "HardDisk", "Network"), 4,
+                List.of("None", "v2_0"), List.of("VBoxVGA", "VMSVGA"), List.of("AC97", "HDA"), List.of("I82540EM"), 4,
+                List.of("None", "OHCI"), Map.of(), List.of("eth0"), List.of(), List.of(), List.of(), List.of(), "/vm",
+                List.of("Disabled", "Bidirectional"), List.of("Disabled", "Bidirectional"), 4,
+                List.of("Disconnected", "HostPipe", "HostDevice", "RawFile", "TCP"), List.of("Null", "External", "Guest"),
+                "", List.of("Video", "Audio"), List.of(), List.of("PIIX3", "ICH9"), List.of("PS2Mouse", "USBTablet"),
+                List.of("None", "Default", "KVM"), List.of("Default", "HwVirt", "NativeApi"), true, true, true,
+                List.of("Default", "Null", "Pulse"));
+    }
+
+    static MachineSettings valid()
     {
         return new MachineSettings(
                 new MachineSettings.General("vm", "Debian_64", ""),
@@ -452,5 +458,84 @@ class SettingsCheckTest
         assertEquals(List.of(), SettingsCheck.lockedChanges(v, v, SettingsOptions.Access.READ_ONLY, Map.of()));
         assertEquals(List.of("The machine's settings cannot be changed now."),
                      SettingsCheck.lockedChanges(v, other, SettingsOptions.Access.READ_ONLY, Map.of()));
+    }
+
+    @Test
+    void onlyBandwidthLimitsChangeWhileTheMachineRuns()
+    {
+        MachineSettings.BandwidthGroup g = new MachineSettings.BandwidthGroup("slow", "Disk", 20L << 20);
+        MachineSettings v = valid().withBandwidthGroups(List.of(g));
+        MachineSettings faster = v.withBandwidthGroups(List.of(g.withLimit(40L << 20)));
+        for (SettingsOptions.Access a : List.of(SettingsOptions.Access.RUNNING, SettingsOptions.Access.SAVED))
+        {
+            assertEquals(List.of(), SettingsCheck.lockedChanges(v, faster, a, Map.of()));
+            assertEquals(List.of("Bandwidth groups can be added and removed only while the machine is powered off."),
+                         SettingsCheck.lockedChanges(v, valid(), a, Map.of()));
+        }
+        Adapter n = v.network().get(0);
+        MachineSettings grouped = v.withNetwork(List.of(new Adapter(n.slot(), n.enabled(), n.attachment(),
+                                                                    n.networkName(), n.adapterType(), n.mac(),
+                                                                    n.cableConnected(), n.promiscuous(),
+                                                                    n.portForwards(), "slow"),
+                                                        v.network().get(1)));
+        assertEquals(List.of("Network: adapter 1's bandwidth group can be changed only while the machine is "
+                             + "powered off."),
+                     SettingsCheck.lockedChanges(v, grouped, SettingsOptions.Access.RUNNING, Map.of()));
+        /* A network adapter in a disk group. */
+        assertEquals(1, SettingsCheck.problems(grouped, OPTIONS, Set.of()).size());
+    }
+
+    /** Four processors, PS/2 mouse; the keyboard, debug options and hot-plug as given. */
+    private static MachineSettings.SystemSettings devices(String keyboard, String debug, boolean hotPlug,
+                                                          List<Long> attached)
+    {
+        return new MachineSettings.SystemSettings(1024, 4, "BIOS", List.of("DVD", "HardDisk", "Null", "Null"), "None",
+                                                  true, "PIIX3", "PS2Mouse", true, false, 100, true, false,
+                                                  "Default", true, "Default", keyboard, debug, hotPlug, attached,
+                                                  false);
+    }
+
+    @Test
+    void checksKeyboardDebugOptionsAndAttachedProcessors()
+    {
+        MachineSettings v = valid();
+        assertEquals(List.of(), SettingsCheck.problems(
+                withSystem(v, devices("USBKeyboard", "enabled=1,port=50000,", true, List.of(0L, 2L)), "OHCI"),
+                OPTIONS, Set.of()));
+        assertEquals(List.of("System: a USB keyboard needs a USB controller (USB page)."),
+                     SettingsCheck.problems(withSystem(v, devices("USBKeyboard", "", false, List.of()), "None"),
+                                            OPTIONS, Set.of()));
+        assertEquals(List.of("System: processor 0 is always attached.",
+                             "System: only processors 0 to 3 can be attached."),
+                     SettingsCheck.problems(withSystem(v, devices("PS2Keyboard", "", true, List.of(1L, 4L)), "None"),
+                                            OPTIONS, Set.of()));
+    }
+
+    @Test
+    void debugOptionsAreReadAsMainReadsThem()
+    {
+        assertEquals("", SettingsCheck.paravirtDebugProblem(""));
+        assertEquals("", SettingsCheck.paravirtDebugProblem("enabled=1,address=10.0.0.1,vendor=Microsoft Hv"));
+        assertTrue(SettingsCheck.paravirtDebugProblem("enabled").contains("key=value"));
+        /* Main keeps the space, so " port" is not a key it knows. */
+        assertTrue(SettingsCheck.paravirtDebugProblem("enabled=1, port=1").contains("no spaces"));
+        assertTrue(SettingsCheck.paravirtDebugProblem("speed=1").contains("\"speed\" is not a debug option"));
+        assertTrue(SettingsCheck.paravirtDebugProblem("port=70000").contains("1 to 65535"));
+        assertTrue(SettingsCheck.paravirtDebugProblem("enabled=yes").contains("0 or 1"));
+    }
+
+    @Test
+    void attachedProcessorsAlsoChangeWhileRunning()
+    {
+        MachineSettings v = withSystem(valid(), devices("PS2Keyboard", "", true, List.of(0L, 1L)), "OHCI");
+        MachineSettings more = withSystem(v, v.system().withAttachedCpus(List.of(0L, 1L, 3L)), "OHCI");
+        assertEquals(List.of(), SettingsCheck.lockedChanges(v, more, SettingsOptions.Access.RUNNING, Map.of()));
+        assertEquals(List.of("System: the processors attached can be changed only while the machine is powered off "
+                             + "or running."),
+                     SettingsCheck.lockedChanges(v, more, SettingsOptions.Access.SAVED, Map.of()));
+        MachineSettings off = withSystem(v, devices("PS2Keyboard", "", false, List.of()), "OHCI");
+        assertEquals(1, SettingsCheck.lockedChanges(v, off, SettingsOptions.Access.RUNNING, Map.of()).size());
+        assertEquals(List.of(0L, 1L, 2L, 3L), off.system().attachedIds());
+        assertEquals(List.of(0L, 1L), v.system().attachedIds());
     }
 }

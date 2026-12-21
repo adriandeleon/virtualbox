@@ -19,6 +19,7 @@ class DetailsLayoutTest
         assertEquals(DEFAULTS, DetailsLayout.parse(null).value());
         assertEquals(DEFAULTS, DetailsLayout.parse("").value());
         assertFalse(DetailsLayout.parse(null).isShown(Section.SERIAL_PORTS));
+        assertFalse(DetailsLayout.parse(null).isShown(Section.USER_INTERFACE));
     }
 
     @Test
@@ -33,10 +34,10 @@ class DetailsLayoutTest
     }
 
     @Test
-    void keepsWhatOnlyTheQtManagerHas()
+    void keepsSectionsItDoesNotKnow()
     {
-        DetailsLayout l = DetailsLayout.parse("general,userInterfaceClosed,audio");
-        assertEquals("generalClosed,audio,userInterfaceClosed", l.withOpen(Section.GENERAL, false).value());
+        DetailsLayout l = DetailsLayout.parse("general,laterClosed,userInterface,audio");
+        assertEquals("generalClosed,audio,userInterface,laterClosed", l.withOpen(Section.GENERAL, false).value());
     }
 
     @Test

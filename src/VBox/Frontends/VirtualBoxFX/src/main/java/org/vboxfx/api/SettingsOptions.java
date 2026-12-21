@@ -29,15 +29,62 @@ public record SettingsOptions(Access access, String accessNote, String architect
                               List<String> recordingFeatures, List<MachineSettings.UsbFilter> hostUsbDevices,
                               List<String> chipsets, List<String> pointingDevices, List<String> paravirtProviders,
                               List<String> executionEngines, boolean hostPae, boolean hostNestedHwVirt,
-                              boolean hostNestedPaging)
+                              boolean hostNestedPaging, List<String> audioDrivers, List<String> keyboards,
+                              List<String> uartTypes)
 {
+    /** A PS/2 or USB keyboard and the three UARTs, for callers that do not ask Main. */
+    public SettingsOptions(Access access, String accessNote, String architecture, long minMemoryMb, long maxMemoryMb,
+                           long hostMemoryMb, long minCpus, long maxCpus, long hostCpus, long maxMonitors,
+                           Map<String, VramRange> vramRanges, List<String> controllersWith3d,
+                           List<String> firmwareTypes, List<String> bootDevices, int bootPositions,
+                           List<String> tpmTypes, List<String> graphicsControllers,
+                           List<String> audioControllers, List<String> networkAdapterTypes, int networkAdapters,
+                           List<String> usbControllers, Map<String, Bus> buses,
+                           List<String> bridgedInterfaces, List<String> hostOnlyInterfaces,
+                           List<String> internalNetworks, List<String> natNetworks,
+                           List<String> hostOnlyNetworks, String machineFolder,
+                           List<String> clipboardModes, List<String> dndModes, int serialPorts,
+                           List<String> portModes, List<String> authTypes, String remoteDisplayExtPack,
+                           List<String> recordingFeatures, List<MachineSettings.UsbFilter> hostUsbDevices,
+                           List<String> chipsets, List<String> pointingDevices, List<String> paravirtProviders,
+                           List<String> executionEngines, boolean hostPae, boolean hostNestedHwVirt,
+                           boolean hostNestedPaging, List<String> audioDrivers)
+    {
+        this(access, accessNote, architecture, minMemoryMb, maxMemoryMb, hostMemoryMb, minCpus, maxCpus, hostCpus,
+             maxMonitors, vramRanges, controllersWith3d, firmwareTypes, bootDevices, bootPositions, tpmTypes,
+             graphicsControllers, audioControllers, networkAdapterTypes, networkAdapters, usbControllers, buses,
+             bridgedInterfaces, hostOnlyInterfaces, internalNetworks, natNetworks, hostOnlyNetworks, machineFolder,
+             clipboardModes, dndModes, serialPorts, portModes, authTypes, remoteDisplayExtPack, recordingFeatures,
+             hostUsbDevices, chipsets, pointingDevices, paravirtProviders, executionEngines, hostPae,
+             hostNestedHwVirt, hostNestedPaging, audioDrivers, List.of("PS2Keyboard", "USBKeyboard"),
+             List.of("U16450", "U16550A", "U16750"));
+    }
+
     /**
      * What Main lets a settings session change in the machine's current state.
      * FULL when it is powered off or aborted; SAVED with a saved state;
      * RUNNING while it runs or is paused, through a shared lock on its
      * session; READ_ONLY otherwise (busy, stuck, or locked by another client).
      */
-    public enum Access { FULL, SAVED, RUNNING, READ_ONLY }
+    public enum Access
+    {
+        FULL, SAVED, RUNNING, READ_ONLY;
+
+        /** What a machine in this state allows; unlocked when no session has it. */
+        public static Access of(VmState state, boolean unlocked)
+        {
+            if (state == VmState.RUNNING || state == VmState.PAUSED)
+                return RUNNING;
+            if (!unlocked)
+                return READ_ONLY;
+            return switch (state)
+            {
+                case POWERED_OFF, ABORTED -> FULL;
+                case SAVED, ABORTED_SAVED -> SAVED;
+                default -> READ_ONLY;
+            };
+        }
+    }
 
     /** Whether anything can be changed now. */
     public boolean editable()

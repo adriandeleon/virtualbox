@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.vboxfx.api.MachineDetails;
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.model.DetailsLayout.Section;
+import org.vboxfx.model.QuickEdit.Kind;
 
 class DetailsSummaryTest
 {
@@ -29,7 +30,7 @@ class DetailsSummaryTest
     {
         return new MachineSettings(new MachineSettings.General("vm", "Debian_64", description), system,
                                    new MachineSettings.Display(16, 1, "VMSVGA", false), storage,
-                                   new MachineSettings.Audio(audio, "HDA", false, true), network, "None", List.of());
+                                   new MachineSettings.Audio(audio, "Pulse", "HDA", false, true), network, "None", List.of());
     }
 
     private static MachineSettings.SystemSettings plain()
@@ -39,7 +40,7 @@ class DetailsSummaryTest
 
     private static String text(MachineSettings s, Map<String, MachineDetails.Medium> media, Section section)
     {
-        return DetailsSummary.sections(new MachineDetails(s, "Debian", "KVM", "Pulse", media)).get(section).stream()
+        return DetailsSummary.sections(new MachineDetails(s, "Debian", "KVM", media)).get(section).stream()
                 .map(r -> (r.under() ? "  " : "") + r.label() + (r.value().isEmpty() ? "" : "=" + r.value())
                           + (r.problem() ? "!" : ""))
                 .collect(Collectors.joining("\n"));
@@ -65,6 +66,8 @@ class DetailsSummaryTest
         assertEquals("=Disabled", text(s, Section.USB));
         assertEquals("=None", text(s, Section.SHARED_FOLDERS));
         assertEquals("=None", text(s, Section.DESCRIPTION));
+        assertEquals("Visual state=Normal (window)\nMenu bar=Enabled\nStatus bar=Enabled\nMini toolbar=At the bottom",
+                     text(s, Section.USER_INTERFACE));
     }
 
     @Test
@@ -110,10 +113,28 @@ class DetailsSummaryTest
     }
 
     @Test
+    void saysWhatAClickChanges()
+    {
+        MachineSettings s = settings(plain(), "", List.of(
+                new MachineSettings.Controller("SATA", "SATA", "IntelAhci", 3, List.of(
+                        attach(0, "HardDisk", "/a.vdi"), attach(2, "DVD", "")))), true, List.of(
+                new MachineSettings.Adapter(2, true, "NAT", "", "Virtio", "", true)));
+        var sections = DetailsSummary.sections(new MachineDetails(s, "", "None", Map.of()));
+        assertEquals(List.of(new QuickEdit(Kind.DISK, "SATA", 0, 0), new QuickEdit(Kind.DRIVE, "SATA", 2, 0)),
+                     sections.get(Section.STORAGE).stream().map(DetailsSummary.Row::edit).filter(e -> e != null).toList());
+        assertEquals(new QuickEdit(Kind.NETWORK, "", 2, 0), sections.get(Section.NETWORK).get(0).edit());
+        assertEquals(QuickEdit.of(Kind.USB_CONTROLLER), sections.get(Section.USB).get(0).edit());
+        /* Each edit is offered once, or a click would be ambiguous. */
+        List<QuickEdit> all = sections.values().stream().flatMap(List::stream).map(DetailsSummary.Row::edit)
+                                      .filter(e -> e != null).toList();
+        assertEquals(all.size(), all.stream().distinct().count());
+    }
+
+    @Test
     void coversEverySectionReadFromMain()
     {
         var shown = DetailsSummary.sections(new MachineDetails(settings(plain(), "", List.of(), false, List.of()), "", "None",
-                                                               "Null", Map.of()));
+                                                               Map.of()));
         for (Section s : Section.values())
             assertEquals(s != Section.GENERAL && s != Section.PREVIEW, shown.containsKey(s), s.name());
         assertTrue(shown.values().stream().noneMatch(List::isEmpty));

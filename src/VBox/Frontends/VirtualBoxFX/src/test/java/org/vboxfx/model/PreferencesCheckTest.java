@@ -22,7 +22,7 @@ class PreferencesCheckTest
                                            String scale)
     {
         return new GlobalPreferences(folder, "VBoxAuth", true, true, 86400, "Stable", "", proxyMode, proxyUrl, "",
-                                     maxSize, scale, "", "", "");
+                                     maxSize, scale, "", "", "", "", "", "", "", "");
     }
 
     @Test
@@ -90,5 +90,17 @@ class PreferencesCheckTest
         assertEquals(List.of(), PreferencesCheck.problems(prefs("/vms", "System", "", "", "2.5"), p -> false, 300));
         assertNull(PreferencesCheck.proxyWarning("proxy:3128"));
         assertTrue(PreferencesCheck.proxyWarning("http://me:secret@proxy:3128").contains("plain text"));
+    }
+
+    @Test
+    void readsTheFontSizeAndTheTheme()
+    {
+        assertEquals(100, PreferencesCheck.fontPercent(""));
+        assertEquals(130, PreferencesCheck.fontPercent("130"));
+        assertEquals(100, PreferencesCheck.fontPercent("30"));
+        assertEquals(100, PreferencesCheck.fontPercent("201"));
+        assertEquals(100, PreferencesCheck.fontPercent("big"));
+        assertEquals("Dark", PreferencesCheck.theme("dark"));
+        assertEquals("", PreferencesCheck.theme("Auto"));
     }
 }

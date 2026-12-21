@@ -6,12 +6,11 @@ import java.util.Map;
  * What the Details tab shows of a machine. settings has no temporary shared
  * folders, and its secureBoot is always false (see VBoxClient).
  *
- * @param osType      the guest OS type's description
- * @param paravirt    the ParavirtProvider in use, where the setting may be Default
- * @param audioDriver the host's AudioDriverType
- * @param media       the attached media by location
+ * @param osType   the guest OS type's description
+ * @param paravirt the ParavirtProvider in use, where the setting may be Default
+ * @param media    the attached media by location
  */
-public record MachineDetails(MachineSettings settings, String osType, String paravirt, String audioDriver,
+public record MachineDetails(MachineSettings settings, String osType, String paravirt,
                              Map<String, Medium> media)
 {
     /**

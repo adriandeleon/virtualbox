@@ -26,6 +26,8 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Spinner;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.layout.BorderPane;
@@ -46,9 +48,12 @@ import org.kordamp.ikonli.material2.Material2OutlinedMZ;
 import atlantafx.base.theme.Styles;
 
 import org.vboxfx.api.GlobalPreferences;
+import org.vboxfx.model.HostKey;
 import org.vboxfx.model.PreferencesCheck;
 import org.vboxfx.model.PreferencesCheck.MaxSize;
 import org.vboxfx.model.PreferencesCheck.SizePolicy;
+import org.vboxfx.model.Shortcuts;
+import org.vboxfx.model.Shortcuts.Pool;
 
 /**
  * File > Preferences: the Qt manager's global preference pages that this
@@ -88,6 +93,11 @@ final class PreferencesDialog extends Dialog<GlobalPreferences>
 
     private final CheckBox autoCapture = new CheckBox("Capture the keyboard when a machine window gets the focus");
     private final boolean autoCaptureShown;
+    private final HostKeyField hostKey;
+    private final ShortcutsEditor machineShortcuts;
+    private final ShortcutsEditor managerShortcuts;
+    private final Spinner<Integer> fontSize;
+    private final ComboBox<String> theme = new ComboBox<>();
 
     private final ToggleGroup proxy = new ToggleGroup();
     private final TextField proxyUrl = new TextField();
@@ -153,6 +163,21 @@ final class PreferencesDialog extends Dialog<GlobalPreferences>
         autoCaptureShown = PreferencesCheck.autoCapture(prefs.autoCapture(), autoCaptureDefault);
         autoCapture.setSelected(autoCaptureShown);
 
+        hostKey = new HostKeyField(prefs.hostKey());
+        machineShortcuts = new ShortcutsEditor(Pool.MACHINE, prefs.machineShortcuts());
+        managerShortcuts = new ShortcutsEditor(Pool.MANAGER, prefs.managerShortcuts());
+
+        fontSize = SettingsDialog.intSpinner(PreferencesCheck.MIN_FONT, PreferencesCheck.MAX_FONT,
+                                             PreferencesCheck.fontPercent(prefs.fontScale()), 10);
+        fontSize.setPrefWidth(110);
+        theme.getItems().setAll("", "Light", "Dark");
+        theme.setValue(PreferencesCheck.theme(prefs.colorTheme()));
+        theme.setConverter(new StringConverter<>()
+        {
+            @Override public String toString(String t) { return t == null || t.isEmpty() ? "Same as the host" : t; }
+            @Override public String fromString(String s) { return null; }
+        });
+
         proxyUrl.setText(prefs.proxyUrl());
         proxyUrl.setPromptText("proxy.example.com:3128");
 
@@ -162,12 +187,14 @@ final class PreferencesDialog extends Dialog<GlobalPreferences>
         pages.put("Language", languagePage());
         pages.put("Display", displayPage(prefs));
         pages.put("Input", inputPage(prefs));
+        pages.put("Shortcuts", shortcutsPage());
         pages.put("Proxy", proxyPage(prefs));
         Map<String, Ikon> icons = Map.of("General", Material2OutlinedMZ.SETTINGS,
                                          "Update", Material2OutlinedMZ.UPDATE,
                                          "Language", Material2OutlinedAL.LANGUAGE,
                                          "Display", Material2OutlinedAL.DESKTOP_WINDOWS,
                                          "Input", Material2OutlinedAL.KEYBOARD,
+                                         "Shortcuts", Material2OutlinedAL.FLASH_ON,
                                          "Proxy", Material2OutlinedMZ.ROUTER);
 
         ListView<String> sections = new ListView<>(FXCollections.observableArrayList(pages.keySet()));
@@ -208,8 +235,8 @@ final class PreferencesDialog extends Dialog<GlobalPreferences>
         problems.getStyleClass().add("settings-problems");
         content.setBottom(problems);
         getDialogPane().setContent(content);
-        getDialogPane().setMinSize(840, 540);
-        getDialogPane().setPrefSize(840, 540);
+        getDialogPane().setMinSize(840, 660);
+        getDialogPane().setPrefSize(840, 660);
         getDialogPane().getStyleClass().add("settings-dialog");
         getDialogPane().getButtonTypes().setAll(save, ButtonType.CANCEL);
 
@@ -217,6 +244,8 @@ final class PreferencesDialog extends Dialog<GlobalPreferences>
               period.valueProperty(), channel.selectedToggleProperty(), languages.getSelectionModel().selectedItemProperty(),
               sizePolicy.valueProperty(), maxWidth.valueProperty(), maxHeight.valueProperty(), scale.valueProperty(),
               hover.selectedProperty(), screenSaver.selectedProperty(), autoCapture.selectedProperty(),
+              hostKey.keysProperty(), machineShortcuts.keysProperty(), managerShortcuts.keysProperty(),
+              fontSize.valueProperty(), theme.valueProperty(),
               proxy.selectedToggleProperty(), proxyUrl.textProperty());
         revalidate();
         setResultConverter(b -> b == save ? collect() : null);
@@ -267,7 +296,20 @@ final class PreferencesDialog extends Dialog<GlobalPreferences>
                 screenSaver.isSelected() == PreferencesCheck.allowed(o.disableHostScreenSaver())
                         ? o.disableHostScreenSaver() : PreferencesCheck.allowedValue(screenSaver.isSelected()),
                 autoCapture.isSelected() == autoCaptureShown
-                        ? o.autoCapture() : PreferencesCheck.stateValue(autoCapture.isSelected()));
+                        ? o.autoCapture() : PreferencesCheck.stateValue(autoCapture.isSelected()),
+                hostKey.keysProperty().get().equals(HostKey.parse(HostKey.Host.current(), o.hostKey()))
+                        ? o.hostKey() : HostKey.format(hostKey.keysProperty().get()),
+                shortcuts(Pool.MANAGER, o.managerShortcuts(), managerShortcuts),
+                shortcuts(Pool.MACHINE, o.machineShortcuts(), machineShortcuts),
+                theme.getValue().equals(PreferencesCheck.theme(o.colorTheme())) ? o.colorTheme() : theme.getValue(),
+                fontSize.getValue() == PreferencesCheck.fontPercent(o.fontScale())
+                        ? o.fontScale() : String.valueOf(fontSize.getValue()));
+    }
+
+    private static String shortcuts(Pool pool, String stored, ShortcutsEditor editor)
+    {
+        Map<String, String> keys = editor.keysProperty().get();
+        return keys.equals(Shortcuts.read(pool, stored)) ? stored : Shortcuts.write(pool, stored, keys);
     }
 
     private void revalidate()
@@ -420,20 +462,45 @@ final class PreferencesDialog extends Dialog<GlobalPreferences>
         ToolsWindow.row(g, row++, "", ToolsWindow.note(scaleNote));
         ToolsWindow.row(g, row++, "", hover);
         ToolsWindow.row(g, row++, "", screenSaver);
-        ToolsWindow.row(g, row, "", ToolsWindow.note("While a machine window is open."));
+        ToolsWindow.row(g, row++, "", ToolsWindow.note("While a machine window is open."));
+        ToolsWindow.row(g, row++, "Font size", ToolsWindow.withUnit(fontSize, "%"));
+        ToolsWindow.row(g, row++, "Colour theme", theme);
+        boolean windows = HostKey.Host.current() == HostKey.Host.WINDOWS;
+        theme.setDisable(!windows);
+        ToolsWindow.row(g, row, "", ToolsWindow.note((windows ? "" : "VirtualBox's windows follow the desktop's theme; "
+                                                      + "a theme can only be chosen on Windows. ")
+                                                     + "This manager's own theme is View > Dark Theme."));
         return new VBox(14, g, ToolsWindow.note("These are for the windows of running machines, which are the "
-                                                + "Qt VM windows that VBoxSVC opens."));
+                                                + "Qt VM windows that VBoxSVC opens. The Qt manager uses the "
+                                                + "font size and the theme too."));
     }
 
     private Node inputPage(GlobalPreferences prefs)
     {
-        VBox box = new VBox(10, autoCapture);
+        GridPane g = ToolsWindow.grid();
+        ToolsWindow.row(g, 0, "Host key", hostKey);
+        ToolsWindow.row(g, 1, "", ToolsWindow.note("In a machine's window, pressing it gives the keyboard and mouse "
+                                                   + "back to the host. Together with other keys it runs the "
+                                                   + "window's shortcuts. Up to three keys, pressed at once."));
+        ToolsWindow.row(g, 2, "Keyboard", autoCapture);
         if (prefs.autoCapture().isEmpty())
-            box.getChildren().add(ToolsWindow.note("Not set yet: VirtualBox captures by default, except in "
-                                                   + "Linux debug builds."));
-        box.getChildren().add(ToolsWindow.note("The host key and the keyboard shortcuts are set in the Qt "
-                                               + "Preferences for now."));
-        return box;
+            ToolsWindow.row(g, 3, "", ToolsWindow.note("Not set yet: VirtualBox captures by default, except in "
+                                                       + "Linux debug builds."));
+        return g;
+    }
+
+    private Node shortcutsPage()
+    {
+        Tab machine = new Tab("Machine Window", machineShortcuts);
+        Tab manager = new Tab("Manager", new VBox(8, managerShortcuts, ToolsWindow.note(
+                "For the Qt manager. This one uses them for the actions it has too.")));
+        VBox.setVgrow(managerShortcuts, Priority.ALWAYS);
+        TabPane tabs = new TabPane(machine, manager);
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.getStyleClass().add(Styles.TABS_CLASSIC);
+        machineShortcuts.setPadding(new Insets(12, 0, 0, 0));
+        managerShortcuts.setPadding(new Insets(12, 0, 0, 0));
+        return tabs;
     }
 
     private Node proxyPage(GlobalPreferences prefs)

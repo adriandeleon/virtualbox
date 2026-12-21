@@ -402,6 +402,21 @@ public final class DevCapture
             });
             return;
         }
+        if (op.startsWith("wait:"))
+        {
+            pause(Integer.parseInt(op.substring(5)), () -> machineOps(view, prefix, vm, ops, i + 1));
+            return;
+        }
+        if (op.equals("overview"))
+        {
+            view.openTools(ToolsWindow.ACTIVITY).thenAccept(window -> Platform.runLater(() ->
+            {
+                System.out.println("vboxfx: overview " + window.activity().stateForCapture());
+                write(window.getScene().snapshot(null), file + ".png");
+                machineOps(view, prefix, vm, ops, i + 1);
+            }));
+            return;
+        }
         if (op.equals("reset"))
             answer("Reset Virtual Machine", file + "-question.png", 20);
         if (op.equals("discard"))
@@ -434,7 +449,7 @@ public final class DevCapture
                                                                   "Display/Remote Display", "Display/Recording",
                                                                   "Storage", "Audio", "Network",
                                                                   "Network/Port Forwarding", "Serial Ports",
-                                                                  "USB", "Shared Folders");
+                                                                  "USB", "Shared Folders", "User Interface");
 
     private static void captureSections(SettingsDialog dialog, String prefix, List<String> sections, int i)
     {
@@ -485,7 +500,7 @@ public final class DevCapture
     }
 
     private static final List<String> PREFERENCES_SECTIONS = List.of("General", "Update", "Language", "Display",
-                                                                     "Input", "Proxy");
+                                                                     "Input", "Shortcuts", "Proxy");
 
     private static void capturePreferences(PreferencesDialog dialog, String prefix, List<String> sections, int i)
     {
@@ -503,7 +518,7 @@ public final class DevCapture
         });
     }
 
-    /** The log as opened, then searched for "VMM" with only matching lines shown; then closed. */
+    /** The log as opened, searched for "VMM", with only those lines, then filtered; then closed. */
     private static void captureLog(LogViewer v, String prefix)
     {
         pause(800, () ->
@@ -518,14 +533,23 @@ public final class DevCapture
                 pause(600, () ->
                 {
                     write(v.getScene().snapshot(null), prefix + "-log-only.png");
-                    v.close();
+                    v.setOnlyMatching(false);
+                    v.findText("");
+                    v.addTerm("PGM");
+                    v.addTerm("NAT");
+                    v.toggleBookmark(3);
+                    pause(600, () ->
+                    {
+                        write(v.getScene().snapshot(null), prefix + "-log-filter.png");
+                        v.close();
+                    });
                 });
             });
         });
     }
 
     private static final List<String> TOOL_TABS = List.of(ToolsWindow.MEDIA, ToolsWindow.NETWORKS,
-                                                          ToolsWindow.EXTENSION_PACKS);
+                                                          ToolsWindow.EXTENSION_PACKS, ToolsWindow.ACTIVITY);
 
     /** Shows each Tools tab once its list is read, writes -tools-<tab>.png, then closes the window. */
     private static void captureTools(ManagerView view, String prefix, List<String> tabs, int i)

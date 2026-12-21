@@ -101,17 +101,18 @@ class StorageCheckTest
     }
 
     @Test
-    void newDisksNeedAFreeVdiPathAndASize()
+    void newDisksNeedAFreePathAndASize()
     {
         Controller sata = sata(List.of(new Attachment(0, 0, "HardDisk", "/vm/taken.vdi", "taken.vdi", false, false,
                                                       false, 1024),
-                                       new Attachment(1, 0, "HardDisk", "/vm/disk.vmdk", "disk.vmdk", false, false,
+                                       new Attachment(1, 0, "HardDisk", "/vm/disk.img", "disk.img", false, false,
                                                       false, GB)));
         List<String> p = problems(sata);
         assertTrue(p.contains("Storage: a new disk needs at least 4 MB (SATA port 0)."), p.toString());
         assertTrue(p.contains("Storage: taken.vdi already exists; choose another name for the new disk."),
                    p.toString());
-        assertTrue(p.contains("Storage: a new disk is a VDI file; its name must end in .vdi."), p.toString());
+        assertTrue(p.contains("Storage: a new disk's name must end in .vdi, .vmdk or .vhd, for its format."),
+                   p.toString());
     }
 
     @Test
@@ -121,5 +122,50 @@ class StorageCheckTest
         assertEquals("/vm/Lab_2.vdi", StorageCheck.newDiskPath("/vm", "Lab", p -> p.equals("/vm/Lab.vdi"),
                                                                Set.of("/vm/Lab_1.vdi")));
         assertEquals("/vm/a_b.vdi", StorageCheck.newDiskPath("/vm", "a/b", p -> false, Set.of()));
+    }
+
+    @Test
+    void newDisksTakeTheFormatOfTheirExtension()
+    {
+        assertEquals("/vm/a.vmdk", StorageCheck.newDiskPath("/vm", "a", "VMDK", p -> false, Set.of()));
+        assertEquals("VHD", StorageCheck.formatOf("/vm/A.VHD"));
+        assertEquals("", StorageCheck.formatOf("/vm/a.qcow2"));
+        assertEquals("/vm/a.vhd", StorageCheck.withFormat("/vm/a.vdi", "VHD"));
+        assertEquals("/vm/a.img.vmdk", StorageCheck.withFormat("/vm/a.img", "VMDK"));
+        Controller ok = sata(List.of(new Attachment(0, 0, "HardDisk", "/vm/n.vmdk", "n.vmdk", false, false, false,
+                                                    20 * GB, true, "")));
+        assertEquals(List.of(), problems(ok));
+        Controller big = sata(List.of(new Attachment(0, 0, "HardDisk", "/vm/n.vhd", "n.vhd", false, false, false,
+                                                     2041 * GB)));
+        assertEquals(List.of("Storage: a VHD can be at most 2040 GB (SATA port 0)."), problems(big));
+        Controller odd = sata(List.of(new Attachment(0, 0, "HardDisk", "/vm/n.img", "n.img", false, false, false,
+                                                     GB)));
+        assertTrue(problems(odd).get(0).contains(".vdi, .vmdk or .vhd"));
+    }
+
+    @Test
+    void aControllerMovesToABusThatHoldsItsDevices()
+    {
+        List<Attachment> ide = List.of(new Attachment(0, 1, "HardDisk", "/vm/a.vdi", "a.vdi"),
+                                       new Attachment(1, 0, "DVD", "", ""));
+        /* SATA has one device a port: port 0 device 1 does not exist there, so it takes the first free slot. */
+        List<Attachment> onSata = StorageCheck.moveTo(ide, BUSES.get("SATA"));
+        assertEquals(List.of(new Attachment(0, 0, "HardDisk", "/vm/a.vdi", "a.vdi"),
+                             new Attachment(1, 0, "DVD", "", "")), onSata);
+        assertEquals(2, StorageCheck.portsFor(onSata, BUSES.get("SATA")));
+        /* SATA port 5 does not exist on IDE, which has two ports. */
+        List<Attachment> back = StorageCheck.moveTo(List.of(new Attachment(5, 0, "HardDisk", "/vm/a.vdi", "a.vdi"),
+                                                            new Attachment(0, 0, "DVD", "", "")),
+                                                    BUSES.get("IDE"));
+        assertEquals(List.of(new Attachment(0, 1, "HardDisk", "/vm/a.vdi", "a.vdi"),
+                             new Attachment(0, 0, "DVD", "", "")), back);
+        assertEquals(2, StorageCheck.portsFor(back, BUSES.get("IDE")));
+        /* A floppy controller holds no disks; IDE has only four slots. */
+        assertEquals(null, StorageCheck.moveTo(ide, BUSES.get("Floppy")));
+        List<Attachment> five = new java.util.ArrayList<>();
+        for (int i = 0; i < 5; i++)
+            five.add(new Attachment(i, 0, "DVD", "", ""));
+        assertEquals(null, StorageCheck.moveTo(five, BUSES.get("IDE")));
+        assertTrue(StorageCheck.fits(five, BUSES.get("SATA")));
     }
 }
