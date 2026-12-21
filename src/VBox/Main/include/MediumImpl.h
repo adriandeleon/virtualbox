@@ -247,6 +247,8 @@ public:
                         const ComObjPtr<Medium> &aParent, IProgress **aProgress,
                         uint32_t idxSrcImageSame, uint32_t idxDstImageSame, bool aNotify);
 
+    HRESULT i_moveTo(AutoCaller &autoCaller, const com::Utf8Str &aLocation, ComPtr<IProgress> &aProgress);
+
     const Utf8Str& i_getKeyId();
 
     HRESULT i_openForIO(bool fWritable, SecretKeyStore *pKeyStore, PVDISK *ppHdd, MediumLockList *pMediumLockList,
@@ -342,6 +344,7 @@ private:
     // Private internal nmethods
     HRESULT i_queryInfo(bool fSetImageId, bool fSetParentId, AutoCaller &autoCaller);
     HRESULT i_canClose();
+    HRESULT i_checkNoMachineMoving();
     HRESULT i_unregisterWithVirtualBox();
     HRESULT i_setStateError();
     HRESULT i_setLocation(const Utf8Str &aLocation, const Utf8Str &aFormat = Utf8Str::Empty);

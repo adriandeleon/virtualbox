@@ -2193,6 +2193,40 @@ HRESULT Medium::getLastAccessError(com::Utf8Str &aLastAccessError)
     return S_OK;
 }
 
+/**
+ * Checks that none of the machines using this medium is being moved.
+ *
+ * Operations which change or copy the medium can't run meanwhile, because the
+ * task moving the machine moves the medium as well, see Machine::moveTo().
+ *
+ * @returns S_OK or VBOX_E_INVALID_OBJECT_STATE with error info set.
+ *
+ * @note Locks this object and the machines using it for reading, the caller
+ *       must not hold any locks.
+ */
+HRESULT Medium::i_checkNoMachineMoving()
+{
+    std::vector<com::Guid> aMachineIds;
+    HRESULT hrc = getMachineIds(aMachineIds);
+    if (FAILED(hrc))
+        return hrc;
+
+    for (size_t i = 0; i < aMachineIds.size(); ++i)
+    {
+        ComObjPtr<Machine> pMachine;
+        hrc = m->pVirtualBox->i_findMachine(aMachineIds[i], false /* fPermitInaccessible */, false /* aSetError */, &pMachine);
+        if (SUCCEEDED(hrc) && pMachine->i_isBeingMoved())
+        {
+            AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
+            return setError(VBOX_E_INVALID_OBJECT_STATE,
+                            tr("The medium '%s' can't be changed or copied while a virtual machine using it is being moved. Please retry the operation when this has finished"),
+                            i_getLocationFull().c_str());
+        }
+    }
+
+    return S_OK;
+}
+
 HRESULT Medium::getMachineIds(std::vector<com::Guid> &aMachineIds)
 {
     AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
@@ -2988,12 +3022,23 @@ HRESULT Medium::mergeTo(const ComPtr<IMedium> &aTarget,
 
     ComObjPtr<Medium> pTarget = static_cast<Medium*>(aT);
 
+    HRESULT hrc = i_checkNoMachineMoving();
+    if (SUCCEEDED(hrc))
+    {
+        AutoCaller targetCaller(pTarget);
+        hrc = targetCaller.hrc();
+        if (SUCCEEDED(hrc))
+            hrc = pTarget->i_checkNoMachineMoving();
+    }
+    if (FAILED(hrc))
+        return hrc;
+
     bool fMergeForward = false;
     ComObjPtr<Medium> pParentForTarget;
     MediumLockList *pChildrenToReparent = NULL;
     MediumLockList *pMediumLockList = NULL;
 
-    HRESULT hrc = i_prepareMergeTo(pTarget, NULL, NULL, true, fMergeForward,
+    hrc = i_prepareMergeTo(pTarget, NULL, NULL, true, fMergeForward,
                                    pParentForTarget, pChildrenToReparent, pMediumLockList);
     if (FAILED(hrc)) return hrc;
 
@@ -3046,6 +3091,10 @@ HRESULT Medium::resizeAndCloneTo(const ComPtr<IMedium> &aTarget,
     ComAssertRet(aTarget != this, E_INVALIDARG);
     CheckComArgExpr(aLogicalSize, aLogicalSize >= 0);
 
+    HRESULT hrc = i_checkNoMachineMoving();
+    if (FAILED(hrc))
+        return hrc;
+
     /* Convert args to usable/needed types */
     IMedium *aT = aTarget;
     ComObjPtr<Medium> pTarget = static_cast<Medium*>(aT);
@@ -3057,7 +3106,6 @@ HRESULT Medium::resizeAndCloneTo(const ComPtr<IMedium> &aTarget,
     }
 
     /* Set up variables. Fetch needed data in lockable blocks */
-    HRESULT hrc = S_OK;
     Medium::Task *pTask = NULL;
 
     Utf8Str strSourceName;
@@ -3302,6 +3350,28 @@ HRESULT Medium::resizeAndCloneTo(const ComPtr<IMedium> &aTarget,
 }
 
 HRESULT Medium::moveTo(AutoCaller &autoCaller, const com::Utf8Str &aLocation, ComPtr<IProgress> &aProgress)
+{
+    HRESULT hrc = i_checkNoMachineMoving();
+    if (FAILED(hrc))
+        return hrc;
+
+    return i_moveTo(autoCaller, aLocation, aProgress);
+}
+
+/**
+ * Implementation of IMedium::moveTo(), also used for moving the machines which
+ * use this medium, see MachineMoveVM. Unlike IMedium::moveTo(), this doesn't
+ * refuse media of machines being moved.
+ *
+ * @returns COM status code, error info set on failure.
+ * @param   autoCaller  The caller of this object, which is released meanwhile.
+ * @param   aLocation   The new location, see IMedium::moveTo().
+ * @param   aProgress   Where to return the progress object of the task.
+ *
+ * @note Locks the media tree and this object for writing, the caller must not
+ *       hold any locks.
+ */
+HRESULT Medium::i_moveTo(AutoCaller &autoCaller, const com::Utf8Str &aLocation, ComPtr<IProgress> &aProgress)
 {
     ComObjPtr<Medium> pParent;
     ComObjPtr<Progress> pProgress;
@@ -3574,6 +3644,10 @@ HRESULT Medium::setLocation(const com::Utf8Str &aLocation)
 {
     HRESULT hrc = S_OK;
 
+    hrc = i_checkNoMachineMoving();
+    if (FAILED(hrc))
+        return hrc;
+
     try
     {
         // locking: we need the tree lock first because we access parent pointers
@@ -3670,6 +3744,10 @@ HRESULT Medium::setLocation(const com::Utf8Str &aLocation)
 HRESULT Medium::compact(ComPtr<IProgress> &aProgress)
 {
     HRESULT hrc = S_OK;
+
+    hrc = i_checkNoMachineMoving();
+    if (FAILED(hrc))
+        return hrc;
     ComObjPtr<Progress> pProgress;
     Medium::Task *pTask = NULL;
 
@@ -3741,6 +3819,10 @@ HRESULT Medium::resize(LONG64 aLogicalSize,
 {
     CheckComArgExpr(aLogicalSize, aLogicalSize > 0);
     HRESULT hrc = S_OK;
+
+    hrc = i_checkNoMachineMoving();
+    if (FAILED(hrc))
+        return hrc;
     ComObjPtr<Progress> pProgress;
 
     /* Build the medium lock list. */

@@ -268,6 +268,10 @@ struct Appliance::Data
     std::list< ComObjPtr<VirtualSystemDescription> >
                         virtualSystemDescriptions;
 
+    /** The machines being exported, which can't be moved meanwhile, see
+     * Appliance::i_beginExport(). Also marks the appliance as busy. */
+    std::list< ComObjPtr<Machine> > llExportedMachines;
+
     std::list<Utf8Str>  llWarnings;
 
     ULONG               ulWeightForXmlOperation;

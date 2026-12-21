@@ -144,7 +144,8 @@ Rules for adding a changelog entry to make them look more uniform:
         <para>Main: Fixed virtual machines losing disks or becoming inaccessible
           when a snapshot was taken, restored or deleted, or another move was
           started, while a virtual machine was being moved. These operations,
-          cloning the virtual machine and changing its settings are now refused
+          cloning or exporting the virtual machine, changing its settings and
+          moving, cloning or otherwise changing its disk images are now refused
           until the move has finished</para>
       </listitem>
 

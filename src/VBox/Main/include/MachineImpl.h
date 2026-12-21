@@ -208,9 +208,10 @@ public:
          * As moving doesn't change the machine state, this is what keeps
          * conflicting operations from being started, see #i_checkNotMoving(). */
         bool                mfMoving;
-        /** Number of running tasks which clone the machine or a snapshot of it.
-         * The machine can't be moved meanwhile, as they access its files. */
-        uint32_t            mcCloneTasks;
+        /** Number of running tasks which copy the files of the machine, i.e.
+         * which clone it or a snapshot of it, or export it. The machine can't be
+         * moved meanwhile, see #i_beginCopyTask(). */
+        uint32_t            mcCopyTasks;
 
         BOOL                mCurrentStateModified;
         /** Guest properties have been modified and need saving since the
@@ -721,7 +722,9 @@ public:
 
     HRESULT i_checkNotMoving();
     void i_moveDone();
-    void i_cloneDone();
+    bool i_isBeingMoved();
+    HRESULT i_beginCopyTask(ComObjPtr<Machine> &rpMachine);
+    void i_endCopyTask();
     HRESULT i_saveAllSettings(bool fMoveTask);
 
 protected:

@@ -125,6 +125,10 @@ HRESULT Machine::exportTo(const ComPtr<IAppliance> &aAppliance, const com::Utf8S
         // request the machine lock while accessing internal members
         AutoReadLock alock1(this COMMA_LOCKVAL_SRC_POS);
 
+        /* Appliance::write() checks this again, as the machine has to stay where it is until then. */
+        hrc = i_checkNotMoving();
+        if (FAILED(hrc)) throw hrc;
+
         ComPtr<IAudioAdapter> pAudioAdapter;
         hrc = mAudioSettings->COMGETTER(Adapter)(pAudioAdapter.asOutParam());
         if (FAILED(hrc)) throw hrc;
@@ -787,6 +791,10 @@ HRESULT Appliance::write(const com::Utf8Str &aFormat,
     {
         hrc = S_OK;
         ComObjPtr<Progress> progress;
+        hrc = i_beginExport(alock);
+        if (FAILED(hrc))
+            return hrc;
+
         try
         {
             hrc = i_writeCloudImpl(m->locInfo, progress);
@@ -799,6 +807,8 @@ HRESULT Appliance::write(const com::Utf8Str &aFormat,
         if (SUCCEEDED(hrc))
             /* Return progress to the caller */
             progress.queryInterfaceTo(aProgress.asOutParam());
+        else
+            i_endExport(); /* Otherwise the task calls it. */
     }
     else
     {
@@ -863,8 +873,11 @@ HRESULT Appliance::write(const com::Utf8Str &aFormat,
             return setError(VBOX_E_INVALID_OBJECT_STATE,
                             tr("Appliance export failed because not all passwords were provided for all encrypted media"));
 
+        hrc = i_beginExport(alock);
+        if (FAILED(hrc))
+            return hrc;
+
         ComObjPtr<Progress> progress;
-        hrc = S_OK;
         try
         {
             /* Parse all necessary info out of the URI */
@@ -889,9 +902,83 @@ HRESULT Appliance::write(const com::Utf8Str &aFormat,
         if (SUCCEEDED(hrc))
             /* Return progress to the caller */
             progress.queryInterfaceTo(aProgress.asOutParam());
+        else
+            i_endExport(); /* Otherwise the task calls it. */
     }
 
     return hrc;
+}
+
+/**
+ * Keeps the machines to be exported from being moved until #i_endExport() is
+ * called, which the export task does when it has finished.
+ *
+ * @returns COM status code, error info set on failure, e.g. if one of the
+ *          machines is being moved or the appliance is being exported already.
+ * @param   rWriteLock  The write lock this object is locked with. It is
+ *                      released meanwhile, as the machines have to be locked
+ *                      first.
+ */
+HRESULT Appliance::i_beginExport(AutoWriteLockBase &rWriteLock)
+{
+    if (!m->llExportedMachines.empty())
+        return setError(VBOX_E_INVALID_OBJECT_STATE, tr("The appliance is already being exported"));
+
+    std::list< ComObjPtr<Machine> > llMachines;
+    for (std::list< ComObjPtr<VirtualSystemDescription> >::const_iterator it = m->virtualSystemDescriptions.begin();
+         it != m->virtualSystemDescriptions.end();
+         ++it)
+        if (!(*it)->m->pMachine.isNull())
+            llMachines.push_back(static_cast<Machine *>((*it)->m->pMachine));
+    if (llMachines.empty())
+        return S_OK;
+
+    m->llExportedMachines = llMachines; /* Marks the appliance as busy meanwhile. */
+    rWriteLock.release();
+
+    /* These can be session machines, which can go away before the export has
+     * finished, so remember the primary machines instead. */
+    std::list< ComObjPtr<Machine> > llPrimaryMachines;
+    HRESULT hrc = S_OK;
+    for (std::list< ComObjPtr<Machine> >::const_iterator it = llMachines.begin(); it != llMachines.end(); ++it)
+    {
+        ComObjPtr<Machine> pMachine;
+        hrc = (*it)->i_beginCopyTask(pMachine);
+        if (FAILED(hrc))
+            break;
+        llPrimaryMachines.push_back(pMachine);
+    }
+    if (FAILED(hrc))
+    {
+        for (std::list< ComObjPtr<Machine> >::const_iterator it = llPrimaryMachines.begin(); it != llPrimaryMachines.end(); ++it)
+            (*it)->i_endCopyTask();
+        llPrimaryMachines.clear();
+    }
+
+    rWriteLock.acquire();
+    m->llExportedMachines = llPrimaryMachines;
+    return hrc;
+}
+
+/**
+ * Counterpart of #i_beginExport().
+ *
+ * Called when the export task has finished, right before signalling that to
+ * the client, or when it couldn't be started. Does nothing if no machines are
+ * being exported.
+ *
+ * @note Locks this object for writing, then the exported machines.
+ */
+void Appliance::i_endExport()
+{
+    std::list< ComObjPtr<Machine> > llMachines;
+    {
+        AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+        llMachines.swap(m->llExportedMachines);
+    }
+
+    for (std::list< ComObjPtr<Machine> >::const_iterator it = llMachines.begin(); it != llMachines.end(); ++it)
+        (*it)->i_endCopyTask();
 }
 
 ////////////////////////////////////////////////////////////////////////////////
