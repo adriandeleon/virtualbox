@@ -203,6 +203,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>VMM: Fixed a virtual machine getting stuck when it was paused or
+          reset while a live snapshot was being taken</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed global USB device filters losing their Product ID, or
           failing to load, when VirtualBox starts if a Product name is set</para>
       </listitem>
