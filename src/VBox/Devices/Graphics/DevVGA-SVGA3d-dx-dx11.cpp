@@ -3815,6 +3815,7 @@ typedef struct DXPIPELINESTATE
     UINT                        SampleMask;
     ID3D11RenderTargetView     *apRenderTargetView[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT];
     ID3D11DepthStencilView     *pDepthStencilView;
+    ID3D11UnorderedAccessView  *apUnorderedAccessView[SVGA3D_DX11_1_MAX_UAVIEWS]; /* Views of the output merger stage. */
     UINT                        NumViewports;
     D3D11_VIEWPORT              aViewport[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
 } DXPIPELINESTATE;
@@ -3835,6 +3836,17 @@ static void dxSavePipelineState(ID3D11DeviceContext1 *pImmediateContext, DXPIPEL
     pImmediateContext->RSGetState(&pSavedState->pRasterizerState);
     pImmediateContext->OMGetBlendState(&pSavedState->pBlendState, pSavedState->BlendFactor, &pSavedState->SampleMask);
     pImmediateContext->OMGetRenderTargets(RT_ELEMENTS(pSavedState->apRenderTargetView), pSavedState->apRenderTargetView, &pSavedState->pDepthStencilView);
+
+    /* Setting render targets also unbinds the unordered access views of the output merger stage. */
+    ID3D11Device *pDevice = NULL;
+    pImmediateContext->GetDevice(&pDevice);
+    UINT const cMaxUAViews = pDevice->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1
+                           ? SVGA3D_DX11_1_MAX_UAVIEWS
+                           : SVGA3D_MAX_UAVIEWS;
+    D3D_RELEASE(pDevice);
+    RT_ZERO(pSavedState->apUnorderedAccessView);
+    pImmediateContext->OMGetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 0, cMaxUAViews, pSavedState->apUnorderedAccessView);
+
     pSavedState->NumViewports = RT_ELEMENTS(pSavedState->aViewport);
     pImmediateContext->RSGetViewports(&pSavedState->NumViewports, &pSavedState->aViewport[0]);
 }
@@ -3867,9 +3879,22 @@ static void dxRestorePipelineState(ID3D11DeviceContext1 *pImmediateContext, DXPI
     D3D_RELEASE(SavedState.pRasterizerState);
     pImmediateContext->OMSetBlendState(SavedState.pBlendState, SavedState.BlendFactor, SavedState.SampleMask);
     D3D_RELEASE(SavedState.pBlendState);
-    pImmediateContext->OMSetRenderTargets(RT_ELEMENTS(SavedState.apRenderTargetView), SavedState.apRenderTargetView, SavedState.pDepthStencilView);
+
+    /* Render targets and unordered access views share the output slots, the latter must follow the former. */
+    UINT NumRTVs = RT_ELEMENTS(SavedState.apRenderTargetView);
+    while (NumRTVs > 0 && SavedState.apRenderTargetView[NumRTVs - 1] == NULL)
+        --NumRTVs;
+    UINT idxUAVEnd = RT_ELEMENTS(SavedState.apUnorderedAccessView);
+    while (idxUAVEnd > NumRTVs && SavedState.apUnorderedAccessView[idxUAVEnd - 1] == NULL)
+        --idxUAVEnd;
+    UINT aUAVInitialCounts[SVGA3D_DX11_1_MAX_UAVIEWS];
+    memset(aUAVInitialCounts, 0xff, sizeof(aUAVInitialCounts)); /* -1 keeps the current value of the hidden counter. */
+    pImmediateContext->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, SavedState.apRenderTargetView, SavedState.pDepthStencilView,
+                                                                 NumRTVs, idxUAVEnd - NumRTVs,
+                                                                 &SavedState.apUnorderedAccessView[NumRTVs], aUAVInitialCounts);
     D3D_RELEASE_ARRAY(RT_ELEMENTS(SavedState.apRenderTargetView), SavedState.apRenderTargetView);
     D3D_RELEASE(SavedState.pDepthStencilView);
+    D3D_RELEASE_ARRAY(RT_ELEMENTS(SavedState.apUnorderedAccessView), SavedState.apUnorderedAccessView);
     pImmediateContext->RSSetViewports(SavedState.NumViewports, &SavedState.aViewport[0]);
 }
 
