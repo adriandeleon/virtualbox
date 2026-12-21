@@ -3815,6 +3815,7 @@ typedef struct DXPIPELINESTATE
     UINT                        SampleMask;
     ID3D11RenderTargetView     *apRenderTargetView[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT];
     ID3D11DepthStencilView     *pDepthStencilView;
+    ID3D11UnorderedAccessView  *apUnorderedAccessView[SVGA3D_DX11_1_MAX_UAVIEWS]; /* Views of the output merger stage. */
     UINT                        NumViewports;
     D3D11_VIEWPORT              aViewport[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
 } DXPIPELINESTATE;
@@ -3835,6 +3836,17 @@ static void dxSavePipelineState(ID3D11DeviceContext1 *pImmediateContext, DXPIPEL
     pImmediateContext->RSGetState(&pSavedState->pRasterizerState);
     pImmediateContext->OMGetBlendState(&pSavedState->pBlendState, pSavedState->BlendFactor, &pSavedState->SampleMask);
     pImmediateContext->OMGetRenderTargets(RT_ELEMENTS(pSavedState->apRenderTargetView), pSavedState->apRenderTargetView, &pSavedState->pDepthStencilView);
+
+    /* Setting render targets also unbinds the unordered access views of the output merger stage. */
+    ID3D11Device *pDevice = NULL;
+    pImmediateContext->GetDevice(&pDevice);
+    UINT const cMaxUAViews = pDevice->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1
+                           ? SVGA3D_DX11_1_MAX_UAVIEWS
+                           : SVGA3D_MAX_UAVIEWS;
+    D3D_RELEASE(pDevice);
+    RT_ZERO(pSavedState->apUnorderedAccessView);
+    pImmediateContext->OMGetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 0, cMaxUAViews, pSavedState->apUnorderedAccessView);
+
     pSavedState->NumViewports = RT_ELEMENTS(pSavedState->aViewport);
     pImmediateContext->RSGetViewports(&pSavedState->NumViewports, &pSavedState->aViewport[0]);
 }
@@ -3867,9 +3879,22 @@ static void dxRestorePipelineState(ID3D11DeviceContext1 *pImmediateContext, DXPI
     D3D_RELEASE(SavedState.pRasterizerState);
     pImmediateContext->OMSetBlendState(SavedState.pBlendState, SavedState.BlendFactor, SavedState.SampleMask);
     D3D_RELEASE(SavedState.pBlendState);
-    pImmediateContext->OMSetRenderTargets(RT_ELEMENTS(SavedState.apRenderTargetView), SavedState.apRenderTargetView, SavedState.pDepthStencilView);
+
+    /* Render targets and unordered access views share the output slots, the latter must follow the former. */
+    UINT NumRTVs = RT_ELEMENTS(SavedState.apRenderTargetView);
+    while (NumRTVs > 0 && SavedState.apRenderTargetView[NumRTVs - 1] == NULL)
+        --NumRTVs;
+    UINT idxUAVEnd = RT_ELEMENTS(SavedState.apUnorderedAccessView);
+    while (idxUAVEnd > NumRTVs && SavedState.apUnorderedAccessView[idxUAVEnd - 1] == NULL)
+        --idxUAVEnd;
+    UINT aUAVInitialCounts[SVGA3D_DX11_1_MAX_UAVIEWS];
+    memset(aUAVInitialCounts, 0xff, sizeof(aUAVInitialCounts)); /* -1 keeps the current value of the hidden counter. */
+    pImmediateContext->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, SavedState.apRenderTargetView, SavedState.pDepthStencilView,
+                                                                 NumRTVs, idxUAVEnd - NumRTVs,
+                                                                 &SavedState.apUnorderedAccessView[NumRTVs], aUAVInitialCounts);
     D3D_RELEASE_ARRAY(RT_ELEMENTS(SavedState.apRenderTargetView), SavedState.apRenderTargetView);
     D3D_RELEASE(SavedState.pDepthStencilView);
+    D3D_RELEASE_ARRAY(RT_ELEMENTS(SavedState.apUnorderedAccessView), SavedState.apUnorderedAccessView);
     pImmediateContext->RSSetViewports(SavedState.NumViewports, &SavedState.aViewport[0]);
 }
 
@@ -4885,6 +4910,33 @@ static uint32_t dxMaxForcedSampleCount(DXDEVICE *pDXDevice)
 }
 
 
+/**
+ * Checks whether the guest can use logic operations with all render target formats.
+ *
+ * The guest uses them to implement glLogicOp, i.e. mostly with UNORM render targets.
+ * D3D11 allows logic operations only for UINT render targets, the result is undefined for
+ * other formats. Vulkan does not have this restriction, therefore report them only for DXVK.
+ *
+ * @returns true if supported.
+ * @param   pDXDevice   The device.
+ */
+static bool dxIsLogicOpSupported(DXDEVICE *pDXDevice)
+{
+#ifdef VBOX_WITH_DXVK
+    if (!pDXDevice->pDevice)
+        return false;
+
+    D3D11_FEATURE_DATA_D3D11_OPTIONS Options;
+    RT_ZERO(Options);
+    HRESULT hr = pDXDevice->pDevice->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &Options, sizeof(Options));
+    return SUCCEEDED(hr) && Options.OutputMergerLogicOp;
+#else
+    RT_NOREF(pDXDevice);
+    return false;
+#endif
+}
+
+
 static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCapIndex idx3dCaps, uint32_t *pu32Val)
 {
     PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
@@ -5424,7 +5476,7 @@ static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCap
         break;
 
     case SVGA3D_DEVCAP_LOGIC_BLENDOPS:
-        *pu32Val = 0; /* boolean */
+        *pu32Val = dxIsLogicOpSupported(&pState->pBackend->dxDevice); /* boolean */
         break;
 
     case SVGA3D_DEVCAP_RESERVED_1:
@@ -12078,13 +12130,86 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetCOTable(PVGASTATECC pThisCC, PVMSVGA3D
 }
 
 
-static DECLCALLBACK(int) vmsvga3dBackDXBufferCopy(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
+/**
+ * Copies a range of one buffer to another on the GPU.
+ *
+ * @returns VBox status code.
+ * @retval  VERR_NOT_SUPPORTED if the copy should not be done on the GPU. The caller copies the data
+ *          by mapping the buffers in this case.
+ * @param   pThisCC     The VGA/VMSVGA state for ring-3.
+ * @param   pDXContext  The guest context which issued the command.
+ * @param   dest        The destination surface.
+ * @param   destX       Offset of the first written byte in the destination.
+ * @param   src         The source surface.
+ * @param   srcX        Offset of the first copied byte in the source.
+ * @param   width       How many bytes to copy.
+ */
+static DECLCALLBACK(int) vmsvga3dBackDXBufferCopy(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext,
+                                                  SVGA3dSurfaceId dest, uint32_t destX, SVGA3dSurfaceId src, uint32_t srcX, uint32_t width)
 {
-    PVMSVGA3DBACKEND pBackend = pThisCC->svga.p3dState->pBackend;
+    RT_NOREF(pDXContext);
 
-    RT_NOREF(pBackend, pDXContext);
-    AssertFailed(); /** @todo Implement */
-    return VERR_NOT_IMPLEMENTED;
+    PVMSVGA3DSTATE const pState = pThisCC->svga.p3dState;
+    DXDEVICE *pDevice = dxDeviceGet(pState);
+    AssertReturn(pDevice->pDevice, VERR_INVALID_STATE);
+
+    PVMSVGA3DSURFACE pSrcSurface;
+    int rc = vmsvga3dSurfaceFromSid(pState, src, &pSrcSurface);
+    AssertRCReturn(rc, rc);
+    PVMSVGA3DSURFACE pDstSurface;
+    rc = vmsvga3dSurfaceFromSid(pState, dest, &pDstSurface);
+    AssertRCReturn(rc, rc);
+    ASSERT_GUEST_RETURN(pSrcSurface->format == SVGA3D_BUFFER && pDstSurface->format == SVGA3D_BUFFER, VERR_INVALID_PARAMETER);
+
+    uint32_t const cbSrc = pSrcSurface->paMipmapLevels[0].cbSurface;
+    uint32_t const cbDst = pDstSurface->paMipmapLevels[0].cbSurface;
+    ASSERT_GUEST_RETURN(   width > 0
+                        && width <= cbSrc
+                        && srcX  <= cbSrc - width
+                        && width <= cbDst
+                        && destX <= cbDst - width,
+                        VERR_INVALID_PARAMETER);
+    RT_UNTRUSTED_VALIDATED_FENCE();
+
+    /* The data of a buffer without a hardware resource is in system memory. */
+    if (pSrcSurface->pBackendSurface == NULL)
+        return VERR_NOT_SUPPORTED;
+
+    if (pDstSurface->pBackendSurface == NULL)
+    {
+        /* Create the destination only if it will be used by the GPU. Constant buffers must stay in system memory
+         * because the data is copied to an upload buffer each time when such a buffer is set. */
+        SVGA3dSurfaceAllFlags const fGpuBinds = SVGA3D_SURFACE_BIND_VERTEX_BUFFER
+                                              | SVGA3D_SURFACE_BIND_INDEX_BUFFER
+                                              | SVGA3D_SURFACE_BIND_SHADER_RESOURCE
+                                              | SVGA3D_SURFACE_BIND_STREAM_OUTPUT
+                                              | SVGA3D_SURFACE_BIND_UAVIEW;
+        if (   !(pDstSurface->f.surfaceFlags & fGpuBinds)
+            || (pDstSurface->f.surfaceFlags & SVGA3D_SURFACE_BIND_CONSTANT_BUFFER))
+            return VERR_NOT_SUPPORTED;
+    }
+
+    /* CopySubresourceRegion requires that the regions do not overlap. The guest drivers do not copy within one buffer. */
+    ASSERT_GUEST_RETURN(src != dest || srcX >= destX + width || destX >= srcX + width, VERR_INVALID_PARAMETER);
+
+    ID3D11Resource *pSrcResource;
+    rc = dxEnsureResource(pThisCC, src, &pSrcSurface, &pSrcResource);
+    AssertRCReturn(rc, rc);
+    ID3D11Resource *pDstResource;
+    rc = dxEnsureResource(pThisCC, dest, &pDstSurface, &pDstResource);
+    AssertRCReturn(rc, rc);
+
+    LogFunc(("src sid = %u @%u -> dst sid = %u @%u, %u bytes\n", src, srcX, dest, destX, width));
+
+    D3D11_BOX SrcBox;
+    SrcBox.left   = srcX;
+    SrcBox.top    = 0;
+    SrcBox.front  = 0;
+    SrcBox.right  = srcX + width;
+    SrcBox.bottom = 1;
+    SrcBox.back   = 1;
+    pDevice->pImmediateContext->CopySubresourceRegion(pDstResource, 0, destX, 0, 0, pSrcResource, 0, &SrcBox);
+    return VINF_SUCCESS;
 }
 
 

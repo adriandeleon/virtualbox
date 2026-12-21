@@ -10045,10 +10045,14 @@ Console::i_vmstateChangeCallback(PUVM pUVM, PCVMMR3VTABLE pVMM, VMSTATE enmState
                 return;
 
             /* Do we still think that it is running? It may happen if this is a
-             * VM-(guest-)initiated shutdown/poweroff.
+             * VM-(guest-)initiated shutdown/poweroff.  This includes the Saving
+             * state unless it is powerDown() which powers the VM off after saving
+             * its state: the guest may power off just before the VM is suspended for
+             * saving, or after it was resumed because saving the state failed.
              */
             if (   that->mMachineState != MachineState_Stopping
-                && that->mMachineState != MachineState_Saving
+                && (   that->mMachineState != MachineState_Saving
+                    || !that->mVMDestroying)
                 && that->mMachineState != MachineState_Restoring
                 && that->mMachineState != MachineState_TeleportingIn
                 && that->mMachineState != MachineState_TeleportingPausedVM

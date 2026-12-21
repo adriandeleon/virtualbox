@@ -24,8 +24,10 @@ namespace dxvk {
     
     // Vulkan only supports a global logic op for the blend
     // state, which might be problematic in some cases.
+#ifndef VBOX /* NormalizeDesc makes sure that the logic op is the same for all targets. */
     if (desc.IndependentBlendEnable && desc.RenderTarget[0].LogicOpEnable)
       Logger::warn("D3D11: Per-target logic ops not supported");
+#endif
     
     m_loState.setLogicOp(desc.RenderTarget[0].LogicOpEnable,
       DecodeLogicOp(desc.RenderTarget[0].LogicOp));
@@ -123,6 +125,16 @@ namespace dxvk {
     for (uint32_t i = 0; i < numRenderTargets; i++) {
       D3D11_RENDER_TARGET_BLEND_DESC1* rt = &pDesc->RenderTarget[i];
       
+#ifdef VBOX
+      // Vulkan has one logic op for all render targets, but a write mask
+      // for each of them. OpenGL guests use this combination, so allow
+      // independent blend as long as the logic op is the same everywhere.
+      const D3D11_RENDER_TARGET_BLEND_DESC1* rt0 = &pDesc->RenderTarget[0];
+      if (!rt->LogicOpEnable != !rt0->LogicOpEnable
+       || (rt->LogicOpEnable && rt->LogicOp != rt0->LogicOp))
+        return E_INVALIDARG;
+
+#endif
       if (rt->BlendEnable) {
         rt->BlendEnable = TRUE;
         
@@ -149,7 +161,9 @@ namespace dxvk {
         // Blending must be disabled
         // if the logic op is enabled
         if (rt->BlendEnable
+#ifndef VBOX
          || pDesc->IndependentBlendEnable
+#endif
          || !ValidateLogicOp(rt->LogicOp))
           return E_INVALIDARG;
       } else {

@@ -106,15 +106,32 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>3D: Fixed copying a part of a buffer overwriting the rest of the
+          destination buffer in guests using the VMSVGA graphics controller, and
+          the copy is now done on the host GPU when possible</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed missing or wrong graphics caused by reusing memory which
           still contained shader constants in guests using the VMSVGA graphics
           controller</para>
       </listitem>
 
       <listitem>
+        <para>3D: Fixed pixel shaders losing their writes to buffers and images
+          (unordered access views) after a guest screen update in guests using
+          the VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed compute shaders started with indirect arguments
           (DispatchIndirect) doing nothing in guests using the VMSVGA graphics
           controller</para>
+      </listitem>
+
+      <listitem>
+        <para>Linux hosts: 3D: Fixed wrong colors with OpenGL logic operations
+          (glLogicOp) in Linux guests using the VMSVGA graphics controller</para>
       </listitem>
 
       <listitem>
@@ -185,8 +202,20 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed the VM process and VBoxSVC hanging, or the virtual
+          machine being shown as running although it is powered off, when the
+          guest shuts itself down, or the virtual machine is paused or powered
+          off, just as saving its state is started or has failed</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed the guest being left frozen, with the VM still shown
           as running, when canceling a live snapshot in its final phase</para>
+      </listitem>
+
+      <listitem>
+        <para>VMM: Fixed a virtual machine getting stuck when it was paused or
+          reset while a live snapshot was being taken</para>
       </listitem>
 
       <listitem>
