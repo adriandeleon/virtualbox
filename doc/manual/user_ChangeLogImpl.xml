@@ -179,6 +179,13 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Main: Fixed the VM process and VBoxSVC hanging, or the virtual
+          machine being shown as running although it is powered off, when the
+          guest shuts itself down, or the virtual machine is paused or powered
+          off, just as saving its state is started or has failed</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed the guest being left frozen, with the VM still shown
           as running, when canceling a live snapshot in its final phase</para>
       </listitem>

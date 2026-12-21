@@ -13361,13 +13361,18 @@ void SessionMachine::i_saveStateHandler(SaveStateTask &task)
             throw setError(VBOX_E_INVALID_VM_STATE,
                            tr("Trying to save state without a running VM"));
         alock.release();
-        BOOL fSuspendedBySave;
+        BOOL fSuspendedBySave = FALSE;
         hrc = directControl->SaveStateWithReason(task.m_enmReason, task.m_pProgress, NULL, Bstr(task.m_strStateFilePath).raw(), task.m_machineStateBackup != MachineState_Paused, &fSuspendedBySave);
         Assert(!fSuspendedBySave);
         alock.acquire();
 
+        /* On failure, the VM may be powering off (or be off already) when the
+         * guest powered itself off before it was suspended for saving. */
         AssertStmt(   (SUCCEEDED(hrc) && mData->mMachineState == MachineState_Saved)
-                   || (FAILED(hrc) && mData->mMachineState == MachineState_Saving),
+                   || (   FAILED(hrc)
+                       && (   mData->mMachineState == MachineState_Saving
+                           || mData->mMachineState == MachineState_Stopping
+                           || mData->mMachineState == MachineState_PoweredOff)),
                    throw E_FAIL);
 
         if (SUCCEEDED(hrc))
@@ -13381,9 +13386,12 @@ void SessionMachine::i_saveStateHandler(SaveStateTask &task)
         }
         else
         {
-            // On failure, set the state to the state we had at the beginning.
-            i_setMachineState(task.m_machineStateBackup);
-            i_updateMachineStateOnClient();
+            // On failure, set the state to the state we had at the beginning
+            // (unless the VM is powering off meanwhile, see
+            // i_endOnlineStateOperation() which needs the lock to be released).
+            alock.release();
+            i_endOnlineStateOperation(task.m_machineStateBackup);
+            alock.acquire();
 
             // Delete the saved state file (might have been already created).
             // No need to check whether this is shared with a snapshot here
@@ -13479,19 +13487,27 @@ HRESULT SessionMachine::i_saveStateWithReason(Reason_T aReason, ComPtr<IProgress
     Utf8Str strStateFilePath;
     i_composeSavedStateFilename(strStateFilePath);
 
-    /* create and start the task on a separate thread (note that it will not
-     * start working until we release alock) */
+    /* create the task before changing the machine state, as it remembers the old one */
+    MachineState_T const machineStateBackup = mData->mMachineState;
     SaveStateTask *pTask = new SaveStateTask(this, pProgress, "SaveState", aReason, strStateFilePath);
-    hrc = pTask->createThread();
+
+    /* set the state to Saving (expected by Session::SaveStateWithReason()) before
+     * starting the task, this also makes uninit() wait for the task */
+    hrc = i_beginOnlineStateOperation(MachineState_Saving, pProgress, alock);
     if (FAILED(hrc))
+    {
+        delete pTask;
         return hrc;
+    }
 
-    /* from now on uninit() has to wait for the task */
-    mSaveSettingsTaskProgress = pProgress;
-
-    /* set the state to Saving (expected by Session::SaveStateWithReason()) */
-    i_setMachineState(MachineState_Saving);
-    i_updateMachineStateOnClient();
+    hrc = pTask->createThread(); /* always consumes the task */
+    if (FAILED(hrc))
+    {
+        alock.release();
+        i_endOnlineStateOperation(machineStateBackup);
+        pProgress->i_notifyComplete(hrc, COM_IIDOF(IMachine), getComponentName(), tr("Failed to create a worker thread"));
+        return hrc;
+    }
 
     pProgress.queryInterfaceTo(aProgress.asOutParam());
 
@@ -15636,43 +15652,6 @@ HRESULT SessionMachine::i_setMachineState(MachineState_T aMachineState)
     LogFlowThisFunc(("hrc=%Rhrc [%s]\n", hrc, ::stringifyMachineState(mData->mMachineState) ));
     LogFlowThisFuncLeave();
     return hrc;
-}
-
-/**
- *  Sends the current machine state value to the VM process.
- *
- *  @note Locks this object for reading, then calls a client process.
- */
-HRESULT SessionMachine::i_updateMachineStateOnClient()
-{
-    AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
-
-    ComPtr<IInternalSessionControl> directControl;
-    {
-        AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
-        AssertReturn(!!mData, E_FAIL);
-        if (mData->mSession.mLockType == LockType_VM)
-            directControl = mData->mSession.mDirectControl;
-
-        /* directControl may be already set to NULL here in #OnSessionEnd()
-         * called too early by the direct session process while there is still
-         * some operation (like deleting the snapshot) in progress. The client
-         * process in this case is waiting inside Session::close() for the
-         * "end session" process object to complete, while #uninit() called by
-         * #i_checkForDeath() on the Watcher thread is waiting for the pending
-         * operation to complete. For now, we accept this inconsistent behavior
-         * and simply do nothing here. */
-
-        if (mData->mSession.mState == SessionState_Unlocking)
-            return S_OK;
-    }
-
-    /* ignore notifications sent after #OnSessionEnd() is called */
-    if (!directControl)
-        return S_OK;
-
-    return directControl->UpdateMachineState(mData->mMachineState);
 }
 
 
