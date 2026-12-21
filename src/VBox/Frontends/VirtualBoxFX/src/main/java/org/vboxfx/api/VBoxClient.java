@@ -51,6 +51,7 @@ import org.virtualbox_7_3.CloneOptions;
 import org.virtualbox_7_3.ExportOptions;
 import org.virtualbox_7_3.HWVirtExPropertyType;
 import org.virtualbox_7_3.IAppliance;
+import org.virtualbox_7_3.ICertificate;
 import org.virtualbox_7_3.IConsole;
 import org.virtualbox_7_3.IDisplay;
 import org.virtualbox_7_3.IDHCPServer;
@@ -1147,6 +1148,14 @@ public final class VBoxClient implements AutoCloseable
             IAppliance app = vbox.createAppliance();
             for (String id : spec.machineIds())
                 vbox.findMachine(id).exportTo(app, spec.path());
+            /* exportTo adds one description per machine, in the order called. */
+            List<IVirtualSystemDescription> descriptions = app.getVirtualSystemDescriptions();
+            for (int i = 0; i < descriptions.size() && i < spec.machineIds().size(); i++)
+            {
+                ExportSpec.Details details = spec.details().get(spec.machineIds().get(i));
+                if (details != null)
+                    describe(descriptions.get(i), details);
+            }
             List<ExportOptions> options = new ArrayList<>();
             if (spec.manifest())
                 options.add(ExportOptions.CreateManifest);
@@ -1191,8 +1200,85 @@ public final class VBoxClient implements AutoCloseable
             }
             String token = java.util.UUID.randomUUID().toString();
             appliances.put(token, app[0]);
-            return new ApplianceInfo(token, path, List.copyOf(app[0].getWarnings()), List.copyOf(systems));
+            /* Main checks disk ports against the x86 limits, whatever the machine (ApplianceImplImport). */
+            IPlatformProperties pp = vbox.getPlatformProperties(PlatformArchitecture.x86);
+            List<ApplianceInfo.DeviceType> nics =
+                    pp.getSupportedNetworkAdapterTypes().stream()
+                      .map(t -> new ApplianceInfo.DeviceType(String.valueOf(t.value()), t.name())).toList();
+            /* The sound cards Qt's appliance editor offers. */
+            List<ApplianceInfo.DeviceType> sound =
+                    Stream.of(AudioControllerType.AC97, AudioControllerType.SB16, AudioControllerType.HDA)
+                          .map(t -> new ApplianceInfo.DeviceType(String.valueOf(t.value()), t.name())).toList();
+            Map<String, Long> ports = new HashMap<>();
+            ports.put("HardDiskControllerIDE", pp.getMaxPortCountForStorageBus(StorageBus.IDE));
+            ports.put("HardDiskControllerSATA", pp.getMaxPortCountForStorageBus(StorageBus.SATA));
+            ports.put("HardDiskControllerSCSI", pp.getMaxPortCountForStorageBus(StorageBus.SCSI));
+            ports.put("HardDiskControllerSAS", pp.getMaxPortCountForStorageBus(StorageBus.SAS));
+            ports.put("HardDiskControllerVirtioSCSI", pp.getMaxPortCountForStorageBus(StorageBus.VirtioSCSI));
+            ports.put("HardDiskControllerNVMe", pp.getMaxPortCountForStorageBus(StorageBus.PCIe));
+            return new ApplianceInfo(token, path, List.copyOf(app[0].getWarnings()), List.copyOf(systems),
+                                     certificate(app[0].getCertificate()), nics, sound, ports,
+                                     vbox.getMachineGroups(), OvfDescriptor.virtualBoxSystems(Path.of(path)));
         }));
+    }
+
+    /** The appliance's signature, or null when it is not signed. */
+    private static ApplianceInfo.Certificate certificate(ICertificate c)
+    {
+        if (c == null)
+            return null;
+        String key = AlgorithmNames.describe(nonNull(c.getPublicKeyAlgorithmOID()));
+        String signature = AlgorithmNames.describe(nonNull(c.getSignatureAlgorithmOID()));
+        String version = c.getVersionNumber() == null ? "" : c.getVersionNumber().name();
+        return new ApplianceInfo.Certificate(nonNull(c.getFriendlyName()), Boolean.TRUE.equals(c.getSelfSigned()),
+                                             Boolean.TRUE.equals(c.getTrusted()), Boolean.TRUE.equals(c.getExpired()),
+                                             c.getIssuerName(), c.getSubjectName(),
+                                             nonNull(c.getValidityPeriodNotBefore()),
+                                             nonNull(c.getValidityPeriodNotAfter()), nonNull(c.getSerialNumber()),
+                                             Boolean.TRUE.equals(c.getCertificateAuthority()), key, signature,
+                                             version);
+    }
+
+    /**
+     * Gives an exported machine the name, description, product section and
+     * license the user chose. Main writes only entries that are not blank.
+     */
+    private static void describe(IVirtualSystemDescription description, ExportSpec.Details details)
+    {
+        Holder<List<VirtualSystemDescriptionType>> types = new Holder<>();
+        Holder<List<String>> refs = new Holder<>();
+        Holder<List<String>> ovf = new Holder<>();
+        Holder<List<String>> vb = new Holder<>();
+        Holder<List<String>> extra = new Holder<>();
+        description.getDescription(types, refs, ovf, vb, extra);
+        List<Boolean> enabled = new ArrayList<>();
+        List<String> values = new ArrayList<>();
+        List<String> extras = new ArrayList<>();
+        for (int i = 0; i < types.value.size(); i++)
+        {
+            VirtualSystemDescriptionType type = types.value.get(i);
+            String value = nonNull(vb.value.get(i));
+            if (type == VirtualSystemDescriptionType.Name && !details.name().isBlank())
+                value = details.name().strip();
+            else if (type == VirtualSystemDescriptionType.Description)
+                value = details.description();
+            enabled.add(true);
+            values.add(value);
+            extras.add(nonNull(extra.value.get(i)));
+        }
+        description.setFinalValues(enabled, values, extras);
+        addIfSet(description, VirtualSystemDescriptionType.Product, details.product());
+        addIfSet(description, VirtualSystemDescriptionType.ProductUrl, details.productUrl());
+        addIfSet(description, VirtualSystemDescriptionType.Vendor, details.vendor());
+        addIfSet(description, VirtualSystemDescriptionType.VendorUrl, details.vendorUrl());
+        addIfSet(description, VirtualSystemDescriptionType.Version, details.version());
+        addIfSet(description, VirtualSystemDescriptionType.License, details.license());
+    }
+
+    private static void addIfSet(IVirtualSystemDescription description, VirtualSystemDescriptionType type, String value)
+    {
+        if (!value.isBlank())
+            description.addDescription(type, value.strip(), "");
     }
 
     /**

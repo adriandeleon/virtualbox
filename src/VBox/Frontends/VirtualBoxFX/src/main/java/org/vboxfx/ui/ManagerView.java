@@ -856,15 +856,26 @@ public final class ManagerView extends BorderPane
             return;
         String name = file.getName();
         prepareImportDialog(file.getPath(), "Reading " + name).thenAccept(prepared ->
-                prepared.dialog().showAndWait().ifPresent(choice ->
-                        run("Importing " + name, null,
-                            p -> client.importAppliance(prepared.token(), choice.systems(), choice.macs(),
-                                                        choice.toVdi(), p))
-                                .thenAccept(ids -> ids.forEach(this::showNew))));
+        {
+            /* As Qt: a signature Main cannot verify is shown first, and the user may stop there. */
+            if (!ImportDialog.acceptSignature(getScene().getWindow(), prepared.certificate()))
+            {
+                client.discardAppliance(prepared.token());
+                return;
+            }
+            prepared.dialog().showAndWait().ifPresent(choice ->
+                    run("Importing " + name, null,
+                        p -> client.importAppliance(prepared.token(), choice.systems(), choice.macs(),
+                                                    choice.toVdi(), p))
+                            .thenAccept(ids -> ids.forEach(this::showNew)));
+        });
     }
 
-    /** A read appliance and its dialog; closing the dialog without importing releases the appliance. */
-    record PreparedImport(String token, Dialog<ImportDialog.Choice> dialog) {}
+    /**
+     * A read appliance, its dialog and its signature (null when unsigned);
+     * closing the dialog without importing releases the appliance.
+     */
+    record PreparedImport(String token, Dialog<ImportDialog.Choice> dialog, ApplianceInfo.Certificate certificate) {}
 
     CompletableFuture<PreparedImport> prepareImportDialog(String path, String title)
     {
@@ -880,7 +891,7 @@ public final class ManagerView extends BorderPane
                         if (d.getResult() == null)
                             client.discardAppliance(info.token());
                     });
-                    return new PreparedImport(info.token(), d);
+                    return new PreparedImport(info.token(), d, info.certificate());
                 }, Platform::runLater);
     }
 
