@@ -1216,12 +1216,31 @@ static DECLCALLBACK(VBOXSTRICTRC) vmR3Suspend(PVM pVM, PVMCPU pVCpu, void *pvUse
      */
     if (pVCpu->idCpu == pVM->cCpus - 1)
     {
-        int rc = vmR3TrySetState(pVM, "VMR3Suspend", 2,
+        /*
+         * A live save or teleportation may have suspended the VM for its
+         * final phase just before we got here, which the caller can't know.
+         * That's no caller bug, so fail quietly instead of having
+         * vmR3TrySetState complain about it.  (The critical section nests.)
+         */
+        PUVM pUVM = pVM->pUVM;
+        RTCritSectEnter(&pUVM->vm.s.AtStateCritSect);
+        int           rc;
+        VMSTATE const enmVMStateCur = pVM->enmVMState;
+        if (   enmVMStateCur == VMSTATE_SUSPENDED_LS
+            || enmVMStateCur == VMSTATE_SAVING)
+        {
+            LogRel(("VMR3Suspend: The VM is already suspended for saving its state (%s)\n",
+                    VMR3GetStateName(enmVMStateCur)));
+            rc = VERR_VM_INVALID_VM_STATE;
+        }
+        else
+            rc = vmR3TrySetState(pVM, "VMR3Suspend", 2,
                                  VMSTATE_SUSPENDING,        VMSTATE_RUNNING,
                                  VMSTATE_SUSPENDING_EXT_LS, VMSTATE_RUNNING_LS);
+        RTCritSectLeave(&pUVM->vm.s.AtStateCritSect);
         if (RT_FAILURE(rc))
             return rc;
-        pVM->pUVM->vm.s.enmSuspendReason = enmReason;
+        pUVM->vm.s.enmSuspendReason = enmReason;
     }
 
     VMSTATE enmVMState = VMR3GetState(pVM);
