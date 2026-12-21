@@ -1589,9 +1589,9 @@ private:
 
     void i_releaseSavedStateFile(const Utf8Str &strSavedStateFile, Snapshot *pSnapshotToIgnore);
 
-    HRESULT i_beginOnlineSnapshotOperation(MachineState_T aMachineState, const ComObjPtr<Progress> &aProgress,
-                                           AutoWriteLock &alock);
-    void i_endOnlineSnapshotOperation(MachineState_T aMachineState);
+    HRESULT i_beginOnlineStateOperation(MachineState_T aMachineState, const ComObjPtr<Progress> &aProgress,
+                                        AutoWriteLock &alock);
+    void i_endOnlineStateOperation(MachineState_T aMachineState);
     void i_takeSnapshotHandler(TakeSnapshotTask &aTask);
     static void i_takeSnapshotProgressCancelCallback(void *pvUser);
     HRESULT i_finishTakingSnapshot(TakeSnapshotTask &aTask, AutoWriteLock &alock, bool aSuccess);
@@ -1634,7 +1634,6 @@ private:
                                 bool *pfNeedsMachineSaveSettings);
 
     HRESULT i_setMachineState(MachineState_T aMachineState) RT_OVERRIDE;
-    HRESULT i_updateMachineStateOnClient();
 
     bool mRemoveSavedState;
 

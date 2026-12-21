@@ -1635,8 +1635,8 @@ private:
 ////////////////////////////////////////////////////////////////////////////////
 
 /**
- * Sets the machine state for an operation on the snapshots of a running or
- * paused VM and tells the VM process about it.
+ * Sets the machine state for saving the state of a running or paused VM, or
+ * for an operation on its snapshots, and tells the VM process about it.
  *
  * The VM process must not be called while owning the machine lock.  When the
  * guest powers itself off, Console::i_vmstateChangeCallback() waits for our lock
@@ -1647,7 +1647,7 @@ private:
  *
  * This must be called before creating the thread doing the work, as that expects
  * the VM process to be in the new state.  If this method succeeds and the thread
- * can't be created, i_endOnlineSnapshotOperation() needs to be called and then
+ * can't be created, i_endOnlineStateOperation() needs to be called and then
  * the progress object completed.
  *
  * @returns COM status code.  On failure (error info set) everything is undone and
@@ -1662,8 +1662,8 @@ private:
  *
  * @note No other locks may be owned.
  */
-HRESULT SessionMachine::i_beginOnlineSnapshotOperation(MachineState_T aMachineState, const ComObjPtr<Progress> &aProgress,
-                                                       AutoWriteLock &alock)
+HRESULT SessionMachine::i_beginOnlineStateOperation(MachineState_T aMachineState, const ComObjPtr<Progress> &aProgress,
+                                                    AutoWriteLock &alock)
 {
     ComPtr<IInternalSessionControl> pDirectControl;
     if (mData->mSession.mState == SessionState_Locked)
@@ -1701,22 +1701,24 @@ HRESULT SessionMachine::i_beginOnlineSnapshotOperation(MachineState_T aMachineSt
         enmCurState = mData->mMachineState;
     }
 
-    Utf8StrFmt const strError(tr("The state of the virtual machine has changed while starting the snapshot operation (machine state: %s)"),
+    Utf8StrFmt const strError(aMachineState == MachineState_Saving
+                              ? tr("The state of the virtual machine has changed while starting to save its state (machine state: %s)")
+                              : tr("The state of the virtual machine has changed while starting the snapshot operation (machine state: %s)"),
                               Global::stringifyMachineState(enmCurState));
     aProgress->i_notifyComplete(VBOX_E_INVALID_VM_STATE, COM_IIDOF(IMachine), getComponentName(), "%s", strError.c_str());
     return setError(VBOX_E_INVALID_VM_STATE, "%s", strError.c_str());
 }
 
 /**
- * Counterpart to i_beginOnlineSnapshotOperation(), sets the machine state back
+ * Counterpart to i_beginOnlineStateOperation(), sets the machine state back
  * unless the VM process has changed it, e.g. because the VM is powering off.
  *
  * @param   aMachineState   The machine state to go back to.
  *
- * @note The caller must not own any locks, see i_beginOnlineSnapshotOperation().
+ * @note The caller must not own any locks, see i_beginOnlineStateOperation().
  *       Locks this object for writing.
  */
-void SessionMachine::i_endOnlineSnapshotOperation(MachineState_T aMachineState)
+void SessionMachine::i_endOnlineStateOperation(MachineState_T aMachineState)
 {
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
@@ -1736,7 +1738,8 @@ void SessionMachine::i_endOnlineSnapshotOperation(MachineState_T aMachineState)
     if (   mData->mMachineState == MachineState_OnlineSnapshotting
         || mData->mMachineState == MachineState_LiveSnapshotting
         || mData->mMachineState == MachineState_DeletingSnapshotOnline
-        || mData->mMachineState == MachineState_DeletingSnapshotPaused)
+        || mData->mMachineState == MachineState_DeletingSnapshotPaused
+        || mData->mMachineState == MachineState_Saving)
         i_setMachineState(aMachineState);
 }
 
@@ -1841,9 +1844,9 @@ HRESULT SessionMachine::takeSnapshot(const com::Utf8Str &aName,
     /* set the proper machine state, this releases the lock temporarily */
     if (fTakingSnapshotOnline)
     {
-        hrc = i_beginOnlineSnapshotOperation(machineStateBackup != MachineState_Paused && !fPause
-                                             ? MachineState_LiveSnapshotting : MachineState_OnlineSnapshotting,
-                                             pProgress, alock);
+        hrc = i_beginOnlineStateOperation(machineStateBackup != MachineState_Paused && !fPause
+                                          ? MachineState_LiveSnapshotting : MachineState_OnlineSnapshotting,
+                                          pProgress, alock);
         if (FAILED(hrc))
         {
             delete pTask;
@@ -1860,7 +1863,7 @@ HRESULT SessionMachine::takeSnapshot(const com::Utf8Str &aName,
         if (fTakingSnapshotOnline)
         {
             alock.release();
-            i_endOnlineSnapshotOperation(machineStateBackup);
+            i_endOnlineStateOperation(machineStateBackup);
             pProgress->i_notifyComplete(hrc, COM_IIDOF(IMachine), getComponentName(), tr("Failed to create a worker thread"));
         }
         return hrc;
@@ -3030,9 +3033,9 @@ HRESULT SessionMachine::i_deleteSnapshot(const com::Guid &aStartId,
     if (fDeleteOnline)
     {
         snapshotLock.release();
-        hrc = i_beginOnlineSnapshotOperation(machineStateBackup == MachineState_Running
-                                             ? MachineState_DeletingSnapshotOnline : MachineState_DeletingSnapshotPaused,
-                                             pProgress, alock);
+        hrc = i_beginOnlineStateOperation(machineStateBackup == MachineState_Running
+                                          ? MachineState_DeletingSnapshotOnline : MachineState_DeletingSnapshotPaused,
+                                          pProgress, alock);
         if (FAILED(hrc))
         {
             delete pTask;
@@ -3048,7 +3051,7 @@ HRESULT SessionMachine::i_deleteSnapshot(const com::Guid &aStartId,
         if (fDeleteOnline)
         {
             alock.release();
-            i_endOnlineSnapshotOperation(machineStateBackup);
+            i_endOnlineStateOperation(machineStateBackup);
             pProgress->i_notifyComplete(hrc, COM_IIDOF(IMachine), getComponentName(), tr("Failed to create a worker thread"));
         }
         return hrc;
@@ -3800,7 +3803,7 @@ void SessionMachine::i_deleteSnapshotHandler(DeleteSnapshotTask &task)
         // restore the machine state that was saved when the
         // task was started (unless the VM is powering off or already off)
         if (task.m_fDeleteOnline)
-            i_endOnlineSnapshotOperation(task.m_machineStateBackup);
+            i_endOnlineStateOperation(task.m_machineStateBackup);
         else
             i_setMachineState(task.m_machineStateBackup);
 
