@@ -14316,7 +14316,9 @@ HRESULT SessionMachine::i_onNetworkAdapterChange(INetworkAdapter *networkAdapter
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14342,7 +14344,9 @@ HRESULT SessionMachine::i_onNATRedirectRuleChanged(ULONG ulSlot, BOOL aNatRuleRe
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14371,7 +14375,9 @@ HRESULT SessionMachine::i_onAudioAdapterChange(IAudioAdapter *audioAdapter)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14395,7 +14401,9 @@ HRESULT SessionMachine::i_onHostAudioDeviceChange(IHostAudioDevice *aDevice, BOO
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14419,7 +14427,9 @@ HRESULT SessionMachine::i_onSerialPortChange(ISerialPort *serialPort)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14443,7 +14453,9 @@ HRESULT SessionMachine::i_onParallelPortChange(IParallelPort *parallelPort)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14467,7 +14479,9 @@ HRESULT SessionMachine::i_onStorageControllerChange(const Guid &aMachineId, cons
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14493,7 +14507,9 @@ HRESULT SessionMachine::i_onMediumChange(IMediumAttachment *aAttachment, BOOL aF
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14516,7 +14532,9 @@ HRESULT SessionMachine::i_onVMProcessPriorityChange(VMProcPriority_T aPriority)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14540,7 +14558,9 @@ HRESULT SessionMachine::i_onCPUChange(ULONG aCPU, BOOL aRemove)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14561,7 +14581,9 @@ HRESULT SessionMachine::i_onCPUExecutionCapChange(ULONG aExecutionCap)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14585,7 +14607,9 @@ HRESULT SessionMachine::i_onVRDEServerChange(BOOL aRestart)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14609,7 +14633,9 @@ HRESULT SessionMachine::i_onRecordingStateChange(RecordingState_T aState, IProgr
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14632,7 +14658,9 @@ HRESULT SessionMachine::i_onRecordingScreenStateChange(RecordingState_T aState, 
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14656,7 +14684,9 @@ HRESULT SessionMachine::i_onUSBControllerChange()
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14680,7 +14710,9 @@ HRESULT SessionMachine::i_onSharedFolderChange(BOOL aGlobal)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14704,7 +14736,9 @@ HRESULT SessionMachine::i_onClipboardModeChange(ClipboardMode_T aClipboardMode)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14728,7 +14762,9 @@ HRESULT SessionMachine::i_onClipboardFileTransferModeChange(BOOL aEnable)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14963,7 +14999,9 @@ HRESULT SessionMachine::i_onDnDModeChange(DnDMode_T aDnDMode)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14987,7 +15025,9 @@ HRESULT SessionMachine::i_onBandwidthGroupChange(IBandwidthGroup *aBandwidthGrou
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -15011,7 +15051,9 @@ HRESULT SessionMachine::i_onStorageDeviceChange(IMediumAttachment *aAttachment, 
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -15035,7 +15077,9 @@ HRESULT SessionMachine::i_onGuestDebugControlChange(IGuestDebugControl *guestDeb
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
