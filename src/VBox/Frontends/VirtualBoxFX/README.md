@@ -128,6 +128,27 @@ launches the existing Qt `VirtualBoxVM` window via
     folder, MAC policy and conversion to VDI apply to all. A license, if
     the appliance has one, must be accepted. Each machine's settings file
     follows its new name and the base folder.
+  - *Appliance details* (Phase 24), as in the Qt GUI's appliance editors:
+    - Export has a second tab, *Appliance details*: for each ticked machine
+      its name in the appliance, product, product URL, vendor, vendor URL,
+      version, description and license. Blank fields are left out, as Main
+      writes no empty sections; two machines may not get the same name.
+    - Import shows the signature: none, signed (trusted or expired) or
+      unverified, with *Certificate…* for its fields. An unverified one is
+      asked about first, as in Qt ("Unverifiable Certificate"); declined,
+      nothing opens and the appliance is let go.
+    - For each machine: its primary group (the existing groups offered,
+      checked as Main checks a group), the product information (read only),
+      the sound card and network adapter types, the IDE and SCSI controller
+      types, and each disk's file and port. A file name without a folder
+      goes in the machine's folder. Checked: the file needs an extension,
+      must not exist and must not be another disk's too; the port must be
+      one the controller has and not be taken.
+    - An appliance VirtualBox exported carries the machine's own settings,
+      and Main takes the controller types from them, not from the choices.
+      FX reads the appliance's OVF descriptor to know which machines these
+      are, and shows their controller types as text. A disk can change port
+      but not controller (see Open questions).
 - **Several machines** (Phase 18): Ctrl+click and Shift+click select several
   machines; a group stands for all machines in it and its subgroups.
   - *Start*, *Pause* / *Resume*, *Reset…*, *Shut Down*, *Save State*, *Power
@@ -568,6 +589,8 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    UnattendedSpec
                    are plain values for the UI.
                    VmStatistics: reads the counters of IMachineDebugger (unit-tested)
+                   OvfDescriptor: which systems of an appliance VirtualBox exported (unit-tested)
+                   AlgorithmNames: certificate algorithm names, by OID (unit-tested)
 org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
                    GroupDefinitions: the Qt group layout format (unit-tested)
                    SettingsCheck: settings validation, in words (unit-tested)
@@ -608,6 +631,36 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 24 (2026-12-21), on two machines made by VBoxManage (128 MB each, the
+interpreter engine, in the same driverless sandbox as Phase 21): Web with a
+SATA disk, a DVD drive and HDA audio; Db in the group /Servers with an IDE and
+a SCSI disk and two adapters. Driven through `VBoxClient` from a separate test
+program, then in the app with real mouse and keyboard input and
+`vboxfx.snapshotOva` (light and dark). The results were read back with
+`VBoxManage showvminfo`, the OVF descriptor and the `.vbox` files:
+
+| Check | Result |
+|---|---|
+| Export of both, Web with a new name, product, URLs, vendor, version, an edited description and a two-line license | The OVF has Web's id "Web Server", a product section for Web only, the license with its line break and the new description; the machines themselves unchanged |
+| Two machines given the same name | A problem; Export is off |
+| The appliance read back | The product information, the license, unsigned, IDE 2 / SATA 30 / SCSI 16 ports, the groups |
+| Import: group /Imported/Test, SB16, Am79C973, Web's disk to a .vmdk elsewhere at SATA port 3, Db's SCSI disk at port 5 | All as chosen in `showvminfo`; `<AudioAdapter controller="SB16">` in the settings file |
+| SCSI port 16 | A problem ("this controller has ports 0 to 15 only."); Main also refuses ("Illegal channel"); nothing imported |
+| *Convert disks to VDI* | The .vdi where the dialog said |
+| Controller types ICH6 and BusLogic, appliance exported by VirtualBox | Main keeps PIIX4 and LsiLogic; the dialog shows them as text, with a note |
+| The same appliance without VirtualBox's settings (edited by hand), ICH6 and BusLogic | Imported as ICH6 and BusLogic; the dialog offers the choices |
+| Signed with a self-signed test certificate (`signova --no-pkcs7`) | "Unverified self-signed signature by VirtualBoxFX Tests"; the question first, with the certificate; declined, nothing opens; continued, the dialog, then imported in the app with the license accepted |
+| *Certificate…* | Issuer, subject, validity (to the minute, UTC), serial, CA, algorithms by name, version |
+| An unsigned appliance | "The appliance is not signed." |
+| The Import dialog opened and read back unchanged | `import round trip unchanged` |
+| Export dialog, first opening | The machine list at full height (it was squeezed to a sliver before) |
+| Light and dark | Nothing cut off |
+| `mvn test` | 144 tests pass (8 new) |
+
+Not tested: certificates from a CA (trusted or expired), a PKCS#7 signature
+(`signova` cannot make one in this build), appliances from other tools than
+VirtualBox (only one edited by hand), Windows and macOS hosts.
 
 Phase 23 (2026-12-20), on two machines made by VBoxManage (64 MB each, the
 interpreter engine, in the same driverless sandbox as Phase 21): one powered
@@ -1296,9 +1349,17 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   needs administrator rights through a helper), cloud profiles.
 - Host-only interface changes (create, edit, remove) are untested here: this
   build cannot load the vboxnetadp driver.
-- Clone, export, import not yet: appliance metadata on export (product, vendor, version,
-  license), editing controllers or disk paths on import, cloud
-  import/export, signed appliances and their certificate.
+- Clone, export, import not yet: cloud import/export; moving a disk to
+  another controller on import (Main does not handle it yet for an appliance
+  VirtualBox exported, so FX offers another port on the same controller);
+  signing on export (Qt does not either; `VBoxManage signova` does).
+- Main: `ICertificate`'s algorithm names are wrong: `Certificate::i_getAlgorithmName`
+  tests `strcmp` the wrong way round, so an RSA key reads as
+  "md2WithRSAEncryption". FX names the algorithms from their OIDs.
+- IPRT: `VBoxManage signova` crashes in this build when it makes a PKCS#7
+  signature (the default): `rtCrPkcs7SimpleSignSignedDataDoDefault` reads
+  the additional attributes, which `signova` passes as NULL. `--no-pkcs7`
+  works.
 - Groups: Qt's Sort orders names exactly as typed (upper case first); this
   one ignores case. A group that is gone keeps its entry in the stored
   layout until the Qt manager saves it; both managers ignore it.

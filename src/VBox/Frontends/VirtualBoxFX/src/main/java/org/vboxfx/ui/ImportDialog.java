@@ -1,8 +1,13 @@
 package org.vboxfx.ui;
 
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -13,6 +18,7 @@ import java.util.function.Supplier;
 import javafx.beans.Observable;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
+import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
@@ -31,23 +37,30 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.DirectoryChooser;
+import javafx.stage.FileChooser;
 import javafx.stage.Window;
+import javafx.util.StringConverter;
 
 import atlantafx.base.theme.Styles;
 import org.kordamp.ikonli.material2.Material2OutlinedAL;
 import org.kordamp.ikonli.material2.Material2OutlinedMZ;
 import org.vboxfx.api.ApplianceInfo;
+import org.vboxfx.api.ApplianceInfo.Certificate;
+import org.vboxfx.api.ApplianceInfo.DeviceType;
 import org.vboxfx.api.ApplianceInfo.Item;
 import org.vboxfx.api.ApplianceInfo.VirtualSystem;
 import org.vboxfx.api.MacPolicy;
 import org.vboxfx.api.OsTypeInfo;
 import org.vboxfx.model.ApplianceCheck;
+import org.vboxfx.model.SettingLabels;
 
 /**
- * The Import Appliance dialog, shown once the file is read: per machine its
- * name, OS type, processors, memory, description and which devices and
- * disks to bring along; for all of them the base folder, MAC policy and
- * disk format, and the license if the appliance has one.
+ * The Import Appliance dialog, shown once the file is read: who signed the
+ * appliance; per machine its name, OS type, processors, memory,
+ * description, group, product information, which devices to bring along
+ * and their types, the storage controllers' types, and each disk's file
+ * and port; for all of them the base folder, MAC policy and disk format,
+ * and the license if the appliance has one.
  */
 final class ImportDialog
 {
@@ -60,6 +73,20 @@ final class ImportDialog
     /** Entries the user may leave out, as the Qt appliance editor allows. */
     private static final Set<String> OPTIONAL = Set.of("NetworkAdapter", "SoundCard", "USBController", "CDROM",
                                                        "Floppy", "HardDiskImage");
+    /** Controller types Main's import accepts for each kind of controller entry (ApplianceImplImport). */
+    private static final Map<String, List<String>> CONTROLLER_CHOICES =
+            Map.of("HardDiskControllerIDE", List.of("PIIX3", "PIIX4", "ICH6"),
+                   "HardDiskControllerSCSI", List.of("LsiLogic", "BusLogic"));
+    /** The product information an appliance can carry, shown as it is. */
+    private static final Map<String, String> ABOUT = new java.util.LinkedHashMap<>();
+    static
+    {
+        ABOUT.put("Product", "Product");
+        ABOUT.put("Version", "Version");
+        ABOUT.put("Vendor", "Vendor");
+        ABOUT.put("ProductUrl", "Product URL");
+        ABOUT.put("VendorUrl", "Vendor URL");
+    }
 
     private ImportDialog() {}
 
@@ -85,7 +112,7 @@ final class ImportDialog
         CheckBox toVdi = new CheckBox("Convert disks to VDI");
         toVdi.setSelected(true);
 
-        List<Observable> inputs = new ArrayList<>(List.of(folder.textProperty()));
+        List<Observable> inputs = new ArrayList<>(List.of(folder.textProperty(), toVdi.selectedProperty()));
         List<SystemForm> forms = new ArrayList<>();
         VBox content = new VBox(16);
         Label header = new Label("Import " + new File(info.path()).getName(), Icons.of(Material2OutlinedMZ.UNARCHIVE, 22));
@@ -94,10 +121,11 @@ final class ImportDialog
         content.getChildren().add(header);
         for (String w : info.warnings())
             content.getChildren().add(warning(w));
+        content.getChildren().add(signature(owner, info.certificate()));
 
         for (VirtualSystem system : info.systems())
         {
-            SystemForm form = new SystemForm(system, osTypes, info.systems().size() > 1);
+            SystemForm form = new SystemForm(system, info, osTypes, info.systems().size() > 1);
             forms.add(form);
             inputs.addAll(form.inputs());
             content.getChildren().addAll(form.title(), form.grid());
@@ -147,12 +175,19 @@ final class ImportDialog
             List<String> p = new ArrayList<>();
             List<String> names = forms.stream().map(SystemForm::name).toList();
             Set<String> twice = ApplianceCheck.duplicates(names);
+            String base = folder.getText();
+            List<String> files = forms.stream().flatMap(f -> f.disks(base, toVdi.isSelected()).stream())
+                                      .map(ApplianceCheck.Disk::finalPath).toList();
+            Set<String> filesTwice = ApplianceCheck.duplicates(files);
             for (SystemForm f : forms)
             {
                 Set<String> others = new HashSet<>(existingNames);
                 if (twice.contains(f.name().strip()))
                     others.add(f.name().strip());
                 p.addAll(ApplianceCheck.importedMachine(f.label(), f.name(), others, f.memoryMb(), f.cpus()));
+                if (f.group() != null)
+                    p.addAll(ApplianceCheck.primaryGroup(f.label(), f.group(), existingNames));
+                p.addAll(ApplianceCheck.disks(f.label(), f.disks(base, toVdi.isSelected()), filesTwice));
             }
             if (!absolute(folder.getText()))
                 p.add("The base folder needs a full path, starting with /.");
@@ -187,14 +222,30 @@ final class ImportDialog
         private final Spinner<Integer> cpus;
         private final Spinner<Integer> memory;
         private final TextArea description;
+        /** The primary group, or null when the appliance has no such entry. */
+        private final ComboBox<String> group;
         /** Check boxes for the optional entries, by position in system.items(). */
         private final Map<Integer, CheckBox> include = new java.util.LinkedHashMap<>();
+        /** Network adapter and sound card types, by position. */
+        private final Map<Integer, ComboBox<DeviceType>> types = new java.util.LinkedHashMap<>();
+        /**
+         * Controller types that can change, by position. An OVF lists
+         * VirtualBox's IDE controller as two entries, and Main takes the
+         * type from the first; every entry of a kind shares one choice.
+         */
+        private final Map<Integer, ComboBox<String>> controllers = new java.util.LinkedHashMap<>();
+        private final List<DiskRow> diskRows = new ArrayList<>();
+        private final Map<String, Long> maxPorts;
+        /** Exported by VirtualBox with its own settings: Main keeps the controllers' types then. */
+        private final boolean keepsControllers;
         private final GridPane grid = ToolsWindow.grid();
         private final Label title;
 
-        SystemForm(VirtualSystem system, List<OsTypeInfo> osTypes, boolean several)
+        SystemForm(VirtualSystem system, ApplianceInfo info, List<OsTypeInfo> osTypes, boolean several)
         {
             this.system = system;
+            this.maxPorts = info.maxPorts();
+            this.keepsControllers = info.fromVirtualBox().contains(system.index());
             this.label = several ? "Machine " + (system.index() + 1) : "The machine";
             name = new TextField(system.value("Name"));
             title = new Label(several ? label : "Machine", Icons.os(system.value("OS"), 20));
@@ -214,10 +265,22 @@ final class ImportDialog
             cpus = SettingsDialog.intSpinner(1, 1024, number(system.value("CPU"), 1), 1);
             /* Main gives memory in bytes. */
             memory = SettingsDialog.intSpinner(1, 4L * 1024 * 1024, number(system.value("Memory"), 0) / MB, 128);
-            boolean hasDescription = system.items().stream().anyMatch(i -> i.type().equals("Description"));
+            boolean hasDescription = has("Description");
             description = new TextArea(system.value("Description"));
             description.setPrefRowCount(2);
             description.setWrapText(true);
+            if (has("PrimaryGroup"))
+            {
+                group = new ComboBox<>();
+                group.setEditable(true);
+                Set<String> groups = new java.util.TreeSet<>(info.groups());
+                groups.add("/");
+                group.getItems().setAll(groups);
+                group.getEditor().setText(system.value("PrimaryGroup"));
+                group.setMaxWidth(Double.MAX_VALUE);
+            }
+            else
+                group = null;
 
             int row = 0;
             ToolsWindow.row(grid, row++, "Name", name);
@@ -226,19 +289,112 @@ final class ImportDialog
             ToolsWindow.row(grid, row++, "Memory", ToolsWindow.withUnit(memory, "MB"));
             if (hasDescription)
                 ToolsWindow.row(grid, row++, "Description", description);
+            if (group != null)
+                ToolsWindow.row(grid, row++, "Group", group);
+            for (Map.Entry<String, String> about : ABOUT.entrySet())
+            {
+                String value = system.value(about.getKey());
+                if (value.isBlank())
+                    continue;
+                Label text = new Label(value);
+                text.setWrapText(true);
+                ToolsWindow.row(grid, row++, about.getValue(), text);
+            }
+
             VBox devices = new VBox(6);
+            VBox storage = new VBox(10);
+            List<Integer> controllerPositions = new ArrayList<>();
+            for (int i = 0; i < system.items().size(); i++)
+                if (system.items().get(i).type().startsWith("HardDiskController"))
+                    controllerPositions.add(i);
+            Map<Integer, String> controllerNames = new java.util.LinkedHashMap<>();
+            Map<Integer, String> controllerTypes = new java.util.LinkedHashMap<>();
+            for (int c : controllerPositions)
+            {
+                controllerNames.put(c, controllerName(system, c, controllerPositions));
+                controllerTypes.put(c, system.items().get(c).type());
+            }
+            int disks = 0;
+            int discs = 0;
+            /* The first entry of each kind of controller, which gets the row. */
+            Map<String, Integer> firstOfKind = new java.util.HashMap<>();
             for (int i = 0; i < system.items().size(); i++)
             {
                 Item item = system.items().get(i);
+                if (item.type().startsWith("HardDiskController"))
+                {
+                    Integer first = firstOfKind.putIfAbsent(item.type(), i);
+                    if (first == null)
+                        storage.getChildren().add(controller(i, item, BUS.getOrDefault(item.type(), item.type())));
+                    else if (controllers.containsKey(first) && controllers.get(first).getItems().contains(item.value()))
+                        controllers.put(i, controllers.get(first));
+                    continue;
+                }
                 if (!OPTIONAL.contains(item.type()))
                     continue;
-                CheckBox box = new CheckBox(describe(item));
+                boolean isDisk = item.type().equals("HardDiskImage");
+                CheckBox box = new CheckBox(isDisk ? "Include" : describe(item));
                 box.setSelected(item.enabled());
                 include.put(i, box);
-                devices.getChildren().add(box);
+                if (isDisk)
+                {
+                    /* ISO images exported with "Include ISO images" come back as disk entries too. */
+                    boolean disc = item.value().toLowerCase(java.util.Locale.ROOT).endsWith(".iso");
+                    String what = disc ? "Disc image " + ++discs : "Disk " + ++disks;
+                    DiskRow d = new DiskRow(i, what, item, box, controllerNames, controllerTypes);
+                    diskRows.add(d);
+                    storage.getChildren().add(d.node());
+                    continue;
+                }
+                List<DeviceType> choices = item.type().equals("NetworkAdapter") ? info.nicTypes()
+                                     : item.type().equals("SoundCard") ? info.soundCards() : List.of();
+                if (choices.isEmpty())
+                {
+                    devices.getChildren().add(box);
+                    continue;
+                }
+                ComboBox<DeviceType> type = choiceBox(choices, item.value(), item.type().equals("NetworkAdapter")
+                                                                         ? SettingLabels.NIC : SettingLabels.AUDIO);
+                type.disableProperty().bind(box.selectedProperty().not());
+                types.put(i, type);
+                HBox line = new HBox(10, box, type);
+                line.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+                devices.getChildren().add(line);
             }
             if (!devices.getChildren().isEmpty())
-                ToolsWindow.row(grid, row, "Include", devices);
+                ToolsWindow.row(grid, row++, "Include", devices);
+            if (keepsControllers && !firstOfKind.isEmpty())
+                storage.getChildren().add(firstOfKind.size(), ToolsWindow.note(
+                        "VirtualBox exported this machine, so it keeps its controllers' types."));
+            if (!storage.getChildren().isEmpty())
+                ToolsWindow.row(grid, row, "Storage", storage);
+        }
+
+        private boolean has(String type)
+        {
+            return system.items().stream().anyMatch(i -> i.type().equals(type));
+        }
+
+        /** A controller: its type to choose where Main allows a change, else as it is. */
+        private Node controller(int position, Item item, String bus)
+        {
+            List<String> choices = keepsControllers ? List.of()
+                                 : CONTROLLER_CHOICES.getOrDefault(item.type(), List.of());
+            if (!choices.contains(item.value()))
+                return new Label(bus + " controller: " + SettingLabels.CONTROLLER_TYPES.getOrDefault(item.value(),
+                                                                                                   item.value()));
+            ComboBox<String> type = new ComboBox<>();
+            type.getItems().setAll(choices);
+            type.setValue(item.value());
+            type.setConverter(new StringConverter<>()
+            {
+                @Override public String toString(String t) { return SettingLabels.CONTROLLER_TYPES.getOrDefault(t, t); }
+                @Override public String fromString(String s) { return s; }
+            });
+            controllers.put(position, type);
+            HBox line = new HBox(10, new Label(bus + " controller"), type);
+            line.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+            return line;
         }
 
         Label title()
@@ -261,6 +417,12 @@ final class ImportDialog
             return name.getText();
         }
 
+        /** The primary group as typed, or null when there is none to set. */
+        String group()
+        {
+            return group == null ? null : group.getEditor().getText();
+        }
+
         long memoryMb()
         {
             return memory.getValue() == null ? -1 : memory.getValue();
@@ -271,9 +433,23 @@ final class ImportDialog
             return cpus.getValue() == null ? -1 : cpus.getValue();
         }
 
+        /** The disks that will be imported, for ApplianceCheck; baseFolder as typed. */
+        List<ApplianceCheck.Disk> disks(String baseFolder, boolean toVdi)
+        {
+            String machine = ApplianceCheck.machineFolder(baseFolder, group == null ? "/" : group(), name());
+            return diskRows.stream().filter(d -> d.include.isSelected()).map(d -> d.check(machine, toVdi, maxPorts))
+                           .toList();
+        }
+
         List<Observable> inputs()
         {
-            return List.of(name.textProperty(), cpus.valueProperty(), memory.valueProperty());
+            List<Observable> inputs = new ArrayList<>(List.of(name.textProperty(), cpus.valueProperty(),
+                                                              memory.valueProperty()));
+            if (group != null)
+                inputs.add(group.getEditor().textProperty());
+            for (DiskRow d : diskRows)
+                inputs.addAll(List.of(d.include.selectedProperty(), d.path.textProperty(), d.port.valueProperty()));
+            return inputs;
         }
 
         /** The entries with the user's changes, in the same order. */
@@ -284,6 +460,10 @@ final class ImportDialog
             {
                 Item item = system.items().get(i);
                 CheckBox box = include.get(i);
+                ComboBox<DeviceType> type = types.get(i);
+                ComboBox<String> controller = controllers.get(i);
+                int position = i;
+                DiskRow disk = diskRows.stream().filter(d -> d.position == position).findFirst().orElse(null);
                 items.add(switch (item.type())
                 {
                     case "Name" -> item.with(name.getText().strip(), true);
@@ -292,10 +472,105 @@ final class ImportDialog
                     case "Memory" -> item.with(String.valueOf(memory.getValue() * MB), true);
                     case "Description" -> item.with(description.getText(), true);
                     case "BaseFolder" -> item.with(baseFolder, true);
-                    default -> box == null ? item : item.with(item.value(), box.isSelected());
+                    case "PrimaryGroup" -> group == null ? item : item.with(group().strip(), true);
+                    default -> disk != null ? disk.collect()
+                             : type != null ? item.with(type.getValue().value(), box.isSelected())
+                             : controller != null ? item.with(controller.getValue(), true)
+                             : box == null ? item : item.with(item.value(), box.isSelected());
                 });
             }
             return new VirtualSystem(system.index(), List.copyOf(items));
+        }
+    }
+
+    /**
+     * A disk: whether to bring it, the file it is written to, and the port
+     * it goes on. Main reads the latter from the entry's extra configuration,
+     * "controller=N;channel=P", N being the controller entry's position; it
+     * moves the disk only when that text changes. Only the port is offered:
+     * moving a disk of an appliance VirtualBox wrote to another controller
+     * makes VBoxSVC use a list entry it has just removed
+     * (Appliance::i_importVBoxMachine), which ends the process.
+     */
+    private static final class DiskRow
+    {
+        final int position;
+        final String label;
+        final Item item;
+        final CheckBox include;
+        final TextField path;
+        final Spinner<Integer> port;
+        private final String controllerName;
+        /** Controller position and port as read, or null when Main gave none. */
+        final int[] original;
+        /** The controller entries' kinds (HardDiskControllerSATA), by position. */
+        private final Map<Integer, String> controllerTypes;
+
+        DiskRow(int position, String label, Item item, CheckBox include, Map<Integer, String> controllerNames,
+                Map<Integer, String> controllerTypes)
+        {
+            this.position = position;
+            this.label = label;
+            this.item = item;
+            this.include = include;
+            this.controllerTypes = controllerTypes;
+            int[] read = attachment(item.extra());
+            this.original = read != null && controllerNames.containsKey(read[0]) ? read : null;
+            this.controllerName = original == null ? "" : controllerNames.get(original[0]);
+            path = new TextField(item.value());
+            HBox.setHgrow(path, Priority.ALWAYS);
+            port = SettingsDialog.intSpinner(0, 1023, original == null ? 0 : original[1], 1);
+            port.setPrefWidth(90);
+        }
+
+        Node node()
+        {
+            Label what = new Label(label);
+            what.getStyleClass().add(Styles.TEXT_BOLD);
+            Button browse = new Button("Choose…", Icons.of(Material2OutlinedAL.FOLDER_OPEN));
+            browse.setOnAction(e ->
+            {
+                FileChooser chooser = new FileChooser();
+                chooser.setTitle("File for " + label);
+                File current = new File(path.getText().strip());
+                if (current.getParentFile() != null && current.getParentFile().isDirectory())
+                    chooser.setInitialDirectory(current.getParentFile());
+                chooser.setInitialFileName(current.getName());
+                File f = chooser.showSaveDialog(browse.getScene().getWindow());
+                if (f != null)
+                    path.setText(f.getPath());
+            });
+            HBox file = new HBox(8, path, browse);
+            file.disableProperty().bind(include.selectedProperty().not());
+            VBox box = new VBox(6, new HBox(12, what, include), file);
+            if (original != null)
+            {
+                HBox where = new HBox(10, new Label("On " + controllerName + ", port"), port);
+                where.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+                where.disableProperty().bind(include.selectedProperty().not());
+                box.getChildren().add(where);
+            }
+            return box;
+        }
+
+        boolean moved()
+        {
+            return original != null && port.getValue() != null && port.getValue() != original[1];
+        }
+
+        ApplianceCheck.Disk check(String machineFolder, boolean toVdi, Map<String, Long> maxPorts)
+        {
+            String target = ApplianceCheck.targetPath(machineFolder, path.getText(), toVdi);
+            int c = original == null ? -1 : original[0];
+            long max = maxPorts.getOrDefault(controllerTypes.getOrDefault(c, ""), 0L);
+            return new ApplianceCheck.Disk(label, path.getText(), target, exists(target), c,
+                                           port.getValue() == null ? -1 : port.getValue(), max, moved());
+        }
+
+        Item collect()
+        {
+            Item changed = item.with(path.getText().strip(), include.isSelected());
+            return moved() ? changed.withExtra("controller=" + original[0] + ";channel=" + port.getValue()) : changed;
         }
     }
 
@@ -309,11 +584,185 @@ final class ImportDialog
             case "USBController" -> "USB controller";
             case "CDROM" -> "Optical drive";
             case "Floppy" -> "Floppy drive";
-            /* ISO images exported with "Include ISO images" come back as disk entries too. */
-            case "HardDiskImage" -> (item.value().toLowerCase(java.util.Locale.ROOT).endsWith(".iso")
-                                     ? "Disc image " : "Disk ") + item.value();
             default -> item.type();
         };
+    }
+
+    private static final Map<String, String> BUS = Map.of("HardDiskControllerIDE", "IDE",
+                                                          "HardDiskControllerSATA", "SATA",
+                                                          "HardDiskControllerSCSI", "SCSI",
+                                                          "HardDiskControllerSAS", "SAS",
+                                                          "HardDiskControllerVirtioSCSI", "virtio-scsi",
+                                                          "HardDiskControllerNVMe", "NVMe");
+
+    /** A controller entry's bus, numbered when the machine has two of that kind (OVF's two IDE controllers). */
+    private static String controllerName(VirtualSystem system, int position, List<Integer> positions)
+    {
+        String type = system.items().get(position).type();
+        String bus = BUS.getOrDefault(type, type);
+        List<Integer> same = positions.stream().filter(p -> system.items().get(p).type().equals(type)).toList();
+        return same.size() > 1 ? bus + " " + (same.indexOf(position) + 1) : bus;
+    }
+
+    /**
+     * A choice of device type, showing labels's text for the enum name. A
+     * value Main read that is not among the choices stays first, as in Qt.
+     */
+    private static ComboBox<DeviceType> choiceBox(List<DeviceType> choices, String value, Map<String, String> labels)
+    {
+        ComboBox<DeviceType> box = new ComboBox<>();
+        box.getItems().setAll(choices);
+        DeviceType current = choices.stream().filter(c -> c.value().equals(value)).findFirst().orElse(null);
+        if (current == null)
+        {
+            current = new DeviceType(value, "Type " + value);
+            box.getItems().addFirst(current);
+        }
+        box.setValue(current);
+        box.setConverter(new StringConverter<>()
+        {
+            @Override
+            public String toString(DeviceType c)
+            {
+                return c == null ? "" : labels.getOrDefault(c.name(), c.name());
+            }
+            @Override public DeviceType fromString(String s) { return null; }
+        });
+        return box;
+    }
+
+    /** Controller position and port from a disk's "controller=N;channel=P", or null. */
+    static int[] attachment(String extra)
+    {
+        Integer controller = null;
+        Integer channel = null;
+        for (String part : extra.split(";"))
+        {
+            String[] kv = part.strip().split("=", 2);
+            if (kv.length != 2)
+                continue;
+            try
+            {
+                if (kv[0].strip().equals("controller"))
+                    controller = Integer.parseInt(kv[1].strip());
+                else if (kv[0].strip().equals("channel"))
+                    channel = Integer.parseInt(kv[1].strip());
+            }
+            catch (NumberFormatException e)
+            {
+                return null;
+            }
+        }
+        return controller == null || channel == null ? null : new int[] { controller, channel };
+    }
+
+    private static boolean exists(String path)
+    {
+        try
+        {
+            return !path.isBlank() && Files.exists(Path.of(path));
+        }
+        catch (InvalidPathException e)
+        {
+            return false;
+        }
+    }
+
+    /** Who signed the appliance, in Qt's terms, with its certificate a click away. */
+    private static Node signature(Window owner, Certificate cert)
+    {
+        if (cert == null)
+            return new Label("The appliance is not signed.", Icons.of(Material2OutlinedAL.LOCK_OPEN));
+        String by = cert.friendlyName();
+        String text;
+        if (!cert.trusted())
+            text = cert.selfSigned() ? "Unverified self-signed signature by " + by + "."
+                                     : "Unverified signature by " + by + ".";
+        else if (cert.expired())
+            text = (cert.selfSigned() ? "Self-signed by " : "Signed by ") + by + " (expired).";
+        else
+            text = (cert.selfSigned() ? "Self-signed by " : "Signed by ") + by + " (trusted).";
+        boolean good = cert.trusted() && !cert.expired();
+        Label label = new Label(text, Icons.of(good ? Material2OutlinedMZ.VERIFIED_USER : Material2OutlinedMZ.WARNING));
+        label.setWrapText(true);
+        if (!good)
+            label.getStyleClass().add(Styles.WARNING);
+        Button show = new Button("Certificate…");
+        show.getStyleClass().add(Styles.SMALL);
+        show.setOnAction(e ->
+        {
+            Alert a = new Alert(Alert.AlertType.INFORMATION);
+            a.initOwner(owner);
+            a.setTitle("Certificate");
+            a.setHeaderText(text);
+            a.getDialogPane().setContent(certificateDetails(cert));
+            a.showAndWait();
+        });
+        HBox line = new HBox(12, label, show);
+        line.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        return line;
+    }
+
+    /** A validity time as Main gives it (ISO 8601, nanoseconds), to the minute in UTC; as given if unreadable. */
+    static String validity(String time)
+    {
+        try
+        {
+            return DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'").withZone(ZoneOffset.UTC)
+                                    .format(Instant.parse(time));
+        }
+        catch (DateTimeParseException e)
+        {
+            return time;
+        }
+    }
+
+    /** The certificate's fields, as Qt's certificate viewer lists them. */
+    static GridPane certificateDetails(Certificate cert)
+    {
+        GridPane g = ToolsWindow.grid();
+        String[][] rows = { { "Issuer", String.join(", ", cert.issuer()) },
+                            { "Subject", String.join(", ", cert.subject()) },
+                            { "Not valid before", validity(cert.notBefore()) },
+                            { "Not valid after", validity(cert.notAfter()) },
+                            { "Serial number", cert.serialNumber() },
+                            { "Self-signed", cert.selfSigned() ? "Yes" : "No" },
+                            { "Authority (CA)", cert.authority() ? "Yes" : "No" },
+                            { "Public key algorithm", cert.publicKeyAlgorithm() },
+                            { "Signature algorithm", cert.signatureAlgorithm() },
+                            { "X.509 version", cert.version() } };
+        for (int i = 0; i < rows.length; i++)
+        {
+            Label value = new Label(rows[i][1]);
+            value.setWrapText(true);
+            value.setMaxWidth(440);
+            ToolsWindow.row(g, i, rows[i][0], value);
+        }
+        return g;
+    }
+
+    /**
+     * Asks, as Qt does, whether to go on with an appliance whose signature
+     * Main could not verify; true to go on. An unsigned or verified
+     * appliance needs no question.
+     */
+    static boolean acceptSignature(Window owner, Certificate cert)
+    {
+        if (cert == null || cert.trusted())
+            return true;
+        Alert a = new Alert(Alert.AlertType.WARNING);
+        a.initOwner(owner);
+        a.setTitle("Unverifiable Certificate");
+        a.setHeaderText((cert.selfSigned() ? "The appliance is signed by an unverified self-signed certificate "
+                                             + "issued by " : "The appliance is signed by an unverified certificate "
+                                                              + "issued to ")
+                        + cert.friendlyName() + ".");
+        Label advice = new Label("Import it only if you are sure you can trust whoever signed it.");
+        advice.setWrapText(true);
+        a.getDialogPane().setContent(new VBox(12, advice, certificateDetails(cert)));
+        ButtonType go = new ButtonType("Continue", ButtonBar.ButtonData.OK_DONE);
+        a.getButtonTypes().setAll(go, ButtonType.CANCEL);
+        return a.showAndWait().filter(b -> b == go).isPresent();
     }
 
     private static ListCell<OsTypeInfo> osCell()
