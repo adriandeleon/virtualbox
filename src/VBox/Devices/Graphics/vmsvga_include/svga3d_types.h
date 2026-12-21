@@ -330,6 +330,8 @@ typedef enum SVGA3dSurfaceFormat {
    /* Video format with alpha */
    SVGA3D_AYUV                         = 152,
 
+   SVGA3D_R11G11B10_TYPELESS           = 153,
+
    SVGA3D_FORMAT_MAX
 } SVGA3dSurfaceFormat;
 

@@ -214,6 +214,7 @@ static const VMSVGAINFOENUM g_aSVGA3dSurfaceFormats[] =
     { SVGA3D_BC7_UNORM                     , "BC7_UNORM" },
     { SVGA3D_BC7_UNORM_SRGB                , "BC7_UNORM_SRGB" },
     { SVGA3D_AYUV                          , "AYUV" },
+    { SVGA3D_R11G11B10_TYPELESS            , "R11G11B10_TYPELESS" },
 };
 VMSVGAINFOENUMMAP_MAKE(RT_NOTHING, g_SVGA3dSurfaceFormat2String, g_aSVGA3dSurfaceFormats, "SVGA3D_");
 
