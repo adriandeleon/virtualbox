@@ -2301,12 +2301,20 @@ static HRESULT dxRenderTargetViewCreate(PVGASTATECC pThisCC, SVGACOTableDXRTView
             }
             else
             {
-                desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
-                                   ? D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY
-                                   : D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
-                desc.Texture2DArray.MipSlice = pEntry->desc.tex.mipSlice;
-                desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
-                desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                /* The multisample array view has no mip slice, so its fields are in other places. */
+                if (pSurface->surfaceDesc.multisampleCount > 1)
+                {
+                    desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY;
+                    desc.Texture2DMSArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DMSArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
+                else
+                {
+                    desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+                    desc.Texture2DArray.MipSlice = pEntry->desc.tex.mipSlice;
+                    desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE3D:
@@ -2382,13 +2390,21 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
             }
             else
             {
-                desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
-                                   ? D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY
-                                   : D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-                desc.Texture2DArray.MostDetailedMip = pEntry->desc.tex.mostDetailedMip;
-                desc.Texture2DArray.MipLevels = pEntry->desc.tex.mipLevels;
-                desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
-                desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                /* The multisample array view has no mip range, so its fields are in other places. */
+                if (pSurface->surfaceDesc.multisampleCount > 1)
+                {
+                    desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY;
+                    desc.Texture2DMSArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DMSArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
+                else
+                {
+                    desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+                    desc.Texture2DArray.MostDetailedMip = pEntry->desc.tex.mostDetailedMip;
+                    desc.Texture2DArray.MipLevels = pEntry->desc.tex.mipLevels;
+                    desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE3D:
@@ -2527,12 +2543,20 @@ static HRESULT dxDepthStencilViewCreate(PVGASTATECC pThisCC, SVGACOTableDXDSView
             }
             else
             {
-                desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
-                                   ? D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY
-                                   : D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
-                desc.Texture2DArray.MipSlice = pEntry->mipSlice;
-                desc.Texture2DArray.FirstArraySlice = pEntry->firstArraySlice;
-                desc.Texture2DArray.ArraySize = pEntry->arraySize;
+                /* The multisample array view has no mip slice, so its fields are in other places. */
+                if (pSurface->surfaceDesc.multisampleCount > 1)
+                {
+                    desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY;
+                    desc.Texture2DMSArray.FirstArraySlice = pEntry->firstArraySlice;
+                    desc.Texture2DMSArray.ArraySize = pEntry->arraySize;
+                }
+                else
+                {
+                    desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+                    desc.Texture2DArray.MipSlice = pEntry->mipSlice;
+                    desc.Texture2DArray.FirstArraySlice = pEntry->firstArraySlice;
+                    desc.Texture2DArray.ArraySize = pEntry->arraySize;
+                }
             }
             break;
         case SVGA3D_RESOURCE_TEXTURECUBE:
