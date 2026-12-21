@@ -100,6 +100,12 @@ Rules for adding a changelog entry to make them look more uniform:
     <itemizedlist>
 
       <listitem>
+        <para>VMM: Improved the performance of virtual machines with a lot of disk
+          or device I/O, for example NVMe disks under heavy load, on Linux, Solaris
+          and FreeBSD hosts</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed missing or wrong graphics caused by reusing memory which
           still contained shader constants in guests using the VMSVGA graphics
           controller</para>
