@@ -1175,6 +1175,11 @@ static const struct svga3d_surface_desc svga3d_surface_descs[] = {
       {1, 1, 1},  4, 4,
       {{8}, {8}, {8}, {8}},
       {{0}, {8}, {16}, {24}}},
+
+   {SVGA3D_R11G11B10_TYPELESS, SVGA3DBLOCKDESC_TYPELESS,
+      {1, 1, 1},  4, 4,
+      {{10}, {11}, {11}, {0}},
+      {{22}, {11}, {0}, {0}}},
 };
 
 static inline u32 clamped_umul32(u32 a, u32 b)

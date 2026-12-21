@@ -836,6 +836,8 @@ static DXGI_FORMAT vmsvgaDXSurfaceFormat2Dxgi(SVGA3dSurfaceFormat format)
         case SVGA3D_BC7_UNORM:                  return DXGI_FORMAT_BC7_UNORM;
         case SVGA3D_BC7_UNORM_SRGB:             return DXGI_FORMAT_BC7_UNORM_SRGB;
         case SVGA3D_AYUV:                       return DXGI_FORMAT_AYUV;
+        /* D3D11 has no typeless variant of this format, and the guest only views it as R11G11B10_FLOAT. */
+        case SVGA3D_R11G11B10_TYPELESS:         return DXGI_FORMAT_R11G11B10_FLOAT;
 
         case SVGA3D_FORMAT_INVALID:
         case SVGA3D_FORMAT_MAX:                 break;
