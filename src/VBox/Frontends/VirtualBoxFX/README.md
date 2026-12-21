@@ -272,7 +272,8 @@ launches the existing Qt `VirtualBoxVM` window via
   - Serial Ports (powered off only, as in Qt): a tab per port; COM1–COM4
     or a user-defined IRQ and I/O port; the mode (disconnected, host pipe,
     host device, raw file, TCP); *Connect to an existing pipe or socket*
-    for a pipe or TCP; and the path or address. Checked as in Qt: IRQs and
+    for a pipe or TCP; the path or address; and (Phase 23) the UART type
+    (16450, 16550A, 16750). Checked as in Qt: IRQs and
     I/O ports differ, paths differ, and every connected port has one. Main
     refuses a mode that needs a path while the path is empty, so a new path
     is set before the mode and an emptied one after it.
@@ -350,6 +351,25 @@ launches the existing Qt `VirtualBoxVM` window via
     A USB pointing device without a USB controller is a problem, as in
     Qt's validation. The execution cap carries Qt's notes (below 40%; below
     100% with more than one processor).
+  - *Device extras* (Phase 23). The Qt GUI has only the first; the others
+    are what VBoxManage `modifyvm` sets.
+    - *Reset Keys to Default* beside *Enable Secure Boot* (on the Firmware row), as Qt's button:
+      after a question like Qt's, the default keys (Oracle's platform key and
+      Microsoft's signatures) are enrolled again on save.
+    - *Keyboard*: PS/2 or USB, as `getSupportedKeyboardHIDTypes` lists
+      them; a USB keyboard needs a USB controller, as a USB mouse does.
+    - *CPU hot-plug* (Processor): *Processors* becomes the most the machine
+      can have, and a box for each says whether it is attached (processor 0
+      always is). Turning it on attaches all, as Main does. While the
+      machine runs, only the boxes can change: processors are attached and
+      detached after the save, one by one, and a detach the guest refuses
+      (it needs the Guest Additions) is reported. Saved in the order Main
+      allows: detach, then the count, then attach, then hot-plug off.
+    - *Debug options* (Acceleration) for the Hyper-V interface's debugger.
+      Checked as Main reads them when the machine starts, where an unknown
+      key stops it: `key=value` separated by commas, spaces included, keys
+      `enabled`, `address`, `port`, `vendor`, `vsinterface` and
+      `hypercallinterface`.
   - Secure boot needs EFI firmware, and is kept as it was on any other.
     Turning it on works as in Qt: a machine without a UEFI variable store
     gets one (`INvramStore::initUefiVariableStore`), with Oracle's platform
@@ -588,6 +608,36 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 23 (2026-12-20), on two machines made by VBoxManage (64 MB each, the
+interpreter engine, in the same driverless sandbox as Phase 21): one powered
+off, with EFI, secure boot and Hyper-V; one with CPU hot-plug (processors 0
+and 1 of 4 attached), running. Driven through `VBoxClient` from a separate test
+program, then in the app with real mouse and keyboard input and
+`vboxfx.snapshotSettings` (light and dark). The results were read back with
+`VBoxManage showvminfo`, `modifynvram listvars` and the `.vbox` files:
+
+| Check | Result |
+|---|---|
+| Keyboard, UART type and debug options read | PS/2, 16550A, empty; the lists offer PS/2, USB, PS/2 and USB, and the three UARTs |
+| A USB keyboard without a USB controller | A problem; with OHCI none. Saved: `hidkeyboard="usbkbd"`, UART 16750, `paravirtdebug="enabled=1,port=50000"`, read back equal |
+| Hot-plug on with 0 and 2 of 4; then 2 processors (0, 1); 6 (0, 1, 5); off with 3; on with 0 and 3 of 4; off | Each read back as saved, in the order Main allows |
+| Processor 0 detached | A problem; Main also refuses ("It is not possible to detach CPU 0"); nothing changed |
+| The machine started with `enabled=1,port=50000` | Runs, with the Hyper-V debug device |
+| The machine started with `enabled=1, port=50000` (by VBoxManage) | Main refuses to start it: "Unrecognized Hyper-V debug option ' port'"; the dialog reports the space and greys out Save |
+| `db` deleted from the store, then *Reset Keys to Default*, confirmed, saved | A question like Qt's; the button reads *Keys Reset on Save*; after the save `db` is back and secure boot is on. Also by the test program |
+| The reset on a saved machine | Refused by the dialog's check |
+| Running: processor 2 ticked and saved | Attached at once; in the settings file |
+| Running: processor 3 unticked (no guest to release it) | The Activity panel: "Processor 3 could not be detached: Hot-Remove was aborted because the CPU may still be used by the guest. The other changes were saved." |
+| Running: a new processor count, or a USB keyboard | Refused by the dialog's check; Main refuses the keyboard ("not mutable"), and nothing changes |
+| Hot-plug turned off and on in the dialog | The boxes go and come back as the machine has them |
+| Settings opened and saved without a change | `settings round trip unchanged`; the settings file unchanged byte for byte |
+| Light and dark | Nothing cut off |
+| `mvn test` | 136 tests pass (3 new) |
+
+Not tested: a guest that uses hot-plugged processors or releases one (this
+needs a Linux guest with the Guest Additions), a Hyper-V debugger connecting,
+a guest booting with the reset keys, Windows and macOS hosts.
 
 Phase 22 (2026-12-20), on three machines made by VBoxManage (64 MB each): one
 with an IDE and a SATA controller, one with a disk in a disk group and an
@@ -1200,12 +1250,10 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - `finalize()`-based cleanup in the bridge will break once the JDK removes
   finalization; it needs `Cleaner` or explicit release before that.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
-- Settings not yet: host drives (passthrough), disk encryption,
-  resetting secure boot's keys to the defaults (Qt can), the keyboard
-  device, paravirtualization debug options, a serial port's UART type, a USB filter's
-  masked interfaces, recording limits (time, size) and per-screen
+- Settings not yet: host drives (passthrough), disk encryption, a USB
+  filter's masked interfaces, recording limits (time, size) and per-screen
   options, remote display properties other than the ports, a Generic
-  attachment's driver properties, hot-plugging CPUs, and releasing a
+  attachment's driver properties, and releasing a
   medium from a running machine in the media manager (it takes a write
   lock, which Main refuses).
 - Main: `WebMWriter::writeSeekHeader` asserts that a recording is longer

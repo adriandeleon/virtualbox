@@ -22,6 +22,7 @@ import javafx.collections.ObservableList;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
+import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBase;
 import javafx.scene.control.ButtonBar;
@@ -55,6 +56,7 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.ColumnConstraints;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -105,6 +107,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
             "PS2Mouse", "PS/2 Mouse", "USBMouse", "USB Mouse", "USBTablet", "USB Tablet",
             "ComboMouse", "PS/2 and USB Mouse", "USBMultiTouch", "USB Multi-Touch Tablet",
             "USBMultiTouchScreenPlusPad", "USB Multi-Touch Screen and Pad");
+    private static final Map<String, String> KEYBOARDS = labels(
+            "PS2Keyboard", "PS/2 Keyboard", "USBKeyboard", "USB Keyboard", "ComboKeyboard", "PS/2 and USB Keyboard",
+            "None", "None");
+    private static final Map<String, String> UARTS = labels("U16450", "16450", "U16550A", "16550A", "U16750",
+                                                            "16750");
     private static final Map<String, String> ENGINES = labels(
             "Default", "Default", "HwVirt", "Hardware virtualization (VT-x/AMD-V)",
             "NativeApi", "Native API (the host's hypervisor, such as KVM)", "Interpreter", "Interpreter",
@@ -160,8 +167,17 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final CheckBox utc = new CheckBox("Hardware clock in UTC time");
     private final ComboBox<String> chipset;
     private final ComboBox<String> pointing;
+    private final ComboBox<String> keyboard;
     private final CheckBox ioApic = new CheckBox("Enable I/O APIC");
     private final CheckBox secureBoot = new CheckBox("Enable Secure Boot");
+    private final Button resetKeys = new Button("Reset Keys to Default", Icons.of(Material2OutlinedAL.AUTORENEW));
+    /** Set once the user confirmed Reset Keys to Default; the keys are enrolled on save. */
+    private boolean resetSecureBootKeys;
+    private final CheckBox cpuHotPlug = new CheckBox("Enable CPU hot-plug");
+    /** One per processor the machine can have, with CPU hot-plug: whether it is attached. */
+    private final List<CheckBox> cpuChecks = new ArrayList<>();
+    private final FlowPane cpuBox = new FlowPane(10, 6);
+    private final TextField paravirtDebug = new TextField();
     private final Spinner<Integer> executionCap;
     private final CheckBox pae = new CheckBox("Enable PAE/NX");
     private final CheckBox nestedHwVirt = new CheckBox("Enable nested VT-x/AMD-V");
@@ -271,7 +287,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
                                ObservableList<PortForward> rules, ComboBox<String> bandwidth) {}
 
     private record SerialControls(long slot, CheckBox enabled, ComboBox<String> number, TextField irq, TextField io,
-                                  ComboBox<String> mode, CheckBox connect, TextField path) {}
+                                  ComboBox<String> mode, CheckBox connect, TextField path, ComboBox<String> uart) {}
 
     SettingsDialog(Window owner, MachineSettings settings, SettingsOptions options, List<OsTypeInfo> osTypes,
                    Set<String> otherNames)
@@ -300,6 +316,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
         utc.setSelected(sys.rtcUseUtc());
         chipset = choice(options.chipsets(), SettingLabels.CHIPSET, sys.chipset());
         pointing = choice(options.pointingDevices(), POINTING, sys.pointingDevice());
+        keyboard = choice(withCurrent(options.keyboards(), sys.keyboard()), KEYBOARDS, sys.keyboard());
+        cpuHotPlug.setSelected(sys.cpuHotPlug());
+        setCpuChecks(sys.cpus(), sys.attachedIds());
+        paravirtDebug.setText(sys.paravirtDebug());
         ioApic.setSelected(sys.ioApic());
         secureBoot.setSelected(sys.secureBoot());
         executionCap = intSpinner(1, 100, sys.executionCap(), 10);
@@ -454,7 +474,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         watch(name.textProperty(), osType.valueProperty(), description.textProperty(), clipboard.valueProperty(),
               dragAndDrop.valueProperty(), memory.valueProperty(),
               cpus.valueProperty(), firmware.valueProperty(), tpm.valueProperty(), utc.selectedProperty(),
-              chipset.valueProperty(), pointing.valueProperty(), ioApic.selectedProperty(),
+              chipset.valueProperty(), pointing.valueProperty(), keyboard.valueProperty(), ioApic.selectedProperty(),
+              cpuHotPlug.selectedProperty(), paravirtDebug.textProperty(),
               secureBoot.selectedProperty(), executionCap.valueProperty(), pae.selectedProperty(),
               nestedHwVirt.selectedProperty(), paravirt.valueProperty(), nestedPaging.selectedProperty(),
               engine.valueProperty(),
@@ -469,7 +490,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         recordingScreens.forEach(c -> watch(c.selectedProperty()));
         for (SerialControls c : serials)
             watch(c.enabled().selectedProperty(), c.irq().textProperty(), c.io().textProperty(),
-                  c.mode().valueProperty(), c.connect().selectedProperty(), c.path().textProperty());
+                  c.mode().valueProperty(), c.connect().selectedProperty(), c.path().textProperty(),
+                  c.uart().valueProperty());
         boot.forEach(b -> watch(b.valueProperty()));
         storage.forEach(c -> watch(c.devices()));
         for (NicControls n : nics)
@@ -698,7 +720,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 memory.getValue(), cpus.getValue(), firmware.getValue(), boot.stream().map(ComboBox::getValue).toList(),
                 tpm.getValue(), utc.isSelected(), chipset.getValue(), pointing.getValue(), ioApic.isSelected(), secure,
                 executionCap.getValue(), pae.isSelected(), nestedHwVirt.isSelected(), paravirt.getValue(),
-                nestedPaging.isSelected(), engine.getValue());
+                nestedPaging.isSelected(), engine.getValue(), keyboard.getValue(), paravirtDebug.getText(),
+                cpuHotPlug.isSelected(), cpuHotPlug.isSelected() ? attachedCpuIds() : List.of(),
+                secure && isEfi(firmware.getValue()) && resetSecureBootKeys);
         MachineSettings.Display display = new MachineSettings.Display(vram.getValue(), monitors.getValue(),
                                                                       graphics.getValue(),
                                                                       accel3d.isSelected() && !accel3d.isDisabled());
@@ -722,7 +746,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
     {
         return new MachineSettings.SerialPort(c.slot(), c.enabled().isSelected(), number(c.irq().getText(), 10),
                                               number(c.io().getText(), 16), c.mode().getValue(),
-                                              !c.connect().isSelected(), c.path().getText().strip());
+                                              !c.connect().isSelected(), c.path().getText().strip(),
+                                              c.uart().getValue());
     }
 
     private MachineSettings.Recording collectRecording()
@@ -849,24 +874,67 @@ final class SettingsDialog extends Dialog<MachineSettings>
         row(board, 2, "Chipset", chipset);
         row(board, 3, "TPM", tpm);
         row(board, 4, "Pointing device", pointing);
-        row(board, 5, "Firmware", firmware);
-        row(board, 6, "Extended features", ioApic);
-        row(board, 7, "", utc);
-        row(board, 8, "", secureBoot);
+        row(board, 5, "Keyboard", keyboard);
+        resetKeys.getStyleClass().add(Styles.SMALL);
+        resetKeys.setTooltip(new Tooltip("Enroll the default secure boot keys again when the settings are saved"));
+        /* Secure boot is an EFI setting: it sits with the firmware. */
+        HBox firmwareRow = new HBox(14, firmware, secureBoot, resetKeys);
+        firmwareRow.setAlignment(Pos.CENTER_LEFT);
+        row(board, 6, "Firmware", firmwareRow);
+        row(board, 7, "Extended features", ioApic);
+        row(board, 8, "", utc);
+        resetKeys.setOnAction(e ->
+        {
+            Alert ask = new Alert(Alert.AlertType.CONFIRMATION,
+                                  "Your current secure boot keys will be overwritten with the default ones when "
+                                  + "you save. You may not be able to boot this machine anymore.",
+                                  new ButtonType("Reset Keys", ButtonBar.ButtonData.OK_DONE), ButtonType.CANCEL);
+            ask.initOwner(getDialogPane().getScene().getWindow());
+            ask.setTitle("Reset Secure Boot Keys");
+            ask.setHeaderText("Restore the default secure boot keys?");
+            if (ask.showAndWait().filter(b -> b.getButtonData() == ButtonBar.ButtonData.OK_DONE).isEmpty())
+                return;
+            resetSecureBootKeys = true;
+            resetKeys.setText("Keys Reset on Save");
+            resetKeys.setDisable(true);
+            revalidate();
+        });
 
         GridPane cpu = form();
-        row(cpu, 0, "Processors", withNote(cpus, "(the host has " + options.hostCpus() + ")"));
+        Label cpusNote = muted("");
+        HBox cpusRow = new HBox(8, cpus, cpusNote);
+        cpusRow.setAlignment(Pos.CENTER_LEFT);
+        row(cpu, 0, "Processors", cpusRow);
         Label capNote = muted("");
         capNote.setWrapText(true);
         capNote.setMaxWidth(420);
         row(cpu, 1, "Execution cap", new VBox(4, withNote(executionCap, "%"), capNote));
         row(cpu, 2, "Extended features", pae);
         row(cpu, 3, "", nestedHwVirt);
+        cpuHotPlug.setTooltip(new Tooltip("Lets processors be attached and detached while the machine runs; the "
+                                          + "guest needs to support it"));
+        row(cpu, 4, "CPU hot-plug", cpuHotPlug);
+        cpuBox.setPrefWrapLength(420);
+        Label cpuBoxNote = muted("Detaching a processor from a running machine needs the guest's consent "
+                                 + "(Guest Additions).");
+        cpuBoxNote.setWrapText(true);
+        cpuBoxNote.setMaxWidth(420);
+        VBox attachedRow = new VBox(6, cpuBox, cpuBoxNote);
+        Label attachedLabel = new Label("Attached");
+        cpu.add(attachedLabel, 0, 5);
+        cpu.add(attachedRow, 1, 5);
 
         GridPane accel = form();
         row(accel, 0, "Execution engine", engine);
         row(accel, 1, "Paravirtualization", paravirt);
-        row(accel, 2, "Hardware virtualization", nestedPaging);
+        paravirtDebug.setPromptText("Such as enabled=1,port=50000");
+        paravirtDebug.setPrefColumnCount(26);
+        Label debugNote = muted("Key=value pairs for the Hyper-V interface's debugger: "
+                                + String.join(", ", SettingsCheck.PARAVIRT_DEBUG_KEYS) + ". Leave empty for none.");
+        debugNote.setWrapText(true);
+        debugNote.setMaxWidth(420);
+        row(accel, 2, "Debug options", new VBox(4, paravirtDebug, debugNote));
+        row(accel, 3, "Hardware virtualization", nestedPaging);
 
         boolean x86 = options.architecture().equals("x86");
         Runnable rules = () ->
@@ -884,6 +952,16 @@ final class SettingsDialog extends Dialog<MachineSettings>
             nestedPaging.setDisable(needPaging || !x86 || !full());
             nestedPaging.setTooltip(needPaging ? new Tooltip("Needed by nested VT-x/AMD-V (Processor)") : null);
             secureBoot.setDisable(!isEfi(firmware.getValue()) || !full());
+            resetKeys.setDisable(resetSecureBootKeys || !isEfi(firmware.getValue()) || !secureBoot.isSelected()
+                                 || !full());
+            boolean hot = cpuHotPlug.isSelected();
+            cpusNote.setText(hot ? "(the most it can have; the host has " + options.hostCpus() + ")"
+                                 : "(the host has " + options.hostCpus() + ")");
+            for (Node n : List.of(attachedLabel, attachedRow))
+            {
+                n.setVisible(hot);
+                n.setManaged(hot);
+            }
             int cap = executionCap.getValue();
             capNote.setText(cap < 40 ? "A cap this low may make the machine feel slow to respond."
                             : cap < 100 && cpus.getValue() > 1 ? "Fewer processors may serve better than a lower cap."
@@ -891,8 +969,26 @@ final class SettingsDialog extends Dialog<MachineSettings>
         };
         for (Observable o : List.<Observable>of(cpus.valueProperty(), chipset.valueProperty(),
                                                 nestedHwVirt.selectedProperty(), firmware.valueProperty(),
-                                                executionCap.valueProperty()))
+                                                executionCap.valueProperty(), secureBoot.selectedProperty(),
+                                                cpuHotPlug.selectedProperty()))
             o.addListener(x -> rules.run());
+        /* A new maximum keeps what is attached below it. Hot-plug turned on attaches all, as Main does, or
+           what was attached if the machine had it on already. */
+        cpus.valueProperty().addListener((o, was, now) ->
+        {
+            if (now != null && cpuHotPlug.isSelected())
+                setCpuChecks(now, attachedCpuIds());
+        });
+        cpuHotPlug.selectedProperty().addListener((o, was, on) ->
+        {
+            if (!on)
+                return;
+            MachineSettings.SystemSettings sys0 = original.system();
+            List<Long> all = new ArrayList<>();
+            for (long id = 0; id < cpus.getValue(); id++)
+                all.add(id);
+            setCpuChecks(cpus.getValue(), sys0.cpuHotPlug() ? sys0.attachedCpus() : all);
+        });
         rules.run();
         /* What the host cannot do stays off, unless the machine already has it. */
         pae.setDisable(!x86 || !options.hostPae() && !pae.isSelected());
@@ -906,9 +1002,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
             processor = cpu;
         else if (running())
         {
-            for (Node n : List.of(cpus, pae, nestedHwVirt))
+            for (Node n : List.of(cpus, pae, nestedHwVirt, cpuHotPlug))
                 n.setDisable(true);
-            Label note = new Label("Only the execution cap can be changed while the machine runs.",
+            Label note = new Label(cpuHotPlug.isSelected()
+                                   ? "Only the execution cap and the processors attached can be changed while the "
+                                     + "machine runs."
+                                   : "Only the execution cap can be changed while the machine runs.",
                                    Icons.of(Material2OutlinedAL.LOCK));
             note.setWrapText(true);
             note.getStyleClass().add(Styles.TEXT_MUTED);
@@ -924,6 +1023,42 @@ final class SettingsDialog extends Dialog<MachineSettings>
                               new Tab("Acceleration", padded(lockedUnless(accel, full(), "powered off"))));
         sectionTabs.put("System", tabs);
         return tabs;
+    }
+
+    /** values, with current added at the end if Main does not offer it (so a machine keeps what it has). */
+    private static List<String> withCurrent(List<String> values, String current)
+    {
+        if (values.contains(current))
+            return values;
+        List<String> all = new ArrayList<>(values);
+        all.add(current);
+        return all;
+    }
+
+    /** A box for each of count processors, those in attached ticked; processor 0 is always attached. */
+    private void setCpuChecks(long count, List<Long> attached)
+    {
+        cpuChecks.clear();
+        for (long id = 0; id < count; id++)
+        {
+            CheckBox c = new CheckBox(Long.toString(id));
+            c.setSelected(id == 0 || attached.contains(id));
+            c.setDisable(id == 0);
+            if (id == 0)
+                c.setTooltip(new Tooltip("Processor 0 cannot be detached"));
+            c.selectedProperty().addListener(o -> revalidate());
+            cpuChecks.add(c);
+        }
+        cpuBox.getChildren().setAll(cpuChecks);
+    }
+
+    private List<Long> attachedCpuIds()
+    {
+        List<Long> ids = new ArrayList<>();
+        for (int i = 0; i < cpuChecks.size(); i++)
+            if (cpuChecks.get(i).isSelected())
+                ids.add((long) i);
+        return ids;
     }
 
     private static boolean isEfi(String firmware)
@@ -1658,7 +1793,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
             connect.setSelected(!p.server());
             TextField path = new TextField(p.path());
             Label pathLabel = new Label();
-            serials.add(new SerialControls(p.slot(), enabled, number, irq, io, mode, connect, path));
+            ComboBox<String> uart = choice(withCurrent(options.uartTypes(), p.uartType()), UARTS, p.uartType());
+            uart.setTooltip(new Tooltip("The serial chip the guest sees; 16550A suits most guests"));
+            serials.add(new SerialControls(p.slot(), enabled, number, irq, io, mode, connect, path, uart));
 
             number.valueProperty().addListener((o, was, now) ->
             {
@@ -1678,6 +1815,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 irq.setDisable(!on || !custom);
                 io.setDisable(!on || !custom);
                 mode.setDisable(!on);
+                uart.setDisable(!on);
                 /* Only a pipe or a TCP socket can be created by VirtualBox or connected to. */
                 connect.setVisible(m.equals("HostPipe") || m.equals("TCP"));
                 connect.setDisable(!on);
@@ -1708,10 +1846,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
             GridPane g = form();
             row(g, 0, "", enabled);
             row(g, 1, "Port number", numberRow);
-            row(g, 2, "Port mode", mode);
-            row(g, 3, "", connect);
-            g.add(pathLabel, 0, 4);
-            g.add(path, 1, 4);
+            row(g, 2, "UART type", uart);
+            row(g, 3, "Port mode", mode);
+            row(g, 4, "", connect);
+            g.add(pathLabel, 0, 5);
+            g.add(path, 1, 5);
             g.setPadding(new Insets(14, 0, 0, 0));
             tabs.getTabs().add(new Tab("Port " + (p.slot() + 1), g));
         }

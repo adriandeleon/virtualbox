@@ -137,15 +137,28 @@ public record MachineSettings(General general, SystemSettings system, Display di
     /**
      * The System page: Motherboard, Processor and Acceleration, as in the Qt
      * GUI. Strings are Main's enum names (ChipsetType, PointingHIDType,
-     * ParavirtProvider, VMExecutionEngine). pae, nestedHwVirt and
-     * nestedPaging are x86 settings (IPlatformX86), false on other
-     * platforms; executionCap is a percentage, 1 to 100.
+     * KeyboardHIDType, ParavirtProvider, VMExecutionEngine). pae,
+     * nestedHwVirt and nestedPaging are x86 settings (IPlatformX86), false on
+     * other platforms; executionCap is a percentage, 1 to 100. paravirtDebug
+     * is Main's "key=value,…" string for the paravirtualization interface.
+     * With cpuHotPlug, cpus is the most the machine can have and
+     * attachedCpus the ids of those attached, sorted; without it,
+     * attachedCpus is empty. resetSecureBootKeys asks for the default secure
+     * boot keys to be enrolled anew on save; it is false when read.
      */
     public record SystemSettings(long memoryMb, long cpus, String firmware, List<String> bootOrder, String tpm,
                                  boolean rtcUseUtc, String chipset, String pointingDevice, boolean ioApic,
                                  boolean secureBoot, long executionCap, boolean pae, boolean nestedHwVirt,
-                                 String paravirt, boolean nestedPaging, String executionEngine)
+                                 String paravirt, boolean nestedPaging, String executionEngine, String keyboard,
+                                 String paravirtDebug, boolean cpuHotPlug, List<Long> attachedCpus,
+                                 boolean resetSecureBootKeys)
     {
+        public SystemSettings
+        {
+            bootOrder = List.copyOf(bootOrder);
+            attachedCpus = List.copyOf(attachedCpus);
+        }
+
         /** Main's defaults for a new x86 machine for the rest. */
         public SystemSettings(long memoryMb, long cpus, String firmware, List<String> bootOrder, String tpm,
                               boolean rtcUseUtc)
@@ -154,26 +167,59 @@ public record MachineSettings(General general, SystemSettings system, Display di
                  false, "Default", true, "Default");
         }
 
+        /** A PS/2 keyboard, no debug options and no CPU hot-plug. */
+        public SystemSettings(long memoryMb, long cpus, String firmware, List<String> bootOrder, String tpm,
+                              boolean rtcUseUtc, String chipset, String pointingDevice, boolean ioApic,
+                              boolean secureBoot, long executionCap, boolean pae, boolean nestedHwVirt,
+                              String paravirt, boolean nestedPaging, String executionEngine)
+        {
+            this(memoryMb, cpus, firmware, bootOrder, tpm, rtcUseUtc, chipset, pointingDevice, ioApic, secureBoot,
+                 executionCap, pae, nestedHwVirt, paravirt, nestedPaging, executionEngine, "PS2Keyboard", "", false,
+                 List.of(), false);
+        }
+
         /** The same settings with another execution cap. */
         public SystemSettings withExecutionCap(long cap)
         {
             return new SystemSettings(memoryMb, cpus, firmware, bootOrder, tpm, rtcUseUtc, chipset, pointingDevice,
                                       ioApic, secureBoot, cap, pae, nestedHwVirt, paravirt, nestedPaging,
-                                      executionEngine);
+                                      executionEngine, keyboard, paravirtDebug, cpuHotPlug, attachedCpus,
+                                      resetSecureBootKeys);
         }
 
         public SystemSettings withMemoryMb(long mb)
         {
             return new SystemSettings(mb, cpus, firmware, bootOrder, tpm, rtcUseUtc, chipset, pointingDevice, ioApic,
                                       secureBoot, executionCap, pae, nestedHwVirt, paravirt, nestedPaging,
-                                      executionEngine);
+                                      executionEngine, keyboard, paravirtDebug, cpuHotPlug, attachedCpus,
+                                      resetSecureBootKeys);
         }
 
         public SystemSettings withBootOrder(List<String> order)
         {
-            return new SystemSettings(memoryMb, cpus, firmware, List.copyOf(order), tpm, rtcUseUtc, chipset,
-                                      pointingDevice, ioApic, secureBoot, executionCap, pae, nestedHwVirt, paravirt,
-                                      nestedPaging, executionEngine);
+            return new SystemSettings(memoryMb, cpus, firmware, order, tpm, rtcUseUtc, chipset, pointingDevice,
+                                      ioApic, secureBoot, executionCap, pae, nestedHwVirt, paravirt, nestedPaging,
+                                      executionEngine, keyboard, paravirtDebug, cpuHotPlug, attachedCpus,
+                                      resetSecureBootKeys);
+        }
+
+        /** The same settings with other processors attached (with CPU hot-plug). */
+        public SystemSettings withAttachedCpus(List<Long> ids)
+        {
+            return new SystemSettings(memoryMb, cpus, firmware, bootOrder, tpm, rtcUseUtc, chipset, pointingDevice,
+                                      ioApic, secureBoot, executionCap, pae, nestedHwVirt, paravirt, nestedPaging,
+                                      executionEngine, keyboard, paravirtDebug, cpuHotPlug, ids, resetSecureBootKeys);
+        }
+
+        /** The processor ids attached: attachedCpus with CPU hot-plug, otherwise 0 to cpus - 1. */
+        public List<Long> attachedIds()
+        {
+            if (cpuHotPlug)
+                return attachedCpus;
+            List<Long> all = new java.util.ArrayList<>();
+            for (long i = 0; i < cpus; i++)
+                all.add(i);
+            return all;
         }
     }
 
@@ -365,8 +411,17 @@ public record MachineSettings(General general, SystemSettings system, Display di
      * the pipe, device, file or TCP address; server means VirtualBox
      * creates the pipe or listens on the port, rather than connecting.
      */
+    /** A serial port; uartType is Main's UartType name. */
     public record SerialPort(long slot, boolean enabled, long irq, long ioAddress, String hostMode, boolean server,
-                             String path) {}
+                             String path, String uartType)
+    {
+        /** A 16550A UART, Main's default. */
+        public SerialPort(long slot, boolean enabled, long irq, long ioAddress, String hostMode, boolean server,
+                          String path)
+        {
+            this(slot, enabled, irq, ioAddress, hostMode, server, path, "U16550A");
+        }
+    }
 
     /** The remote display (VRDE) server. ports is Main's "TCP/Ports" (e.g. "3389" or "5000-5010,5050"). */
     public record RemoteDisplay(boolean enabled, String ports, String authType, long authTimeoutMs,

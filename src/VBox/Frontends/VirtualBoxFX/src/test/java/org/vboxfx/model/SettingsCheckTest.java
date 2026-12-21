@@ -484,4 +484,58 @@ class SettingsCheckTest
         /* A network adapter in a disk group. */
         assertEquals(1, SettingsCheck.problems(grouped, OPTIONS, Set.of()).size());
     }
+
+    /** Four processors, PS/2 mouse; the keyboard, debug options and hot-plug as given. */
+    private static MachineSettings.SystemSettings devices(String keyboard, String debug, boolean hotPlug,
+                                                          List<Long> attached)
+    {
+        return new MachineSettings.SystemSettings(1024, 4, "BIOS", List.of("DVD", "HardDisk", "Null", "Null"), "None",
+                                                  true, "PIIX3", "PS2Mouse", true, false, 100, true, false,
+                                                  "Default", true, "Default", keyboard, debug, hotPlug, attached,
+                                                  false);
+    }
+
+    @Test
+    void checksKeyboardDebugOptionsAndAttachedProcessors()
+    {
+        MachineSettings v = valid();
+        assertEquals(List.of(), SettingsCheck.problems(
+                withSystem(v, devices("USBKeyboard", "enabled=1,port=50000,", true, List.of(0L, 2L)), "OHCI"),
+                OPTIONS, Set.of()));
+        assertEquals(List.of("System: a USB keyboard needs a USB controller (USB page)."),
+                     SettingsCheck.problems(withSystem(v, devices("USBKeyboard", "", false, List.of()), "None"),
+                                            OPTIONS, Set.of()));
+        assertEquals(List.of("System: processor 0 is always attached.",
+                             "System: only processors 0 to 3 can be attached."),
+                     SettingsCheck.problems(withSystem(v, devices("PS2Keyboard", "", true, List.of(1L, 4L)), "None"),
+                                            OPTIONS, Set.of()));
+    }
+
+    @Test
+    void debugOptionsAreReadAsMainReadsThem()
+    {
+        assertEquals("", SettingsCheck.paravirtDebugProblem(""));
+        assertEquals("", SettingsCheck.paravirtDebugProblem("enabled=1,address=10.0.0.1,vendor=Microsoft Hv"));
+        assertTrue(SettingsCheck.paravirtDebugProblem("enabled").contains("key=value"));
+        /* Main keeps the space, so " port" is not a key it knows. */
+        assertTrue(SettingsCheck.paravirtDebugProblem("enabled=1, port=1").contains("no spaces"));
+        assertTrue(SettingsCheck.paravirtDebugProblem("speed=1").contains("\"speed\" is not a debug option"));
+        assertTrue(SettingsCheck.paravirtDebugProblem("port=70000").contains("1 to 65535"));
+        assertTrue(SettingsCheck.paravirtDebugProblem("enabled=yes").contains("0 or 1"));
+    }
+
+    @Test
+    void attachedProcessorsAlsoChangeWhileRunning()
+    {
+        MachineSettings v = withSystem(valid(), devices("PS2Keyboard", "", true, List.of(0L, 1L)), "OHCI");
+        MachineSettings more = withSystem(v, v.system().withAttachedCpus(List.of(0L, 1L, 3L)), "OHCI");
+        assertEquals(List.of(), SettingsCheck.lockedChanges(v, more, SettingsOptions.Access.RUNNING, Map.of()));
+        assertEquals(List.of("System: the processors attached can be changed only while the machine is powered off "
+                             + "or running."),
+                     SettingsCheck.lockedChanges(v, more, SettingsOptions.Access.SAVED, Map.of()));
+        MachineSettings off = withSystem(v, devices("PS2Keyboard", "", false, List.of()), "OHCI");
+        assertEquals(1, SettingsCheck.lockedChanges(v, off, SettingsOptions.Access.RUNNING, Map.of()).size());
+        assertEquals(List.of(0L, 1L, 2L, 3L), off.system().attachedIds());
+        assertEquals(List.of(0L, 1L), v.system().attachedIds());
+    }
 }

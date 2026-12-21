@@ -109,6 +109,7 @@ import org.virtualbox_7_3.IUnattended;
 import org.virtualbox_7_3.IUpdateAgent;
 import org.virtualbox_7_3.IVirtualBox;
 import org.virtualbox_7_3.IVirtualBoxErrorInfo;
+import org.virtualbox_7_3.KeyboardHIDType;
 import org.virtualbox_7_3.LockType;
 import org.virtualbox_7_3.MachineState;
 import org.virtualbox_7_3.MediumState;
@@ -125,6 +126,7 @@ import org.virtualbox_7_3.SessionState;
 import org.virtualbox_7_3.StorageBus;
 import org.virtualbox_7_3.StorageControllerType;
 import org.virtualbox_7_3.TpmType;
+import org.virtualbox_7_3.UartType;
 import org.virtualbox_7_3.UpdateChannel;
 import org.virtualbox_7_3.USBControllerType;
 import org.virtualbox_7_3.VBoxEventType;
@@ -934,6 +936,15 @@ public final class VBoxClient implements AutoCloseable
                     safeRun(disk::close);
                 }
             }
+
+        /* Detaching needs the guest to let the processor go, so it can fail where attaching does not. */
+        List<Long> cpus0 = before.system().attachedCpus(), cpus1 = after.system().attachedCpus();
+        for (long id : cpus0)
+            if (!cpus1.contains(id))
+                liveStep(sm, "Processor " + id + " could not be detached", failed, () -> sm.hotUnplugCPU(id));
+        for (long id : cpus1)
+            if (!cpus0.contains(id))
+                liveStep(sm, "Processor " + id + " could not be attached", failed, () -> sm.hotPlugCPU(id));
 
         boolean record = after.recording().enabled();
         if (before.recording().enabled() != record)
@@ -2115,7 +2126,8 @@ public final class VBoxClient implements AutoCloseable
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.PAE),
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.HWVirt), m.getParavirtProvider().name(),
                 x86 != null && x86.getHWVirtExProperty(HWVirtExPropertyType.NestedPaging),
-                m.getVMExecutionEngine().name());
+                m.getVMExecutionEngine().name(), m.getKeyboardHIDType().name(), text(m.getParavirtDebug()),
+                m.getCPUHotPlugEnabled(), attachedCpus(m), false);
 
         IGraphicsAdapter g = m.getGraphicsAdapter();
         MachineSettings.Display display = new MachineSettings.Display(
@@ -2171,7 +2183,8 @@ public final class VBoxClient implements AutoCloseable
         {
             ISerialPort p = m.getSerialPort(slot);
             serial.add(new MachineSettings.SerialPort(slot, p.getEnabled(), p.getIRQ(), p.getIOAddress(),
-                                                      p.getHostMode().name(), p.getServer(), text(p.getPath())));
+                                                      p.getHostMode().name(), p.getServer(), text(p.getPath()),
+                                                      p.getUartType().name()));
         }
 
         IVRDEServer vrde = m.getVRDEServer();
@@ -2455,7 +2468,9 @@ public final class VBoxClient implements AutoCloseable
                         .stream().filter(n -> !n.equals("NotSet")).toList(),
                 host.getProcessorFeature(ProcessorFeature.PAE),
                 host.getProcessorFeature(ProcessorFeature.NestedHWVirt),
-                host.getProcessorFeature(ProcessorFeature.NestedPaging), names(sp.getSupportedAudioDriverTypes()));
+                host.getProcessorFeature(ProcessorFeature.NestedPaging), names(sp.getSupportedAudioDriverTypes()),
+                names(sp.getSupportedKeyboardHIDTypes()).stream().filter(n -> !n.equals("None")).toList(),
+                names(pp.getSupportedUartTypes()));
     }
 
     /**
@@ -2493,8 +2508,9 @@ public final class VBoxClient implements AutoCloseable
         MachineSettings.SystemSettings s0 = before.system(), s1 = after.system();
         if (s0.memoryMb() != s1.memoryMb())
             sm.setMemorySize(s1.memoryMb());
-        if (s0.cpus() != s1.cpus())
-            sm.setCPUCount(s1.cpus());
+        /* Processors attached to a running machine change in liveSteps. */
+        if (undo == null)
+            writeCpus(sm, s0, s1);
         if (!s0.firmware().equals(s1.firmware()))
             sm.getFirmwareSettings().setFirmwareType(FirmwareType.valueOf(s1.firmware()));
         if (!s0.bootOrder().equals(s1.bootOrder()))
@@ -2518,6 +2534,10 @@ public final class VBoxClient implements AutoCloseable
             sm.getPlatform().getX86().setHWVirtExProperty(HWVirtExPropertyType.NestedPaging, s1.nestedPaging());
         if (!s0.paravirt().equals(s1.paravirt()))
             sm.setParavirtProvider(ParavirtProvider.valueOf(s1.paravirt()));
+        if (!s0.paravirtDebug().equals(s1.paravirtDebug()))
+            sm.setParavirtDebug(s1.paravirtDebug());
+        if (!s0.keyboard().equals(s1.keyboard()))
+            sm.setKeyboardHIDType(KeyboardHIDType.valueOf(s1.keyboard()));
         if (!s0.executionEngine().equals(s1.executionEngine()))
             sm.setVMExecutionEngine(VMExecutionEngine.valueOf(s1.executionEngine()));
         /* The execution cap and secure boot are set by applySettings. */
@@ -2653,6 +2673,8 @@ public final class VBoxClient implements AutoCloseable
                 p.setHostMode(PortMode.valueOf(p1.hostMode()));
             if (pathChanged && !pathFirst)
                 p.setPath(p1.path());
+            if (p0 == null || !p0.uartType().equals(p1.uartType()))
+                p.setUartType(UartType.valueOf(p1.uartType()));
             if (p0 == null || p0.enabled() != p1.enabled())
                 p.setEnabled(p1.enabled());
         }
@@ -2736,7 +2758,7 @@ public final class VBoxClient implements AutoCloseable
     private static void writeSecureBoot(IMachine sm, MachineSettings.SystemSettings s0,
                                         MachineSettings.SystemSettings s1)
     {
-        if (s0.secureBoot() == s1.secureBoot())
+        if (s0.secureBoot() == s1.secureBoot() && !(s1.secureBoot() && s1.resetSecureBootKeys()))
             return;
         INvramStore nvram = sm.getNonVolatileStore();
         if (!s1.secureBoot())
@@ -2755,6 +2777,14 @@ public final class VBoxClient implements AutoCloseable
             nvram.initUefiVariableStore(0L);
             store = nvram.getUefiVariableStore();
         }
+        if (s1.resetSecureBootKeys())
+        {
+            /* As the Qt GUI's Reset Secure Boot Keys: the default keys again, whatever the guest enrolled. */
+            store.enrollOraclePlatformKey();
+            store.enrollDefaultMsSignatures();
+            store.setSecureBootEnabled(true);
+            return;
+        }
         try
         {
             store.setSecureBootEnabled(true);
@@ -2766,6 +2796,54 @@ public final class VBoxClient implements AutoCloseable
             store.enrollDefaultMsSignatures();
             store.setSecureBootEnabled(true);
         }
+    }
+
+    /** The ids of the processors attached, with CPU hot-plug; empty without it. */
+    private static List<Long> attachedCpus(IMachine m)
+    {
+        if (!m.getCPUHotPlugEnabled())
+            return List.of();
+        List<Long> ids = new ArrayList<>();
+        for (long i = 0; i < m.getCPUCount(); i++)
+            if (m.getCPUStatus(i))
+                ids.add(i);
+        return ids;
+    }
+
+    /**
+     * The processor count, CPU hot-plug and the processors attached, of a
+     * machine that is off, in the order Main allows: it refuses a count
+     * below a processor still attached, and turning hot-plug off unless
+     * exactly the processors below the count are attached. Turning it on
+     * attaches all of them, so the unwanted ones are detached after.
+     */
+    private static void writeCpus(IMachine sm, MachineSettings.SystemSettings s0,
+                                  MachineSettings.SystemSettings s1)
+    {
+        Set<Long> was = new HashSet<>(s0.attachedIds());
+        Set<Long> want = new HashSet<>(s1.attachedIds());
+        if (s0.cpuHotPlug())
+        {
+            for (long id : s0.attachedCpus())
+                if (!want.contains(id))
+                    sm.hotUnplugCPU(id);
+            if (s0.cpus() != s1.cpus())
+                sm.setCPUCount(s1.cpus());
+            for (long id : s1.attachedIds())
+                if (!was.contains(id))
+                    sm.hotPlugCPU(id);
+            if (!s1.cpuHotPlug())
+                sm.setCPUHotPlugEnabled(false);
+            return;
+        }
+        if (s0.cpus() != s1.cpus())
+            sm.setCPUCount(s1.cpus());
+        if (!s1.cpuHotPlug())
+            return;
+        sm.setCPUHotPlugEnabled(true);
+        for (long id = 0; id < s1.cpus(); id++)
+            if (!want.contains(id))
+                sm.hotUnplugCPU(id);
     }
 
     /**

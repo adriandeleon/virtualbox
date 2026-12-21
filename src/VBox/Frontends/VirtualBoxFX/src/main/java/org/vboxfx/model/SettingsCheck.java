@@ -59,8 +59,21 @@ public final class SettingsCheck
         if (!sys.pointingDevice().equals("PS2Mouse") && !sys.pointingDevice().equals("None")
             && s.usbController().equals(MachineSettings.USB_NONE))
             out.add("System: a USB pointing device needs a USB controller (USB page).");
+        if (sys.keyboard().equals("USBKeyboard") && s.usbController().equals(MachineSettings.USB_NONE))
+            out.add("System: a USB keyboard needs a USB controller (USB page).");
         if (sys.executionCap() < 1 || sys.executionCap() > 100)
             out.add("System: the execution cap must be between 1 and 100%.");
+        if (sys.cpuHotPlug())
+        {
+            List<Long> ids = sys.attachedCpus();
+            if (!ids.contains(0L))
+                out.add("System: processor 0 is always attached.");
+            if (ids.stream().anyMatch(id -> id < 0 || id >= sys.cpus()) || new HashSet<>(ids).size() != ids.size())
+                out.add("System: only processors 0 to " + (sys.cpus() - 1) + " can be attached.");
+        }
+        String debug = paravirtDebugProblem(sys.paravirtDebug());
+        if (!debug.isEmpty())
+            out.add("System: " + debug);
 
         MachineSettings.Display d = s.display();
         SettingsOptions.VramRange range = o.vramRanges().get(d.controller());
@@ -233,6 +246,41 @@ public final class SettingsCheck
         }
     }
 
+    /** The keys Main's Hyper-V interface takes (ConsoleImplConfigX86); any other stops the machine from starting. */
+    public static final List<String> PARAVIRT_DEBUG_KEYS = List.of("enabled", "address", "port", "vendor",
+                                                                   "vsinterface", "hypercallinterface");
+
+    /**
+     * What is wrong with paravirtualization debug options, or "": a list of
+     * key=value separated by commas, with keys Main knows and a port from 1
+     * to 65535. As Main's Utf8Str::parseKeyValue, spaces are part of a key
+     * or value and empty items are skipped.
+     */
+    public static String paravirtDebugProblem(String options)
+    {
+        for (String item : options.split(",", -1))
+        {
+            if (item.isEmpty())
+                continue;
+            int eq = item.indexOf('=');
+            if (eq <= 0)
+                return "each debug option must be key=value, separated by commas, without spaces (\"" + item
+                       + "\" is not).";
+            String key = item.substring(0, eq), value = item.substring(eq + 1);
+            if (!key.equals(key.strip()))
+                return "debug options take no spaces around their names (\"" + key + "\").";
+            if (!PARAVIRT_DEBUG_KEYS.contains(key))
+                return "\"" + key + "\" is not a debug option; the options are "
+                       + String.join(", ", PARAVIRT_DEBUG_KEYS) + ".";
+            if (key.equals("port") && !(value.matches("[0-9]{1,5}") && Integer.parseInt(value) >= 1
+                                        && Integer.parseInt(value) <= 65535))
+                return "the debug port must be a number from 1 to 65535.";
+            if (List.of("enabled", "vsinterface", "hypercallinterface").contains(key) && !value.matches("[01]"))
+                return "the debug option " + key + " must be 0 or 1.";
+        }
+        return "";
+    }
+
     static List<String> serialPortProblems(List<MachineSettings.SerialPort> ports)
     {
         List<String> out = new ArrayList<>();
@@ -334,12 +382,16 @@ public final class SettingsCheck
         if (!running && (!g0.clipboard().equals(g1.clipboard()) || !g0.dragAndDrop().equals(g1.dragAndDrop())))
             out.add("General: shared clipboard and drag and drop " + only("powered off or running"));
 
-        /* Only the execution cap also changes while the machine runs (Machine::setCPUExecutionCap). */
+        /* Only the execution cap (Machine::setCPUExecutionCap) and, with CPU hot-plug, the processors attached
+           (Machine::hotPlugCPU) also change while the machine runs. */
         MachineSettings.SystemSettings sys0 = before.system(), sys1 = after.system();
-        if (!sys0.withExecutionCap(0).equals(sys1.withExecutionCap(0)))
+        if (!sys0.withExecutionCap(0).withAttachedCpus(List.of())
+                 .equals(sys1.withExecutionCap(0).withAttachedCpus(List.of())))
             out.add("System: these settings " + only("powered off"));
         if (sys0.executionCap() != sys1.executionCap() && !running)
             out.add("System: the execution cap " + only("powered off or running"));
+        if (!sys0.attachedCpus().equals(sys1.attachedCpus()) && !running)
+            out.add("System: the processors attached " + only("powered off or running"));
         if (!before.display().equals(after.display()))
             out.add("Display: these settings " + only("powered off"));
 
