@@ -472,7 +472,8 @@ static DECLCALLBACK(int) emR3Save(PVM pVM, PSSMHANDLE pSSM)
         SSMR3PutGCPtr(pSSM, pVCpu->em.s.MWait.uMonitorRAX);
         SSMR3PutGCPtr(pSSM, pVCpu->em.s.MWait.uMonitorRCX);
         int rc = SSMR3PutGCPtr(pSSM, pVCpu->em.s.MWait.uMonitorRDX);
-        AssertRCReturn(rc, rc);
+        if (RT_FAILURE(rc)) /* No assertion: the save may have been canceled or the stream failed. */
+            return rc;
     }
     return VINF_SUCCESS;
 }
