@@ -1219,15 +1219,20 @@ static DECLCALLBACK(VBOXSTRICTRC) vmR3Suspend(PVM pVM, PVMCPU pVCpu, void *pvUse
         /*
          * A live save or teleportation may have suspended the VM for its
          * final phase just before we got here, which the caller can't know.
-         * That's no caller bug, so fail quietly instead of having
-         * vmR3TrySetState complain about it.  (The critical section nests.)
+         * The VM may also still be suspended after such a save completed,
+         * until the caller of VMR3Save or VMR3Teleport resumes it (Suspended,
+         * coming from Saving).  That's no caller bug, so fail quietly instead
+         * of having vmR3TrySetState complain about it.  (The critical section
+         * nests.)
          */
         PUVM pUVM = pVM->pUVM;
         RTCritSectEnter(&pUVM->vm.s.AtStateCritSect);
         int           rc;
         VMSTATE const enmVMStateCur = pVM->enmVMState;
         if (   enmVMStateCur == VMSTATE_SUSPENDED_LS
-            || enmVMStateCur == VMSTATE_SAVING)
+            || enmVMStateCur == VMSTATE_SAVING
+            || (   enmVMStateCur == VMSTATE_SUSPENDED
+                && pUVM->vm.s.enmPrevVMState == VMSTATE_SAVING))
         {
             LogRel(("VMR3Suspend: The VM is already suspended for saving its state (%s)\n",
                     VMR3GetStateName(enmVMStateCur)));
