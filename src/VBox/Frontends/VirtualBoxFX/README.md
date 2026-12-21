@@ -98,7 +98,13 @@ launches the existing Qt `VirtualBoxVM` window via
     the Qt Virtual Media Manager:
     - *Copy…*: a hard disk to a new VDI, VMDK or VHD (by extension),
       dynamic or pre-allocated; a snapshot image is copied with its
-      parents merged into one base disk.
+      parents merged into one base disk. Phase 26 adds, as Qt's copy
+      wizard: *Split into files of up to 2 GB* (VMDK only, also when a
+      disk is created), *Make the copy bigger* (Main's
+      `resizeAndCloneTo`; the extra space is unpartitioned), and copies of
+      optical and floppy images, byte for byte into a RAW image with a
+      new UUID (`.iso` or `.cdr`; `.img`, `.ima`, `.dsk`, `.flp` or
+      `.vfd`).
     - *Move…*: any image to a new folder or name; machines keep it.
     - *Compact…*: VDI and VHD disks (Main's only formats that compact)
       give zeroed blocks back to the host.
@@ -111,7 +117,15 @@ launches the existing Qt `VirtualBoxVM` window via
       on a dynamic disk.
   - *Networks*: create, change and remove NAT networks (name, IPv4 prefix,
     DHCP); create, change (address, mask, DHCP server) and remove host-only
-    interfaces.
+    interfaces. Phase 26 adds, as Qt's network manager: a NAT network's
+    IPv6 (on or off, the /64 prefix, *Advertise the default IPv6 route*)
+    on its *General* tab, and its port-forwarding rules, IPv4 and IPv6, on
+    a *Port Forwarding* tab, with the same Add, Copy, Edit and Remove as a
+    NAT adapter's rules. On a NAT network each rule needs the guest's
+    address (in the network, for IPv4); the IPv6 prefix is checked as Main
+    checks it (/64, unicast, its last 64 bits zero). An empty prefix is the
+    one derived from the IPv4 prefix, shown as the field's hint (see Open
+    questions). The list shows each network's IPv6 prefix and rule count.
   - *Extension Packs*: the installed packs and whether they are usable.
   Mistakes are listed in words before anything is sent. Results show in the
   window's status line and the Activity panel.
@@ -666,6 +680,40 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 26 (2026-12-21), in the same driverless sandbox as Phase 21, on disks
+and images made there (a 3000 MB VDI, a 3 MB file added as an ISO, a 1.44 MB
+floppy image). Driven through `VBoxClient` from a separate test program, then
+in the app with real mouse and keyboard input and `vboxfx.snapshotSettings`
+(light and dark). The results were read back from the files and with
+`VBoxManage natnetwork list`:
+
+| Check | Result |
+|---|---|
+| New 5 GB VMDK, split | `sp.vmdk` and three 2 GB parts |
+| The VDI copied to a split VMDK | Two parts, the same size |
+| Copies made bigger: VDI and VMDK (split) to 4 and 5 GB, VHD pre-allocated to 4 GB | The new sizes; the VHD fixed |
+| ISO and floppy image copied | Registered as RAW with new UUIDs; the files equal byte for byte |
+| A copy onto an existing file | Refused before Main is asked |
+| NAT network with IPv6, a prefix, the default route, two IPv4 rules (one name with a `:`) and an IPv6 rule | Read back as saved |
+| One rule changed, one dropped, one added; IPv6 and the route off | Read back; the prefix kept |
+| A rule taking over the name and host port another gives up | Saved (removals go first) |
+| A new network on 10.0.9.0/24 with IPv6 and no prefix | fd17:625c:f037:9::/64 |
+| Prefix fe80::/64 | Main refuses ("not unicast"); the old prefix kept. The dialog says so first |
+| Renamed with its rules; removed | Rules kept; gone |
+| In the app: d.vdi to a split VMDK made 6 GB | "Copying d.vdi to gui.vmdk: done"; four parts |
+| In the app: an ISO to `x.vdi`, then to `gui.iso` | "must end in .iso or .cdr" and Copy greyed; then copied, equal byte for byte |
+| In the app: NAT network Lab on 10.0.7.0/24 with IPv6, a rule to 10.0.2.15, then fixed to 10.0.7.15, and an IPv6 rule | The problem line first; then created as typed (`VBoxManage`: prefix fd17:625c:f037:7::/64, both rules); the list shows the prefix and 2 rules |
+| Edit: the IPv4 rule removed | Only the IPv6 rule left |
+| A NAT adapter's rules dialog (now shared with NAT networks) | Unchanged; an IPv6 rule shows in full |
+| Light and dark | Nothing cut off; the dialog as wide as its rules |
+| `mvn test` | 154 tests pass (5 new) |
+
+Not tested: changes to a NAT network that a running machine uses (Main
+refuses the addresses and IPv6 then and takes the rules at once; this
+sandbox runs no machines), traffic through the rules, a copy of a disk in
+use by a running machine, a real DVD (only a file of random bytes), Windows
+and macOS hosts.
 
 Phase 25 (2026-12-21), on three machines made by VBoxManage (128 MB each, the
 interpreter engine, in the same driverless sandbox as Phase 21): Enc with a
@@ -1423,10 +1471,20 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   (`0-ff`, `zz`) made a debug VBoxSVC stop on an assertion; fixed in
   fork PR #61 (merged into `main`, not yet into this branch). The Qt
   GUI's field pattern still lets such values through.
-- Tools not yet: copying optical or floppy images, a VMDK split into 2 GB
-  files, resizing while copying, NAT port forwarding and IPv6, host-only
-  networks on macOS (`IHostOnlyNetwork`), installing extension packs (it
-  needs administrator rights through a helper), cloud profiles.
+- Tools not yet: host-only networks on macOS (`IHostOnlyNetwork`),
+  installing extension packs (it needs administrator rights through a
+  helper), cloud profiles, and a NAT network's other settings that
+  VBoxManage offers (loopback mappings, `localhostReachable`, MTU).
+- Main: a NAT network's IPv6 prefix is derived from its IPv4 prefix only
+  when the network is made (`NATNetwork::init`, from the default
+  10.0.2.0/24), and not when the IPv4 prefix changes; so a network made
+  with 10.0.9.0/24 gets fd17:625c:f037:2::/64. FX works the prefix out
+  from the chosen IPv4 prefix (fd17:625c:f037:9::/64) when the field is
+  left empty.
+- Qt (from reading the code, not run): `UIDetailsWidgetNATNetwork::prepareTabForwarding`
+  connects the IPv4 rules table's change signal to the IPv6 handler too,
+  and the IPv6 table's to nothing, so a change to the IPv6 rules alone is
+  not noticed (Apply stays greyed) until an IPv4 rule changes as well.
 - Host-only interface changes (create, edit, remove) are untested here: this
   build cannot load the vboxnetadp driver.
 - Clone, export, import not yet: cloud import/export; moving a disk to

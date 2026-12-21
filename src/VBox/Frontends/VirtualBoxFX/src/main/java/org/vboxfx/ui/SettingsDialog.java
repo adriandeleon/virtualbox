@@ -1581,76 +1581,13 @@ final class SettingsDialog extends Dialog<MachineSettings>
         d.initOwner(getDialogPane().getScene().getWindow());
         d.setTitle("Port Forwarding Rules, Adapter " + (slot + 1));
         ObservableList<PortForward> work = FXCollections.observableArrayList(rules);
-        TableView<PortForward> table = new TableView<>(work);
-        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
-        table.setPlaceholder(muted("No rules. A rule makes a port on the host reach a port in the guest."));
-        table.getColumns().add(column("Name", 130, PortForward::name));
-        table.getColumns().add(column("Protocol", 90, PortForward::protocol));
-        table.getColumns().add(column("Host IP", 120, PortForward::hostIp));
-        table.getColumns().add(column("Host Port", 100, r -> Integer.toString(r.hostPort())));
-        table.getColumns().add(column("Guest IP", 120, PortForward::guestIp));
-        table.getColumns().add(column("Guest Port", 105, r -> Integer.toString(r.guestPort())));
-        table.setPrefHeight(260);
-
-        Button add = new Button("Add", Icons.of(Material2OutlinedAL.ADD));
-        Button copy = new Button("Copy", Icons.of(Material2OutlinedAL.CONTENT_COPY));
-        Button edit = new Button("Edit…", Icons.of(Material2OutlinedAL.EDIT));
-        Button remove = new Button("Remove", Icons.of(Material2OutlinedAL.DELETE));
-        for (Button b : List.of(add, copy, edit, remove))
-            b.getStyleClass().addAll(Styles.FLAT, Styles.SMALL);
-        var selected = table.getSelectionModel().selectedIndexProperty();
-        copy.disableProperty().bind(selected.lessThan(0));
-        edit.disableProperty().bind(selected.lessThan(0));
-        remove.disableProperty().bind(selected.lessThan(0));
-        add.setOnAction(e -> editRule(d, new PortForward(newRuleName(work), "TCP", "", 0, "", 0)).ifPresent(r ->
-        {
-            work.add(r);
-            table.getSelectionModel().select(work.size() - 1);
-        }));
-        copy.setOnAction(e ->
-        {
-            PortForward r = table.getSelectionModel().getSelectedItem();
-            /* As in Qt, a copy keeps everything but the name, so it needs a new host port before it is valid. */
-            work.add(new PortForward(newRuleName(work), r.protocol(), r.hostIp(), r.hostPort(), r.guestIp(),
-                                     r.guestPort()));
-            table.getSelectionModel().select(work.size() - 1);
-        });
-        edit.setOnAction(e ->
-        {
-            int i = table.getSelectionModel().getSelectedIndex();
-            editRule(d, work.get(i)).ifPresent(r -> work.set(i, r));
-        });
-        remove.setOnAction(e -> work.remove(table.getSelectionModel().getSelectedIndex()));
-        table.setRowFactory(v ->
-        {
-            javafx.scene.control.TableRow<PortForward> row = new javafx.scene.control.TableRow<>();
-            row.setOnMouseClicked(e ->
-            {
-                if (e.getClickCount() == 2 && !row.isEmpty())
-                    edit.fire();
-            });
-            return row;
-        });
-
         /* The same check as the main dialog's, shown here as the rules are edited. */
-        Label problems = new Label();
-        problems.setWrapText(true);
-        problems.getStyleClass().add(Styles.DANGER);
-        Runnable check = () -> problems.setText(String.join("\n", SettingsCheck.portForwardProblems(
-                new Adapter(slot, true, "NAT", "", "", "", true, "Deny", List.copyOf(work)))));
-        work.addListener((javafx.collections.ListChangeListener<PortForward>) c -> check.run());
-        check.run();
-
-        ToolBar bar = new ToolBar(add, copy, edit, new Spacer(), remove);
-        bar.getStyleClass().add("settings-toolbar");
-        Label hint = muted("An empty host IP listens on every host address; an empty guest IP forwards to the "
-                           + "address the guest gets from NAT.");
-        hint.setWrapText(true);
-        VBox box = new VBox(8, bar, table, hint, problems);
-        VBox.setVgrow(table, Priority.ALWAYS);
-        /* Wide enough for every header; the table's own width does not size a dialog. */
-        box.setMinWidth(700);
-        d.getDialogPane().setContent(box);
+        d.getDialogPane().setContent(PortForwardEditor.editor(
+                work, () -> d.getDialogPane().getScene().getWindow(),
+                list -> SettingsCheck.portForwardProblems(new Adapter(slot, true, "NAT", "", "", "", true, "Deny",
+                                                                      list)),
+                "An empty host IP listens on every host address; an empty guest IP forwards to the address the "
+                + "guest gets from NAT.", "Any", "The guest's NAT address"));
         d.getDialogPane().getButtonTypes().setAll(ButtonType.OK, ButtonType.CANCEL);
         d.setResizable(true);
         d.setResultConverter(b ->
@@ -1660,59 +1597,6 @@ final class SettingsDialog extends Dialog<MachineSettings>
             return b;
         });
         return d;
-    }
-
-    /** "Rule N", one past the highest N in use, as the Qt GUI names new rules. */
-    private static String newRuleName(List<PortForward> rules)
-    {
-        int max = 0;
-        for (PortForward r : rules)
-            if (r.name().matches("Rule \\d{1,9}"))
-                max = Math.max(max, Integer.parseInt(r.name().substring("Rule ".length())));
-        return "Rule " + (max + 1);
-    }
-
-    private static java.util.Optional<PortForward> editRule(Dialog<?> owner, PortForward r)
-    {
-        Dialog<PortForward> d = new Dialog<>();
-        d.initOwner(owner.getDialogPane().getScene().getWindow());
-        d.setTitle("Port Forwarding Rule");
-        TextField name = new TextField(r.name());
-        name.setPrefColumnCount(22);
-        ComboBox<String> protocol = new ComboBox<>(FXCollections.observableArrayList("TCP", "UDP"));
-        protocol.setValue(r.protocol());
-        TextField hostIp = new TextField(r.hostIp());
-        hostIp.setPromptText("Any");
-        TextField guestIp = new TextField(r.guestIp());
-        guestIp.setPromptText("The guest's NAT address");
-        TextField hostPort = new TextField(r.hostPort() == 0 ? "" : Integer.toString(r.hostPort()));
-        TextField guestPort = new TextField(r.guestPort() == 0 ? "" : Integer.toString(r.guestPort()));
-        hostPort.setPromptText("Such as 2222");
-        guestPort.setPromptText("Such as 22");
-        for (TextField t : List.of(hostPort, guestPort))
-            t.setPrefColumnCount(8);
-        GridPane g = form();
-        row(g, 0, "Name", name);
-        row(g, 1, "Protocol", protocol);
-        row(g, 2, "Host IP", hostIp);
-        row(g, 3, "Host port", hostPort);
-        row(g, 4, "Guest IP", guestIp);
-        row(g, 5, "Guest port", guestPort);
-        d.getDialogPane().setContent(g);
-        ButtonType ok = new ButtonType("OK", ButtonBar.ButtonData.OK_DONE);
-        d.getDialogPane().getButtonTypes().setAll(ok, ButtonType.CANCEL);
-        /* Ports that are not numbers become 0, which the check reports. */
-        d.setResultConverter(b -> b == ok ? new PortForward(name.getText().strip(), protocol.getValue(),
-                                                            hostIp.getText().strip(), port(hostPort.getText()),
-                                                            guestIp.getText().strip(), port(guestPort.getText()))
-                                          : null);
-        return d.showAndWait();
-    }
-
-    private static int port(String text)
-    {
-        long n = number(text, 10);
-        return n < 0 || n > Integer.MAX_VALUE ? 0 : (int) n;
     }
 
     /** Offers the names that fit the attachment type; keeps current when it still fits. */

@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.virtualbox_7_3.AccessMode;
@@ -1379,12 +1381,29 @@ public final class VBoxClient implements AutoCloseable
     /** Creates a new hard disk image; the format follows the file extension (VDI, VMDK or VHD). */
     public CompletableFuture<Void> createDisk(String path, long bytes, boolean fixed, DoubleConsumer percent)
     {
+        return createDisk(path, bytes, fixed, false, percent);
+    }
+
+    /**
+     * As above; with split (VMDK only) the disk is kept in files of up to
+     * 2 GB, and path names the one that lists them.
+     */
+    public CompletableFuture<Void> createDisk(String path, long bytes, boolean fixed, boolean split,
+                                              DoubleConsumer percent)
+    {
         return call(() ->
         {
             IMedium disk = vbox.createMedium(diskFormat(path), path, AccessMode.ReadWrite, DeviceType.HardDisk);
-            return track(disk.createBaseStorage(bytes, List.of(fixed ? MediumVariant.Fixed : MediumVariant.Standard)),
-                         percent, () -> {});
+            return track(disk.createBaseStorage(bytes, variant(fixed, split)), percent, () -> {});
         }).thenCompose(f -> f);
+    }
+
+    private static List<MediumVariant> variant(boolean fixed, boolean split)
+    {
+        List<MediumVariant> v = new ArrayList<>(List.of(fixed ? MediumVariant.Fixed : MediumVariant.Standard));
+        if (split)
+            v.add(MediumVariant.VmdkSplit2G);
+        return v;
     }
 
     /** One disk's IMedium::changeEncryption, as changeEncryption works it out. */
@@ -1537,16 +1556,34 @@ public final class VBoxClient implements AutoCloseable
     public CompletableFuture<Void> copyMedium(String id, String path, String format, boolean fixed,
                                               DoubleConsumer percent)
     {
+        return copyMedium(id, "HardDisk", path, format, fixed, false, 0, percent);
+    }
+
+    /**
+     * Copies a medium of deviceType (a DeviceType name) as above. An optical
+     * or floppy image is copied byte for byte into a RAW image. For a hard
+     * disk, split keeps a VMDK copy in files of up to 2 GB, and a newSize
+     * above the disk's own makes the copy that big (IMedium::resizeAndCloneTo,
+     * as Qt copies); 0 keeps the size.
+     */
+    public CompletableFuture<Void> copyMedium(String id, String deviceType, String path, String format,
+                                              boolean fixed, boolean split, long newSize, DoubleConsumer percent)
+    {
         return call(() ->
         {
             refuseExisting(path);
-            IMedium source = findMedium(id, DeviceType.HardDisk);
-            IMedium target = vbox.createMedium(format, path, AccessMode.ReadWrite, DeviceType.HardDisk);
+            DeviceType type = DeviceType.valueOf(deviceType);
+            IMedium source = findMedium(id, type);
+            boolean disk = type == DeviceType.HardDisk;
+            IMedium target = vbox.createMedium(disk ? format : "RAW", path, AccessMode.ReadWrite, type);
             IProgress progress;
             try
             {
-                progress = source.cloneTo(target, List.of(fixed ? MediumVariant.Fixed : MediumVariant.Standard),
-                                          null);
+                /* RAW can only make fixed images. */
+                List<MediumVariant> v = disk ? variant(fixed, split) : List.of(MediumVariant.Fixed);
+                progress = disk && newSize > source.getLogicalSize()
+                           ? source.resizeAndCloneTo(target, newSize, v, null)
+                           : source.cloneTo(target, v, null);
             }
             catch (RuntimeException e)
             {
@@ -1674,12 +1711,47 @@ public final class VBoxClient implements AutoCloseable
     {
         return call(() -> vbox.getNATNetworks().stream()
                               .map(n -> new NatNetworkInfo(n.getNetworkName(), n.getNetwork(), n.getGateway(),
-                                                           n.getEnabled(), n.getNeedDhcpServer()))
+                                                           n.getEnabled(), n.getNeedDhcpServer(),
+                                                           n.getIPv6Enabled(),
+                                                           Objects.requireNonNullElse(n.getIPv6Prefix(), ""),
+                                                           n.getAdvertiseDefaultIPv6RouteEnabled(),
+                                                           natRules(n.getPortForwardRules4()),
+                                                           natRules(n.getPortForwardRules6())))
                               .sorted(Comparator.comparing(NatNetworkInfo::name, String.CASE_INSENSITIVE_ORDER))
                               .toList());
     }
 
-    /** Creates or changes a NAT network; oldName is null to create one. */
+    /**
+     * A NAT network rule as Main gives it: "name:tcp:[host IP]:host port:[guest IP]:guest port".
+     * The IPs cannot hold a ']', so the fields are found from the end; a name may hold a ':'.
+     */
+    private static final Pattern NAT_RULE =
+            Pattern.compile("(.*):(tcp|udp):\\[([^\\]]*)\\]:(\\d+):\\[([^\\]]*)\\]:(\\d+)");
+
+    static List<MachineSettings.PortForward> natRules(List<String> rules)
+    {
+        List<MachineSettings.PortForward> out = new ArrayList<>();
+        for (String r : rules)
+        {
+            Matcher m = NAT_RULE.matcher(r);
+            if (!m.matches())
+                continue;
+            out.add(new MachineSettings.PortForward(m.group(1), m.group(2).toUpperCase(Locale.ROOT), m.group(3),
+                                                    Integer.parseInt(m.group(4)), m.group(5),
+                                                    Integer.parseInt(m.group(6))));
+        }
+        return out;
+    }
+
+    /**
+     * Creates or changes a NAT network; oldName is null to create one. Main
+     * saves each change at once and refuses the addresses and IPv6 settings
+     * while a running machine uses the network (its rules it takes then).
+     * An empty IPv6 prefix with IPv6 on means the one derived from the IPv4
+     * prefix (NatNetworkInfo.derivedIPv6Prefix). The rules are brought from
+     * what the network has now to n's, removals first, so a rule can take
+     * over a name or host port another gives up.
+     */
     public CompletableFuture<Void> saveNatNetwork(String oldName, NatNetworkInfo n)
     {
         return call(() ->
@@ -1695,10 +1767,33 @@ public final class VBoxClient implements AutoCloseable
                 net.setNetwork(n.cidr());
             if (n.dhcp() != net.getNeedDhcpServer())
                 net.setNeedDhcpServer(n.dhcp());
+            /* The prefix first: Main refuses to turn IPv6 on with an empty one, and takes it while IPv6 is off. */
+            String prefix = n.ipv6Prefix().isBlank() && n.ipv6() ? NatNetworkInfo.derivedIPv6Prefix(n.cidr())
+                                                                 : n.ipv6Prefix().strip();
+            if (!prefix.isEmpty() && !prefix.equals(net.getIPv6Prefix()))
+                net.setIPv6Prefix(prefix);
+            if (n.ipv6() != net.getIPv6Enabled())
+                net.setIPv6Enabled(n.ipv6());
+            if (n.advertiseDefaultRoute() != net.getAdvertiseDefaultIPv6RouteEnabled())
+                net.setAdvertiseDefaultIPv6RouteEnabled(n.advertiseDefaultRoute());
+            writeNatRules(net, false, natRules(net.getPortForwardRules4()), n.rules4());
+            writeNatRules(net, true, natRules(net.getPortForwardRules6()), n.rules6());
             if (n.enabled() != net.getEnabled())
                 net.setEnabled(n.enabled());
             return null;
         });
+    }
+
+    private static void writeNatRules(INATNetwork net, boolean ipv6, List<MachineSettings.PortForward> before,
+                                      List<MachineSettings.PortForward> after)
+    {
+        for (MachineSettings.PortForward r : before)
+            if (!after.contains(r))
+                net.removePortForwardRule(ipv6, r.name());
+        for (MachineSettings.PortForward r : after)
+            if (!before.contains(r))
+                net.addPortForwardRule(ipv6, r.name(), NATProtocol.valueOf(r.protocol()), r.hostIp(), r.hostPort(),
+                                       r.guestIp(), r.guestPort());
     }
 
     public CompletableFuture<Void> removeNatNetwork(String name)

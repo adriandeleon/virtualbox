@@ -584,11 +584,12 @@ public final class DevCapture
                             .orElse(null),
                 () -> window.networks().natDialog(new NatNetworkInfo("Lab", "10.9.8.5/24", "", true, true),
                                                   java.util.Set.of("Lab"), true),
+                () -> natRulesDialog(window),
                 () -> window.networks().hostOnlyDialog(new HostOnlyInfo("-", "vboxnet0", "192.168.56.1",
                                                                         "255.255.255.0", "Up", true,
                                                                         "192.168.56.100", "192.168.56.101",
                                                                         "192.168.56.254")));
-        List<String> names = List.of("newdisk", "copydisk", "movedisk", "natnetwork", "hostonly");
+        List<String> names = List.of("newdisk", "copydisk", "movedisk", "natnetwork", "natrules", "hostonly");
         if (i >= dialogs.size())
         {
             window.close();
@@ -607,6 +608,19 @@ public final class DevCapture
             d.close();
             captureToolDialogs(window, prefix, i + 1);
         });
+    }
+
+    /** A NAT network with IPv6 and rules, one without a guest IP, on its Port Forwarding tab. */
+    private static Dialog<?> natRulesDialog(ToolsWindow window)
+    {
+        var rules = List.of(new MachineSettings.PortForward("ssh", "TCP", "", 2222, "10.0.2.15", 22),
+                            new MachineSettings.PortForward("web", "TCP", "127.0.0.1", 8080, "", 80));
+        Dialog<?> d = window.networks().natDialog(
+                new NatNetworkInfo("Lab", "10.0.2.0/24", "10.0.2.1", true, true, true, "fd17:625c:f037:2::/64", true,
+                                   rules, List.of()), java.util.Set.of(), false);
+        d.getDialogPane().lookupAll(".tab-pane").stream().findFirst()
+         .ifPresent(t -> ((javafx.scene.control.TabPane) t).getSelectionModel().select(1));
+        return d;
     }
 
     /**
