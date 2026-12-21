@@ -100,6 +100,12 @@ Rules for adding a changelog entry to make them look more uniform:
     <itemizedlist>
 
       <listitem>
+        <para>3D: Fixed copying a part of a buffer overwriting the rest of the
+          destination buffer in guests using the VMSVGA graphics controller, and
+          the copy is now done on the host GPU when possible</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed missing or wrong graphics caused by reusing memory which
           still contained shader constants in guests using the VMSVGA graphics
           controller</para>
