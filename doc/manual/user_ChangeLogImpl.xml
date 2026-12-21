@@ -239,6 +239,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Recording: Fixed the number of audio bits and channels, and the
+          video codec, being reset to invalid values when VirtualBox was
+          restarted if a low or high audio profile was set</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed VBoxSVC hanging when an API client unlocks a VM or
           terminates while the VM's settings are being accessed</para>
       </listitem>
