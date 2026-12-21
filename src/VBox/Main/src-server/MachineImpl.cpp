@@ -208,7 +208,7 @@ Machine::Data::Data()
     mMachineStateChangePending = 0;
 
     mfMoving                   = false;
-    mcCloneTasks               = 0;
+    mcCopyTasks                = 0;
 
     mCurrentStateModified      = TRUE;
     mGuestPropertiesModified   = FALSE;
@@ -6898,22 +6898,7 @@ HRESULT Machine::cloneTo(const ComPtr<IMachine> &aTarget, CloneMode_T aMode, con
 
     MachineCloneVM *pWorker = new MachineCloneVM(this, static_cast<Machine*>(pTarget), aMode, optList);
 
-    /* Moving and cloning the machine at the same time doesn't work. */
-    {
-        AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
-        HRESULT hrc = i_checkNotMoving();
-        if (FAILED(hrc))
-        {
-            alock.release();
-            delete pWorker;
-            return hrc;
-        }
-        ++mData->mcCloneTasks;
-    }
-
     HRESULT hrc = pWorker->start(pProgress);
-    if (FAILED(hrc))
-        i_cloneDone(); /* Otherwise the task calls it. */
 
     pP = static_cast<Progress *>(*pProgress);
     pP.queryInterfaceTo(aProgress.asOutParam());
@@ -6947,9 +6932,9 @@ HRESULT Machine::moveTo(const com::Utf8Str &aTargetPath,
         if (FAILED(hrc))
             return hrc;
 
-        if (mData->mcCloneTasks != 0)
+        if (mData->mcCopyTasks != 0)
             return setError(VBOX_E_INVALID_VM_STATE,
-                            tr("Cannot move the machine '%s' while it is being cloned"),
+                            tr("Cannot move the machine '%s' while it is being cloned or exported"),
                             mUserData->s.strName.c_str());
 
         mData->mfMoving = true;
@@ -8204,22 +8189,77 @@ void Machine::i_moveDone()
 }
 
 /**
- * Counterpart of incrementing Data::mcCloneTasks in #cloneTo().
+ * Returns whether #moveTo() or the task started by it is moving the machine.
  *
- * Called when a clone task has finished, right before signalling that to the
+ * @note Locks this object for reading.
+ */
+bool Machine::i_isBeingMoved()
+{
+    AutoCaller autoCaller(this);
+    if (FAILED(autoCaller.hrc()))
+        return false;
+
+    AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
+    return mData->mfMoving;
+}
+
+/**
+ * Keeps the machine from being moved while a task copies its files, i.e.
+ * clones the machine or a snapshot of it, or exports it.
+ *
+ * The task must call #i_endCopyTask() on @a rpMachine when it has finished.
+ *
+ * @returns S_OK or VBOX_E_INVALID_VM_STATE with error info set, if the machine
+ *          is being moved already.
+ * @param   rpMachine   Where to return the primary machine. Session and snapshot
+ *                      machines share their data with it, but can go away
+ *                      before the task has finished.
+ *
+ * @note Locks this object for writing. The caller must not hold any machine
+ *       locks.
+ */
+HRESULT Machine::i_beginCopyTask(ComObjPtr<Machine> &rpMachine)
+{
+    AutoCaller autoCaller(this);
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
+
+    ComObjPtr<Machine> pMachine = this;
+    if (i_isSessionMachine())
+        pMachine = mPeer;
+    else if (i_isSnapshotMachine())
+    {
+        HRESULT hrc = mParent->i_findMachine(i_getId(), true /* fPermitInaccessible */, true /* aSetError */, &pMachine);
+        if (FAILED(hrc))
+            return hrc;
+    }
+
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+    HRESULT hrc = i_checkNotMoving();
+    if (FAILED(hrc))
+        return hrc;
+
+    ++mData->mcCopyTasks;
+    rpMachine = pMachine;
+    return S_OK;
+}
+
+/**
+ * Counterpart of #i_beginCopyTask(), to be called on the machine it returned.
+ *
+ * Called when the task has finished, right before signalling that to the
  * client, or when it couldn't be started.
  *
  * @note Locks this object for writing.
  */
-void Machine::i_cloneDone()
+void Machine::i_endCopyTask()
 {
     /* The machine could have been unregistered meanwhile. */
     AutoCaller autoCaller(this);
     if (FAILED(autoCaller.hrc())) return;
 
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
-    AssertReturnVoid(mData->mcCloneTasks != 0);
-    --mData->mcCloneTasks;
+    AssertReturnVoid(mData->mcCopyTasks != 0);
+    --mData->mcCopyTasks;
 }
 
 /**

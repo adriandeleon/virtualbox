@@ -1199,7 +1199,14 @@ HRESULT MachineMoveVM::moveAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &lis
             machineLock.release();
 
             ComPtr<IProgress> moveDiskProgress;
-            hrc = pMedium->MoveTo(bstrLocation.raw(), moveDiskProgress.asOutParam());
+            {
+                /* Not IMedium::MoveTo(), which refuses media of machines being moved. */
+                ComObjPtr<Medium> pObjMedium = (Medium *)(IMedium *)pMedium;
+                AutoCaller mediumCaller(pObjMedium);
+                hrc = mediumCaller.hrc();
+                if (SUCCEEDED(hrc))
+                    hrc = pObjMedium->i_moveTo(mediumCaller, Utf8Str(bstrLocation), moveDiskProgress);
+            }
             if (SUCCEEDED(hrc))
             {
                 /* In case of failure moveDiskProgress would be in the invalid state or not initialized at all
@@ -1280,7 +1287,14 @@ HRESULT MachineMoveVM::restoreAllDisks(const std::map<Utf8Str, MEDIUMTASKMOVE> &
                                           it->second.uWeight);
 
             ComPtr<IProgress> pMoveDiskProgress;
-            hrc = pMedium->MoveTo(Bstr(strOrgLocation).raw(), pMoveDiskProgress.asOutParam());
+            {
+                /* Not IMedium::MoveTo(), which refuses media of machines being moved. */
+                ComObjPtr<Medium> pObjMedium = (Medium *)(IMedium *)pMedium;
+                AutoCaller mediumCaller(pObjMedium);
+                hrc = mediumCaller.hrc();
+                if (SUCCEEDED(hrc))
+                    hrc = pObjMedium->i_moveTo(mediumCaller, strOrgLocation, pMoveDiskProgress);
+            }
             if (SUCCEEDED(hrc))
             {
                 if (!fCanceled)
@@ -1613,6 +1627,21 @@ HRESULT MachineMoveVM::queryMediaForAllStates()
                 MediumState_T e;
                 hrc = pMedium->RefreshState(&e);
                 if (FAILED(hrc)) return hrc;
+
+                /* Operations locking the medium are refused once the move has
+                 * started, see Medium::i_checkNoMachineMoving(), but one could
+                 * have been started before. */
+                if (   e == MediumState_LockedRead
+                    || e == MediumState_LockedWrite
+                    || e == MediumState_Creating
+                    || e == MediumState_Deleting)
+                {
+                    hrc = pMedium->COMGETTER(Location)(bstrLocation.asOutParam());
+                    if (FAILED(hrc)) return hrc;
+                    return m_pMachine->setError(VBOX_E_INVALID_OBJECT_STATE,
+                                                tr("Cannot move the machine while its medium '%ls' is in use"),
+                                                bstrLocation.raw());
+                }
 
                 LONG64 lSize;
                 hrc = pMedium->COMGETTER(Size)(&lSize);

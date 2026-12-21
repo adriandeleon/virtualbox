@@ -1413,6 +1413,8 @@ void Appliance::i_parseBucket(Utf8Str &aPath, Utf8Str &aBucket)
                 pTask->hrc = pAppliance->i_writeFS(pTask);
             else
                 pTask->hrc = E_NOTIMPL;
+            /* Before completing the progress object, as clients may go on at once then. */
+            pAppliance->i_endExport();
             break;
 
         default:
@@ -1460,6 +1462,7 @@ void Appliance::i_exportOPCThreadTask(TaskOPC *pTask)
     {
         case TaskOPC::Export:
             pTask->hrc = pAppliance->i_writeFSOPC(pTask);
+            pAppliance->i_endExport();
             break;
 
         default:
@@ -1509,6 +1512,7 @@ void Appliance::i_importOrExportCloudThreadTask(TaskCloud *pTask)
         case TaskCloud::Export:
             pAppliance->i_setApplianceState(ApplianceExporting);
             pTask->hrc = pAppliance->i_exportCloudImpl(pTask);
+            pAppliance->i_endExport();
             break;
         case TaskCloud::Import:
             pAppliance->i_setApplianceState(ApplianceImporting);

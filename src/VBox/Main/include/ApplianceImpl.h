@@ -142,6 +142,8 @@ private:
      * @{
      */
     bool i_isApplianceIdle();
+    HRESULT i_beginExport(AutoWriteLockBase &rWriteLock);
+    void i_endExport();
     HRESULT i_searchUniqueVMName(Utf8Str &aName) const;
     HRESULT i_ensureUniqueImageFilePath(const Utf8Str &aMachineFolder,
                                         DeviceType_T aDeviceType,
