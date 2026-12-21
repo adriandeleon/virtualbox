@@ -405,6 +405,41 @@ launches the existing Qt `VirtualBoxVM` window via
     (`Machine::setCPUExecutionCap`); the *Processor* tab says so and keeps
     the rest greyed. If Main refuses the rest of the save, the old cap is
     put back on the running machine.
+- **Settings leftovers** (Phase 25), as the Qt GUI has them, with Main's
+  own checks made first so that a mistake changes nothing:
+  - *General > Disk Encryption*: encrypt every hard disk of the machine
+    (AES-XTS256 or AES-XTS128), change the cipher or the password, or
+    decrypt, as Qt's tab. A new password is typed twice; any change of an
+    encrypted machine needs the current password (one per password id when
+    the disks have several), and it is checked before any disk is touched.
+    The password id is the machine's name, as in Qt. After the other
+    settings are saved, each disk is rewritten in turn as one Activity
+    operation ("Encrypting the disks of X"); if one fails, the message
+    names the disks done already. Only while powered off. Main refuses a
+    disk shared with another machine or whose snapshots branch; one line
+    of snapshots is fine (every image in it is rewritten). FX always
+    passes a cipher: the Qt GUI passes none when only the password
+    changes, which Main refuses (see Open questions).
+  - *Storage*: a host DVD drive has *Passthrough* (the guest may send it
+    any command, to burn discs), as in Qt; only while powered off. It stays
+    with the drive when the disc in it changes, as in Main.
+  - *Network*: *Generic Driver* is always offered, with the driver
+    (UDPTunnel, which VirtualBox always has, and those Main lists; any name
+    may be typed) and *Driver settings*, one `name=value` per line, for
+    example `dest=192.0.2.10`, `dport=10001`, `sport=10002` for UDPTunnel.
+    A line without `=`, a name twice or an empty value is a problem. A
+    setting taken away is erased in Main. The page scrolls when the
+    adapter is too tall.
+  - *USB filter*: *Hidden interfaces*, the filter's masked interfaces, a
+    hexadecimal bitmask (empty for none); anything else is a problem and
+    OK is greyed.
+  - *Display > Remote Display*: *Server address* (empty for every host
+    address), *Security* (TLS, RDP, or Negotiate; Main uses TLS when it is
+    not set), *Send video as a compressed stream* and its *Video quality*
+    (10–100 %), stored as VRDE properties as Qt and VBoxManage store them.
+  - *Display > Recording*: *Audio quality* (Low 8 kHz mono, Medium
+    22 kHz stereo, High 48 kHz stereo, Qt's three profiles) and *Stop
+    after* N seconds or M MB (0: no limit), for every screen.
 - **Snapshot details, clone from a snapshot** (Phase 14), as the Qt GUI's
   snapshot pane:
   - Below the tree, the selected snapshot's name and description can be
@@ -631,6 +666,38 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 25 (2026-12-21), on three machines made by VBoxManage (128 MB each, the
+interpreter engine, in the same driverless sandbox as Phase 21): Enc with a
+SATA disk, an IDE DVD drive, OHCI and two adapters; Snap with snapshots that
+branch; Line with one line of two snapshots. Driven through `VBoxClient` from
+a separate test program, then in the app with real mouse and keyboard input
+and `vboxfx.snapshotSettings` (light and dark). The results were read back
+with `VBoxManage showvminfo` and `showmediuminfo`:
+
+| Check | Result |
+|---|---|
+| Defaults read | Not encrypted; TLS, no address, no video channel, quality 75; Medium audio, no limits |
+| One save: adapter 2 Generic UDPTunnel with three settings, a filter with hidden interfaces 0x6, RDP security on 127.0.0.1 with video at 60 %, High audio, 120 s and 50 MB, passthrough on the DVD drive | All read back as saved; `nic2="Generic"`, `vrdeproperty[Security/Method]="RDP"` and the others |
+| One generic setting changed, one taken away | Read back without it |
+| NAT again; passthrough off | NAT, the generic settings kept as Main keeps them; passthrough off |
+| A new disk in the same save as encryption on (AES-XTS128) | Both disks encrypted, id "Enc"; progress to 100 % |
+| No current password; a wrong one | The dialog's check, and the API's: nothing changed |
+| Snapshots that branch | Refused before any disk is touched |
+| One line of snapshots | Encrypted (base and differencing images), then decrypted |
+| The password alone, then the cipher alone (AES-XTS256) | Each read back; the old password no longer works |
+| Decrypted | `Encryption: disabled`; still a VDI |
+| In the app: encrypted Enc, box unticked, current password, Save | The Activity panel: "Saving the settings of Enc", then "Decrypting the disks of Enc", done; the disk decrypted |
+| *Hidden interfaces* `zz` | The problem line and OK greyed; the dialog grows to show it |
+| Generic adapter in the dialog | Driver, settings in the box; the page scrolls |
+| Light and dark | Nothing cut off |
+| `mvn test` | 149 tests pass (5 new) |
+
+Not tested: a real host DVD drive (this host has none, so the *Passthrough*
+box was not seen; the API sets it on a drive with no disc), traffic through
+UDPTunnel or VDE, the remote display server running with the new properties
+(no extension pack), a recording with the new limits, a machine started from
+encrypted disks, Windows and macOS hosts.
 
 Phase 24 (2026-12-21), on two machines made by VBoxManage (128 MB each, the
 interpreter engine, in the same driverless sandbox as Phase 21): Web with a
@@ -1303,12 +1370,25 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - `finalize()`-based cleanup in the bridge will break once the JDK removes
   finalization; it needs `Cleaner` or explicit release before that.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
-- Settings not yet: host drives (passthrough), disk encryption, a USB
-  filter's masked interfaces, recording limits (time, size) and per-screen
-  options, remote display properties other than the ports, a Generic
-  attachment's driver properties, and releasing a
-  medium from a running machine in the media manager (it takes a write
-  lock, which Main refuses).
+- Settings not yet: per-screen recording options (Qt has none either) and
+  the recording scaling mode, encryption of the whole machine (its settings
+  file; Qt has none), secure boot in Details (reading it takes a lock), and
+  releasing a medium from a running machine in the media manager (it takes
+  a write lock, which Main refuses).
+- Disk encryption: a disk added later while the encryption stays as it is
+  is not encrypted, as in Qt; tick the box off and on again (or change the
+  cipher) to rewrite it.
+- Qt: when only the encryption password changes, `UIMachineSettingsGeneral`
+  passes an empty cipher to `IMedium::changeEncryption`, which Main takes as
+  "decrypt" and refuses because a password is given ("The password and
+  password identifier must be empty if the output should be unencrypted").
+  FX passes the disk's own cipher.
+- Main: `MachineConfigFile` reads a recording screen's `audioHz` (16-bit),
+  `audioBits` and `audioChannels` (8-bit) through 32-bit stores, so a rate
+  other than the default zeroes the bits and channels next to it when the
+  machine loads. A Low or High profile then reads back as Medium in Qt
+  after VBoxSVC restarts; FX goes by the rate when the channels read 0. To
+  fix in Main itself (its own change).
 - Main: `WebMWriter::writeSeekHeader` asserts that a recording is longer
   than 0 ms. One with a single video packet is not, unless its time stamp
   is 0, so in a debug build stopping it can end the machine's process.

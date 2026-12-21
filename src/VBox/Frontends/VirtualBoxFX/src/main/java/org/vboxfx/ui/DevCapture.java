@@ -444,10 +444,10 @@ public final class DevCapture
     }
 
     /** Sections to capture; "Display/Recording" is a tab of a section. */
-    private static final List<String> SETTINGS_SECTIONS = List.of("General", "System", "System/Processor",
-                                                                  "System/Acceleration", "Display",
+    private static final List<String> SETTINGS_SECTIONS = List.of("General", "General/Disk Encryption", "System",
+                                                                  "System/Processor", "System/Acceleration", "Display",
                                                                   "Display/Remote Display", "Display/Recording",
-                                                                  "Storage", "Audio", "Network",
+                                                                  "Storage", "Audio", "Network", "Network/Adapter 2",
                                                                   "Network/Port Forwarding", "Serial Ports",
                                                                   "USB", "Shared Folders", "User Interface");
 

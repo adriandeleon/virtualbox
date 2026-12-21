@@ -974,14 +974,25 @@ public final class ManagerView extends BorderPane
 
     /**
      * Saves the Settings dialog's changes in the Activity panel, then rereads
-     * the machine. access is what the dialog was opened with.
+     * the machine. access is what the dialog was opened with. A change of
+     * disk encryption follows as an operation of its own, once the rest is
+     * saved (so new disks are encrypted too): it rewrites every disk.
      */
     CompletableFuture<Void> saveSettings(VmItem vm, MachineSettings before, MachineSettings after,
                                          SettingsOptions.Access access)
     {
-        return run("Saving the settings of " + vm.nameProperty().get(), vm,
-                   p -> applySettings(vm, before, after, access, Set.of()))
-                .thenRun(() -> refetch(vm.id()));
+        String name = vm.nameProperty().get();
+        MachineSettings.DiskEncryption e0 = before.encryption(), e1 = after.encryption();
+        CompletableFuture<Void> saved = run("Saving the settings of " + name, vm,
+                                            p -> applySettings(vm, before, after, access, Set.of()));
+        if (!e0.changedBy(e1))
+            return saved.thenRun(() -> refetch(vm.id()));
+        String title = !e1.enabled() ? "Decrypting the disks of " + name
+                       : e0.enabled() ? "Encrypting the disks of " + name + " anew"
+                       : "Encrypting the disks of " + name;
+        return saved.thenComposeAsync(v -> run(title, vm, p -> client.changeEncryption(vm.id(), e0, e1, p)),
+                                      Platform::runLater)
+                    .whenComplete((v, t) -> refetch(vm.id()));
     }
 
     /** Saves the settings; asks whether to force each disc the guest has locked, as the Qt GUI does. */

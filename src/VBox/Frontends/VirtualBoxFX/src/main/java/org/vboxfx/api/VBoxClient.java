@@ -12,11 +12,14 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -1384,6 +1387,128 @@ public final class VBoxClient implements AutoCloseable
         }).thenCompose(f -> f);
     }
 
+    /** One disk's IMedium::changeEncryption, as changeEncryption works it out. */
+    private record EncryptionStep(IMedium disk, String name, String currentPassword, String cipher,
+                                  String newPassword, String newPasswordId) {}
+
+    /**
+     * Encrypts, decrypts or re-encrypts the machine's hard disks from before
+     * to after, as the Qt GUI's Disk Encryption tab does: one disk after the
+     * other, percent counting all of them. A new password gets the machine's
+     * name as its id, as in Qt. The machine must be powered off. Everything
+     * is checked first (the current passwords, and what Main refuses), so a
+     * mistake leaves every disk as it was; if a disk still fails, the rest
+     * are left alone and the error names those that were done.
+     */
+    public CompletableFuture<Void> changeEncryption(String id, MachineSettings.DiskEncryption before,
+                                                    MachineSettings.DiskEncryption after, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            if (access(m) != SettingsOptions.Access.FULL)
+                throw new VBoxApiException("The disks can be encrypted or decrypted only while the machine is "
+                                           + "powered off.", 0, null);
+            List<EncryptionStep> steps = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            for (IMediumAttachment a : m.getMediumAttachments())
+            {
+                IMedium disk = a.getMedium();
+                if (a.getType() != DeviceType.HardDisk || disk == null || !seen.add(disk.getId()))
+                    continue;
+                EncryptionStep step = encryptionStep(disk, m.getName(), after);
+                if (step != null)
+                    steps.add(step);
+            }
+            return encryptFrom(steps, 0, after.enabled(), percent);
+        }).thenCompose(f -> f);
+    }
+
+    /** What to do with one disk to have it as after asks, or null if it is so already; checks it first. */
+    private static EncryptionStep encryptionStep(IMedium disk, String machineName,
+                                                 MachineSettings.DiskEncryption after)
+    {
+        /* With snapshots, the disk attached is a differencing image named after its id: name the base. */
+        String name = disk.getBase().getName();
+        String[] old = encryptionOf(disk);
+        String current = "";
+        if (old != null)
+        {
+            current = after.currentPasswords().getOrDefault(old[1], "");
+            if (current.isEmpty())
+                throw new VBoxApiException("\"" + name + "\" needs its current password (\"" + old[1] + "\").", 0,
+                                           null);
+            try
+            {
+                disk.checkEncryptionPassword(current);
+            }
+            catch (VBoxException e)
+            {
+                throw new VBoxApiException("The current password \"" + old[1] + "\" is not the one of \"" + name
+                                           + "\".", 0, null);
+            }
+        }
+        String cipher = "", password = "", passwordId = "";
+        if (after.enabled())
+        {
+            cipher = !after.cipher().isEmpty() ? after.cipher()
+                     : old != null ? old[0] : MachineSettings.DiskEncryption.CIPHERS.getFirst();
+            boolean newPassword = !after.newPassword().isEmpty();
+            if (old != null && old[0].equals(cipher) && !newPassword)
+                return null;
+            if (old == null && !newPassword)
+                throw new VBoxApiException("\"" + name + "\" is not encrypted yet: enter a new password to encrypt it "
+                                           + "too.", 0, null);
+            /* Main needs the cipher and a password even when only one of them changes. */
+            password = newPassword ? after.newPassword() : current;
+            passwordId = newPassword ? machineName : old[1];
+        }
+        else if (old == null)
+            return null;
+        /* Main's own conditions, here so that none of the disks is changed when one of them cannot be. */
+        for (IMedium x = disk; x != null; x = x.getParent())
+        {
+            if (x.getMachineIds().size() > 1)
+                throw new VBoxApiException("\"" + name + "\" cannot be encrypted or decrypted: it is attached to "
+                                           + "other machines too.", 0, null);
+            /* One line of snapshots is fine: Main encrypts every image in it. */
+            if (x.getChildren().size() > (x == disk ? 0 : 1))
+                throw new VBoxApiException("\"" + name + "\" cannot be encrypted or decrypted: its snapshots form "
+                                           + "more than one branch.", 0, null);
+        }
+        return new EncryptionStep(disk, name, current, cipher, password, passwordId);
+    }
+
+    /** Runs steps from index i on, each once the one before is done. */
+    private CompletableFuture<Void> encryptFrom(List<EncryptionStep> steps, int i, boolean encrypt,
+                                                DoubleConsumer percent)
+    {
+        if (i == steps.size())
+        {
+            percent.accept(1.0);
+            return CompletableFuture.completedFuture(null);
+        }
+        EncryptionStep step = steps.get(i);
+        int count = steps.size();
+        return call(() -> track(step.disk().changeEncryption(step.currentPassword(), step.cipher(),
+                                                             step.newPassword(), step.newPasswordId()),
+                                p -> percent.accept((i + p) / count), () -> {}))
+                .thenCompose(f -> f)
+                .exceptionallyCompose(t ->
+                {
+                    if (i == 0)
+                        return CompletableFuture.failedFuture(t);
+                    Throwable cause = t instanceof CompletionException && t.getCause() != null ? t.getCause() : t;
+                    String done = String.join(", ", steps.subList(0, i).stream()
+                                                          .map(x -> "\"" + x.name() + "\"").toList());
+                    return CompletableFuture.failedFuture(new VBoxApiException(
+                            (encrypt ? "Encrypting \"" : "Decrypting \"") + step.name() + "\" failed: "
+                            + cause.getMessage() + "\n" + done + (i == 1 ? " was" : " were") + " done already; "
+                            + "the disks after it were not changed.", 0, null));
+                })
+                .thenCompose(v -> encryptFrom(steps, i + 1, encrypt, percent));
+    }
+
     /** The format a new disk at path gets: the one its extension names, VDI otherwise. */
     private static String diskFormat(String path)
     {
@@ -2231,7 +2356,9 @@ public final class VBoxClient implements AutoCloseable
                                                            medium == null ? "" : medium.getName(),
                                                            a.getNonRotational(), a.getHotPluggable(),
                                                            a.getTemporaryEject(), 0, false,
-                                                           groupName(a.getBandwidthGroup())));
+                                                           groupName(a.getBandwidthGroup()),
+                                                           medium != null && medium.getHostDrive(),
+                                                           a.getPassthrough()));
             }
             devices.sort(Comparator.comparingInt(MachineSettings.Attachment::port)
                                    .thenComparingInt(MachineSettings.Attachment::device));
@@ -2254,7 +2381,7 @@ public final class VBoxClient implements AutoCloseable
                                                     n.getAdapterType().name(), n.getMACAddress(),
                                                     n.getCableConnected(), n.getPromiscModePolicy().name(),
                                                     portForwards(n.getNATEngine()),
-                                                    groupName(n.getBandwidthGroup())));
+                                                    groupName(n.getBandwidthGroup()), genericProperties(n)));
         }
 
         List<MachineSettings.SharedFolder> shared = new ArrayList<>();
@@ -2274,15 +2401,103 @@ public final class VBoxClient implements AutoCloseable
         }
 
         IVRDEServer vrde = m.getVRDEServer();
+        /* Main sets TLS itself when the server starts with no method set, as the Qt GUI shows it. */
+        String security = text(vrde.getVRDEProperty("Security/Method")).toUpperCase(Locale.ROOT);
+        String quality = text(vrde.getVRDEProperty("VideoChannel/Quality")).strip();
         MachineSettings.RemoteDisplay remote = new MachineSettings.RemoteDisplay(
                 vrde.getEnabled(), text(vrde.getVRDEProperty("TCP/Ports")), vrde.getAuthType().name(),
-                vrde.getAuthTimeout(), vrde.getAllowMultiConnection());
+                vrde.getAuthTimeout(), vrde.getAllowMultiConnection(), security.isEmpty() ? "TLS" : security,
+                text(vrde.getVRDEProperty("TCP/Address")),
+                isTrue(vrde.getVRDEProperty("VideoChannel/Enabled")),
+                quality.matches("\\d{1,3}") ? Long.parseLong(quality) : 75);
 
         return new MachineSettings(general, system, display, List.copyOf(storage), sound, List.copyOf(network),
                                    usbType(m), List.copyOf(shared), usbFilters(m), List.copyOf(serial), remote,
                                    how == Reading.FULL ? liveRecording(m) : recording(m),
                                    how == Reading.SNAPSHOT ? WindowSettings.DEFAULT : windowSettings(m),
-                                   bandwidthGroups(m));
+                                   bandwidthGroups(m), diskEncryption(m));
+    }
+
+    /**
+     * The generic network drivers to offer: UDPTunnel, which VirtualBox
+     * always has, and those Main lists, which are only the ones some machine
+     * uses already (VDE, or one an extension pack adds).
+     */
+    private List<String> genericDrivers()
+    {
+        Set<String> out = new java.util.LinkedHashSet<>(List.of("UDPTunnel"));
+        out.addAll(vbox.getGenericNetworkDrivers());
+        return List.copyOf(out);
+    }
+
+    /** Main's spelling of a true property value, as VRDEServer reads them. */
+    private static boolean isTrue(String value)
+    {
+        return switch (text(value).strip().toLowerCase(Locale.ROOT))
+        {
+            case "true", "yes", "on", "1" -> true;
+            default -> false;
+        };
+    }
+
+    /** A network adapter's generic driver settings, by name. */
+    private static Map<String, String> genericProperties(INetworkAdapter n)
+    {
+        Holder<List<String>> names = new Holder<>();
+        List<String> values = n.getProperties("", names);
+        Map<String, String> out = new HashMap<>();
+        for (int i = 0; i < values.size() && i < names.value.size(); i++)
+            out.put(names.value.get(i), text(values.get(i)));
+        return out;
+    }
+
+    /**
+     * Whether the machine's hard disks are encrypted, as the Qt GUI reads it:
+     * the cipher and password id of each one that is. Main fails to say for
+     * a disk that is not encrypted.
+     */
+    private static MachineSettings.DiskEncryption diskEncryption(IMachine m)
+    {
+        Set<String> ciphers = new HashSet<>();
+        Set<String> ids = new TreeSet<>();
+        for (IMediumAttachment a : m.getMediumAttachments())
+        {
+            if (a.getType() != DeviceType.HardDisk || a.getMedium() == null)
+                continue;
+            String[] cipherAndId = encryptionOf(a.getMedium());
+            if (cipherAndId == null)
+                continue;
+            ciphers.add(cipherAndId[0]);
+            ids.add(cipherAndId[1]);
+        }
+        if (ciphers.isEmpty())
+            return MachineSettings.DiskEncryption.NONE;
+        return new MachineSettings.DiskEncryption(true, ciphers.size() == 1 ? ciphers.iterator().next() : "",
+                                                  List.copyOf(ids), "", Map.of());
+    }
+
+    /**
+     * A disk's cipher and password id, or null if it is not encrypted. Main
+     * fails to say for a disk that is not encrypted with a bare status and no
+     * error info, which the Java glue reports on stderr; so its key store is
+     * looked for first, where Main looks.
+     */
+    private static String[] encryptionOf(IMedium disk)
+    {
+        Holder<List<String>> names = new Holder<>();
+        disk.getBase().getProperties("", names);
+        if (names.value == null || !names.value.contains("CRYPT/KeyStore"))
+            return null;
+        try
+        {
+            Holder<String> cipher = new Holder<>();
+            String id = disk.getEncryptionSettings(cipher);
+            return new String[] { text(cipher.value), text(id) };
+        }
+        catch (VBoxException e)
+        {
+            return null;
+        }
     }
 
     private static String groupName(IBandwidthGroup g)
@@ -2337,7 +2552,8 @@ public final class VBoxClient implements AutoCloseable
             out.add(new MachineSettings.UsbFilter(text(f.getName()), f.getActive(), text(f.getVendorId()),
                                                   text(f.getProductId()), text(f.getRevision()),
                                                   text(f.getManufacturer()), text(f.getProduct()),
-                                                  text(f.getSerialNumber()), text(f.getPort()), remote));
+                                                  text(f.getSerialNumber()), text(f.getPort()), remote,
+                                                  f.getMaskedInterfaces()));
         }
         return List.copyOf(out);
     }
@@ -2355,7 +2571,23 @@ public final class VBoxClient implements AutoCloseable
                                              features.contains(RecordingFeature.Audio), text(first.getFilename()),
                                              first.getVideoWidth(), first.getVideoHeight(), first.getVideoFPS(),
                                              first.getVideoRate(),
-                                             screens.stream().map(IRecordingScreenSettings::getEnabled).toList());
+                                             screens.stream().map(IRecordingScreenSettings::getEnabled).toList(),
+                                             audioProfile(first.getAudioHz(), first.getAudioChannels()),
+                                             first.getMaxTime(), first.getMaxFileSize());
+    }
+
+    /** The Qt GUI's name for a recording's audio quality: low and high are its two exact settings. */
+    private static String audioProfile(long hz, long channels)
+    {
+        /*
+         * The rate alone decides when the channels read 0: Main loads the
+         * rate from the settings file through a 32-bit store into its 16-bit
+         * field, which zeroes the bits and channels next to it, so a Low or
+         * High profile read that way after VBoxSVC restarts.
+         */
+        if (hz == 8000 && (channels == 1 || channels == 0))
+            return "low";
+        return hz == 48000 && (channels == 2 || channels == 0) ? "high" : "med";
     }
 
     /**
@@ -2556,7 +2788,7 @@ public final class VBoxClient implements AutoCloseable
                 host.getProcessorFeature(ProcessorFeature.NestedHWVirt),
                 host.getProcessorFeature(ProcessorFeature.NestedPaging), names(sp.getSupportedAudioDriverTypes()),
                 names(sp.getSupportedKeyboardHIDTypes()).stream().filter(n -> !n.equals("None")).toList(),
-                names(pp.getSupportedUartTypes()));
+                names(pp.getSupportedUartTypes()), genericDrivers());
     }
 
     /**
@@ -2668,6 +2900,16 @@ public final class VBoxClient implements AutoCloseable
             INetworkAdapter n = sm.getNetworkAdapter(n1.slot());
             NetworkAttachmentType att = NetworkAttachmentType.valueOf(n1.attachment());
             setNetworkName(n, att, n1.networkName());
+            /* Main drops a property set to "", as VBoxManage's --nic-generic-drv-prop does. */
+            Map<String, String> p0 = n0 == null ? Map.of() : n0.genericProperties();
+            for (String key : p0.keySet())
+                if (!n1.genericProperties().containsKey(key))
+                    n.setProperty(key, "");
+            n1.genericProperties().forEach((key, value) ->
+            {
+                if (!value.equals(p0.get(key)))
+                    n.setProperty(key, value);
+            });
             if (n0 == null || !n0.attachment().equals(n1.attachment()))
                 n.setAttachmentType(att);
             if (n0 == null || !n0.adapterType().equals(n1.adapterType()))
@@ -2726,6 +2968,7 @@ public final class VBoxClient implements AutoCloseable
                 f.setProduct(u.product());
                 f.setSerialNumber(u.serialNumber());
                 f.setPort(u.port());
+                f.setMaskedInterfaces(u.maskedInterfaces());
                 f.setRemote(switch (u.remote())
                 {
                     case "yes" -> "1";
@@ -2777,6 +3020,14 @@ public final class VBoxClient implements AutoCloseable
                 vrde.setAuthTimeout(v1.authTimeoutMs());
             if (v0.multipleConnections() != v1.multipleConnections())
                 vrde.setAllowMultiConnection(v1.multipleConnections());
+            if (!v0.securityMethod().equals(v1.securityMethod()))
+                vrde.setVRDEProperty("Security/Method", v1.securityMethod());
+            if (!v0.address().equals(v1.address()))
+                vrde.setVRDEProperty("TCP/Address", v1.address());
+            if (v0.videoChannel() != v1.videoChannel())
+                vrde.setVRDEProperty("VideoChannel/Enabled", v1.videoChannel() ? "true" : "false");
+            if (v0.videoQuality() != v1.videoQuality())
+                vrde.setVRDEProperty("VideoChannel/Quality", Long.toString(v1.videoQuality()));
             /* Last: on a running machine this starts the server with the settings above. */
             if (v0.enabled() != v1.enabled())
                 vrde.setEnabled(v1.enabled());
@@ -2825,6 +3076,22 @@ public final class VBoxClient implements AutoCloseable
                 screen.setVideoRate(r1.videoKbps());
             if (r0.video() != r1.video() || r0.audio() != r1.audio())
                 screen.setFeatures(features);
+            if (!r0.audioProfile().equals(r1.audioProfile()))
+            {
+                /* The Qt GUI's three profiles, all 16 bits. */
+                screen.setAudioHz(switch (r1.audioProfile())
+                {
+                    case "low" -> 8000L;
+                    case "high" -> 48000L;
+                    default -> 22050L;
+                });
+                screen.setAudioBits(16L);
+                screen.setAudioChannels(r1.audioProfile().equals("low") ? 1L : 2L);
+            }
+            if (r0.maxSeconds() != r1.maxSeconds())
+                screen.setMaxTime(r1.maxSeconds());
+            if (r0.maxMb() != r1.maxMb())
+                screen.setMaxFileSize(r1.maxMb());
             boolean on = id < r1.screens().size() && r1.screens().get(id);
             if (screen.getEnabled() != on)
                 screen.setEnabled(on);
@@ -3184,6 +3451,9 @@ public final class VBoxClient implements AutoCloseable
                     sm.nonRotationalDevice(c1.name(), a1.port(), a1.device(), a1.nonRotational());
                 if (type == DeviceType.DVD && a1.tempEject() != (a0 != null && a0.tempEject()))
                     sm.temporaryEjectDevice(c1.name(), a1.port(), a1.device(), a1.tempEject());
+                /* Main keeps the flag with the drive, whatever the medium, so it is put right either way. */
+                if (type == DeviceType.DVD && a1.passthrough() != (a0 != null && a0.passthrough()))
+                    sm.passthroughDevice(c1.name(), a1.port(), a1.device(), a1.passthrough());
                 if (!usb && type != DeviceType.Floppy && a1.hotPluggable() != (a0 != null && a0.hotPluggable()))
                     sm.setHotPluggableForDevice(c1.name(), a1.port(), a1.device(), a1.hotPluggable());
                 if (!a1.bandwidthGroup().equals(a0 == null ? "" : a0.bandwidthGroup()))
@@ -3412,6 +3682,7 @@ public final class VBoxClient implements AutoCloseable
             case Internal -> n.getInternalNetwork();
             case NATNetwork -> n.getNATNetwork();
             case HostOnlyNetwork -> n.getHostOnlyNetwork();
+            case Generic -> n.getGenericDriver();
             default -> "";
         };
         return Objects.requireNonNullElse(name, "");
@@ -3426,6 +3697,7 @@ public final class VBoxClient implements AutoCloseable
             case Internal -> n.setInternalNetwork(name);
             case NATNetwork -> n.setNATNetwork(name);
             case HostOnlyNetwork -> n.setHostOnlyNetwork(name);
+            case Generic -> n.setGenericDriver(name);
             default -> { /* NAT, not attached, ...: no name. */ }
         }
     }

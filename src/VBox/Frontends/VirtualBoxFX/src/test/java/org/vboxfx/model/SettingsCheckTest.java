@@ -538,4 +538,106 @@ class SettingsCheckTest
         assertEquals(List.of(0L, 1L, 2L, 3L), off.system().attachedIds());
         assertEquals(List.of(0L, 1L), v.system().attachedIds());
     }
+
+    @Test
+    void encryptionNeedsPasswordsAsQtAsks()
+    {
+        MachineSettings.DiskEncryption off = MachineSettings.DiskEncryption.NONE;
+        List<Controller> disks = valid().storage();
+        MachineSettings.DiskEncryption on = new MachineSettings.DiskEncryption(true, "AES-XTS256-PLAIN64", List.of(),
+                                                                               "secret", Map.of());
+        assertTrue(off.changedBy(on));
+        assertEquals(List.of(), SettingsCheck.encryptionProblems(off, on, "secret", disks));
+        assertEquals(List.of("General, Disk Encryption: the two new passwords are not the same."),
+                     SettingsCheck.encryptionProblems(off, on, "secreT", disks));
+        MachineSettings.DiskEncryption noPassword = new MachineSettings.DiskEncryption(true, "AES-XTS256-PLAIN64",
+                                                                                       List.of(), "", Map.of());
+        assertEquals(List.of("General, Disk Encryption: enter the password to encrypt the disks with."),
+                     SettingsCheck.encryptionProblems(off, noPassword, "", disks));
+        assertEquals(List.of("General, Disk Encryption: the machine has no hard disk to encrypt."),
+                     SettingsCheck.encryptionProblems(off, on, "secret", List.of()));
+
+        /* Encrypted already: the same cipher and no new password is no change; anything else needs the old one. */
+        MachineSettings.DiskEncryption was = new MachineSettings.DiskEncryption(true, "AES-XTS256-PLAIN64",
+                                                                                List.of("vm"), "", Map.of());
+        assertFalse(was.changedBy(was));
+        assertFalse(was.changedBy(new MachineSettings.DiskEncryption(true, "", List.of("vm"), "", Map.of("vm", "x"))));
+        MachineSettings.DiskEncryption weaker = new MachineSettings.DiskEncryption(true, "AES-XTS128-PLAIN64",
+                                                                                   List.of("vm"), "", Map.of());
+        assertTrue(was.changedBy(weaker));
+        assertEquals(List.of("General, Disk Encryption: enter the current password."),
+                     SettingsCheck.encryptionProblems(was, weaker, "", disks));
+        MachineSettings.DiskEncryption decrypt = new MachineSettings.DiskEncryption(false, "", List.of("vm"), "",
+                                                                                    Map.of("vm", "old"));
+        assertEquals(List.of(), SettingsCheck.encryptionProblems(was, decrypt, "", disks));
+        assertFalse(decrypt.toString().contains("old"), "toString must not show the passwords");
+    }
+
+    @Test
+    void encryptionAndPassthroughChangeOnlyWhilePoweredOff()
+    {
+        MachineSettings v = valid();
+        MachineSettings encrypted = v.withEncryption(new MachineSettings.DiskEncryption(
+                true, "AES-XTS256-PLAIN64", List.of(), "secret", Map.of()));
+        assertEquals(List.of("General: disk encryption can be changed only while the machine is powered off."),
+                     SettingsCheck.lockedChanges(v, encrypted, SettingsOptions.Access.SAVED, Map.of()));
+        assertEquals(List.of(), SettingsCheck.lockedChanges(v, encrypted, SettingsOptions.Access.FULL, Map.of()));
+
+        Attachment drive = new Attachment(1, 0, "DVD", "/dev/sr0", "sr0", false, false, false, 0, false, "", true,
+                                          false);
+        MachineSettings withDrive = v.withStorage(List.of(new Controller("IDE", "IDE", "PIIX4", 2, List.of(drive))));
+        MachineSettings passed = v.withStorage(List.of(new Controller("IDE", "IDE", "PIIX4", 2,
+                                                                      List.of(drive.withPassthrough(true)))));
+        assertEquals(List.of("Storage: passthrough can be changed only while the machine is powered off."),
+                     SettingsCheck.lockedChanges(withDrive, passed, SettingsOptions.Access.RUNNING, Map.of()));
+        /* Another disc in a passthrough drive keeps the flag, as Main keeps it, so a running machine takes it. */
+        MachineSettings iso = passed.withStorage(List.of(new Controller(
+                "IDE", "IDE", "PIIX4", 2, List.of(drive.withPassthrough(true).withMedium("/iso/a.iso", "a.iso")))));
+        assertTrue(iso.storage().getFirst().attachments().getFirst().passthrough());
+        assertFalse(iso.storage().getFirst().attachments().getFirst().hostDrive());
+        assertEquals(List.of(), SettingsCheck.lockedChanges(passed, iso, SettingsOptions.Access.RUNNING, Map.of()));
+    }
+
+    @Test
+    void genericDriverSettingsAreNameValueLines()
+    {
+        assertEquals(Map.of("dest", "10.0.0.2", "dport", "10001"),
+                     SettingsCheck.parseProperties("dest=10.0.0.2\n\n dport = 10001\nbroken\n=x\n"));
+        assertEquals("a=1\nb=x=y\n", SettingsCheck.formatProperties(Map.of("b", "x=y", "a", "1")));
+        assertEquals(Map.of("b", "x=y", "a", "1"), SettingsCheck.parseProperties("a=1\nb=x=y\n"));
+        assertEquals(List.of("N: line 2 needs the form name=value.", "N: \"a\" is set twice.",
+                             "N: \"c\" needs a value."),
+                     SettingsCheck.propertyProblems("N: ", "a=1\nbroken\na=2\nc=\n\n"));
+        MachineSettings v = valid();
+        MachineSettings generic = v.withNetwork(List.of(new Adapter(0, true, "Generic", "", "I82540EM",
+                                                                    "080027AABBCC", true), v.network().get(1)));
+        assertEquals(List.of("Network, Adapter 1: choose or name the generic driver."),
+                     SettingsCheck.problems(generic, OPTIONS, Set.of()));
+    }
+
+    @Test
+    void maskedInterfacesAreHexadecimal()
+    {
+        assertEquals(0, SettingsCheck.parseMask(" "));
+        assertEquals(6, SettingsCheck.parseMask("0x6"));
+        assertEquals(0xFFFFFFFFL, SettingsCheck.parseMask("ffffffff"));
+        assertEquals(-1, SettingsCheck.parseMask("0x123456789"));
+        assertEquals(-1, SettingsCheck.parseMask("6h"));
+        assertEquals("", SettingsCheck.formatMask(0));
+        assertEquals("0x1F", SettingsCheck.formatMask(31));
+    }
+
+    @Test
+    void remoteDisplayAndRecordingExtrasAreChecked()
+    {
+        MachineSettings.RemoteDisplay rd = new MachineSettings.RemoteDisplay(true, "3389", "Null", 5000, false, "RDP",
+                                                                             "a b", true, 5);
+        assertEquals(List.of("Display, Remote Display: the address must be one host address or name.",
+                             "Display, Remote Display: the video quality must be between 10 and 100."),
+                     SettingsCheck.remoteDisplayProblems(rd));
+        MachineSettings.Recording r = new MachineSettings.Recording(true, true, true, "", 1024, 768, 25, 512,
+                                                                    List.of(true), "high", -1, 0);
+        assertEquals(List.of("Display, Recording: the limits cannot be negative."),
+                     SettingsCheck.recordingProblems(r));
+    }
 }
