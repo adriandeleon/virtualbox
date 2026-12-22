@@ -182,12 +182,14 @@
 .tools-problem .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }
 
 /* Log viewer */
+/* The font comes from the View menu (LogViewer.applyOptions); unwrapped lines get a fixed height there. */
 .log-view .list-cell {
     -fx-font-family: "monospace";
     -fx-font-size: 12px;
     -fx-padding: 1px 8px;
-    -fx-cell-size: 22px;
 }
+.log-view:wrap .list-cell { -fx-alignment: top-left; }
+.log-view .log-text { -fx-fill: -color-fg-default; }
 .log-view .list-cell:match { -fx-background-color: -color-warning-subtle; }
 .log-view .list-cell:match:selected { -fx-background-color: -color-accent-subtle; }
 .log-line-number {

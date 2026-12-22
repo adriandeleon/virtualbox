@@ -129,7 +129,8 @@ final class OperationsPane extends VBox
                     bar.setProgress(p < 0 ? ProgressBar.INDETERMINATE_PROGRESS : p);
                     bar.setVisible(true);
                     bar.setManaged(true);
-                    detail.setText(p < 0 ? "Working…" : Math.round(p * 100) + "%");
+                    String says = op.messageProperty().get();
+                    detail.setText(!says.isEmpty() ? says : p < 0 ? "Working…" : Math.round(p * 100) + "%");
                     detail.getStyleClass().add(Styles.TEXT_MUTED);
                 }
                 case SUCCEEDED ->
@@ -137,7 +138,8 @@ final class OperationsPane extends VBox
                     icon.setIconCode(Material2OutlinedAL.CHECK_CIRCLE);
                     bar.setVisible(false);
                     bar.setManaged(false);
-                    detail.setText(String.format("Done in %.1f s", op.elapsedMs() / 1000.0));
+                    String says = op.messageProperty().get();
+                    detail.setText(!says.isEmpty() ? says : String.format("Done in %.1f s", op.elapsedMs() / 1000.0));
                     detail.getStyleClass().add(Styles.SUCCESS);
                 }
                 case FAILED ->

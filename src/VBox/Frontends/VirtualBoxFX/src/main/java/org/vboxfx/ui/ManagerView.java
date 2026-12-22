@@ -94,6 +94,8 @@ import org.vboxfx.model.DetailsLayout;
 import org.vboxfx.model.GroupDefinitions;
 import org.vboxfx.model.GroupDefinitions.Child;
 import org.vboxfx.model.GroupMoves;
+import org.vboxfx.model.InstallProgress;
+import org.vboxfx.model.LogViewerOptions;
 import org.vboxfx.model.MachineAction;
 import org.vboxfx.model.Operation;
 import org.vboxfx.model.PreferencesCheck;
@@ -138,8 +140,13 @@ public final class ManagerView extends BorderPane
     private final Button refreshBtn = new Button();
     private final MenuButton toolsBtn = new MenuButton("Tools");
     private ToolsWindow tools;
+    /** Log windows by the ids of their machines, joined by commas. */
     private final Map<String, LogViewer> logViewers = new HashMap<>();
     private LogViewer serviceLog;
+    private LogViewer installLog;
+    /** The log windows' View options (GUI/LogViewerOptions), read once, saved when changed. */
+    private final ObjectProperty<LogViewerOptions> logOptions = new SimpleObjectProperty<>(LogViewerOptions.DEFAULT);
+    private CompletableFuture<Void> logOptionsRead;
     /** The Qt manager's shortcuts, by action ID; the menus and the log windows follow them. */
     private final ObjectProperty<Map<String, String>> shortcuts =
             new SimpleObjectProperty<>(Shortcuts.read(Shortcuts.Pool.MANAGER, ""));
@@ -428,9 +435,14 @@ public final class ManagerView extends BorderPane
                 else
                 {
                     model.remove(r.machineId());
-                    LogViewer v = logViewers.remove(r.machineId());
-                    if (v != null)
-                        v.close();
+                    /* Also a window that shows it among other machines. */
+                    logViewers.entrySet().removeIf(w ->
+                    {
+                        boolean gone = List.of(w.getKey().split(",")).contains(r.machineId());
+                        if (gone)
+                            w.getValue().close();
+                        return gone;
+                    });
                 }
             }
             case VmEvent.DataChanged d -> refetch(d.machineId());
@@ -766,8 +778,55 @@ public final class ManagerView extends BorderPane
                     /* As the Qt manager does: an unattended installation starts at once. */
                     if (spec.unattended() != null)
                         run("Starting " + spec.name(), model.get(id),
-                            p -> client.start(id, spec.unattended().headless() ? "headless" : "gui", p));
+                            p -> client.start(id, spec.unattended().headless() ? "headless" : "gui", p))
+                                .thenRun(() -> Platform.runLater(() ->
+                                {
+                                    if (spec.unattended().installAdditions())
+                                        followInstallation(id, spec.name());
+                                }));
                 }, Platform::runLater));
+    }
+
+    /**
+     * An Activity entry for an unattended installation that ends when the
+     * Guest Additions start in the new system (see InstallProgress); it
+     * looks every 15 seconds until then, while this window is open.
+     */
+    private void followInstallation(String id, String name)
+    {
+        Operation op = operations.start("Installing the OS on " + name);
+        long started = System.currentTimeMillis();
+        op.messageProperty().set(InstallProgress.step(VmState.RUNNING, "", 0).message());
+        javafx.animation.Timeline poll = new javafx.animation.Timeline();
+        poll.getKeyFrames().add(new javafx.animation.KeyFrame(javafx.util.Duration.millis(InstallProgress.POLL_MS), e ->
+        {
+            VmItem vm = model.get(id);
+            if (client == null || vm == null)
+            {
+                poll.stop();
+                op.fail(InstallProgress.step(null, "", 0).message());
+                return;
+            }
+            client.additionsRunLevel(id).whenComplete((level, t) -> Platform.runLater(() ->
+            {
+                if (op.statusProperty().get() != Operation.Status.RUNNING)
+                    return;
+                VmItem now = model.get(id);
+                InstallProgress.Step s = InstallProgress.step(now == null ? null : now.stateProperty().get(),
+                                                              t == null ? level : "",
+                                                              System.currentTimeMillis() - started);
+                op.messageProperty().set(s.message());
+                if (!s.finished())
+                    return;
+                poll.stop();
+                if (s.failed())
+                    op.fail(s.message());
+                else
+                    op.succeed();
+            }));
+        }));
+        poll.setCycleCount(javafx.animation.Animation.INDEFINITE);
+        poll.play();
     }
 
     /* ------------------------------------------------------------------ */
@@ -1313,32 +1372,77 @@ public final class ManagerView extends BorderPane
     /* Logs                                                               */
     /* ------------------------------------------------------------------ */
 
-    private void withLogMachine(VmAction action)
+    /** The selected machines whose logs can be shown: all of them, if only accessible machines are selected. */
+    private List<VmItem> logMachines()
     {
-        VmItem vm = tree.selectedMachine();
-        if (vm != null && client != null && vm.accessibleProperty().get())
-            action.run(vm);
+        List<VmItem> vms = tree.selectedMachines();
+        if (client == null || !tree.onlyMachines() || vms.isEmpty()
+            || !vms.stream().allMatch(vm -> vm.accessibleProperty().get()))
+            return List.of();
+        return vms;
     }
 
-    private void showLog(VmItem vm)
+    private void showLogs()
     {
-        openLog(vm);
+        List<VmItem> vms = logMachines();
+        if (!vms.isEmpty())
+            openLog(vms);
     }
 
-    /** Shows the machine's log window, reading its logs again; one window per machine. */
     CompletableFuture<LogViewer> openLog(VmItem vm)
     {
+        return openLog(List.of(vm));
+    }
+
+    /**
+     * Shows the log window of these machines, reading their logs again: one
+     * window per machine, or per set of machines shown together as the Qt
+     * manager's Logs tool shows the selected ones.
+     */
+    CompletableFuture<LogViewer> openLog(List<VmItem> vms)
+    {
         javafx.stage.Window owner = getScene().getWindow();
-        LogViewer v = logViewers.get(vm.id());
-        if (v == null || v.getOwner() != owner)
+        String key = String.join(",", vms.stream().map(VmItem::id).toList());
+        return readLogOptions().thenCompose(x ->
         {
-            if (v != null)
-                v.close();
-            v = new LogViewer(owner, LogViewer.Source.ofMachine(client, vm.id(), vm.nameProperty().get()), this::keysFor,
-                              darkProperty());
-            logViewers.put(vm.id(), v);
-        }
-        return show(v);
+            LogViewer v = logViewers.get(key);
+            if (v == null || v.getOwner() != owner)
+            {
+                if (v != null)
+                    v.close();
+                v = new LogViewer(owner, vms.stream().map(vm -> LogViewer.Source.ofMachine(
+                                          client, vm.id(), vm.nameProperty().get())).toList(),
+                                  this::keysFor, darkProperty(), logOptions);
+                logViewers.put(key, v);
+            }
+            return show(v);
+        });
+    }
+
+    /**
+     * Reads the log windows' options once; from then on a change in any log
+     * window is saved in the global extra data, where the Qt viewer reads it.
+     */
+    private CompletableFuture<Void> readLogOptions()
+    {
+        if (logOptionsRead != null)
+            return logOptionsRead;
+        logOptionsRead = ToolsWindow.onFx(client.globalExtraData(LogViewerOptions.KEY), (m, t) ->
+        {
+            if (t == null)
+                logOptions.set(LogViewerOptions.parse(m.get(LogViewerOptions.KEY)));
+            logOptions.addListener((o, was, now) ->
+            {
+                if (client != null)
+                    client.setGlobalExtraData(Map.of(LogViewerOptions.KEY, now.format())).whenComplete((v, e) ->
+                    {
+                        if (e != null)
+                            Platform.runLater(() -> operations.start("Saving the log windows' options")
+                                                              .fail(describe(e)));
+                    });
+            });
+        });
+        return logOptionsRead;
     }
 
     /** Help > VBoxSVC Log: the service's own logs, in the same kind of window. */
@@ -1351,9 +1455,26 @@ public final class ManagerView extends BorderPane
         {
             if (serviceLog != null)
                 serviceLog.close();
-            serviceLog = new LogViewer(owner, LogViewer.Source.ofService(client), this::keysFor, darkProperty());
+            serviceLog = new LogViewer(owner, List.of(LogViewer.Source.ofService(client)), this::keysFor,
+                                       darkProperty(), logOptions);
         }
-        return show(serviceLog);
+        return readLogOptions().thenCompose(x -> show(serviceLog));
+    }
+
+    /** Help > Installation Logs: what VirtualBox's Linux installer and kernel module setup wrote. */
+    CompletableFuture<LogViewer> openInstallationLogs()
+    {
+        if (client == null)
+            return CompletableFuture.failedFuture(new IllegalStateException("Not connected"));
+        javafx.stage.Window owner = getScene().getWindow();
+        if (installLog == null || installLog.getOwner() != owner)
+        {
+            if (installLog != null)
+                installLog.close();
+            installLog = new LogViewer(owner, List.of(LogViewer.Source.ofInstallation(client)), this::keysFor,
+                                       darkProperty(), logOptions);
+        }
+        return readLogOptions().thenCompose(x -> show(installLog));
     }
 
     private static CompletableFuture<LogViewer> show(LogViewer viewer)
@@ -1803,7 +1924,7 @@ public final class ManagerView extends BorderPane
         clone.setOnAction(e -> withMachine(this::cloneVm));
         MenuItem showLog = new MenuItem("Show Log…", Icons.of(Material2OutlinedAL.ARTICLE));
         withKeys(showLog, "ToolsMachineLogViewer");
-        showLog.setOnAction(e -> withLogMachine(this::showLog));
+        showLog.setOnAction(e -> showLogs());
         Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
         MenuItem record = new MenuItem("Start Recording", Icons.of(Material2OutlinedMZ.VIDEOCAM));
         Menu machine = new Menu("Machine", null,
@@ -1836,7 +1957,7 @@ public final class ManagerView extends BorderPane
             snapshot.setDisable(!(vm != null && client != null && !busy.contains(vm.id())
                                   && vm.accessibleProperty().get()));
             clone.setDisable(snapshot.isDisable());
-            showLog.setDisable(vm == null || client == null || !vm.accessibleProperty().get());
+            showLog.setDisable(logMachines().isEmpty());
             updateRecordItem(record);
             fillMoveMenu(moveTo);
         });
@@ -1873,7 +1994,10 @@ public final class ManagerView extends BorderPane
         MenuItem service = new MenuItem("VBoxSVC Log…", Icons.of(Material2OutlinedAL.ARTICLE));
         service.setOnAction(e -> openServiceLog());
         service.disableProperty().bind(newBtn.disableProperty());
-        Menu help = new Menu("Help", null, service, new SeparatorMenuItem(), withKeys(about, "About"));
+        MenuItem installation = new MenuItem("Installation Logs…", Icons.of(Material2OutlinedAL.ARTICLE));
+        installation.setOnAction(e -> openInstallationLogs());
+        installation.disableProperty().bind(newBtn.disableProperty());
+        Menu help = new Menu("Help", null, service, installation, new SeparatorMenuItem(), withKeys(about, "About"));
 
         MenuBar bar = new MenuBar(file, machine, groupMenu, toolsMenu, view, help);
         bar.getStyleClass().add("app-menu-bar");
@@ -2053,7 +2177,7 @@ public final class ManagerView extends BorderPane
         MenuItem remove = new MenuItem("Remove…", Icons.of(Material2OutlinedAL.DELETE));
         remove.setOnAction(e -> removeBtn.fire());
         MenuItem showLog = new MenuItem("Show Log…", Icons.of(Material2OutlinedAL.ARTICLE));
-        showLog.setOnAction(e -> withLogMachine(this::showLog));
+        showLog.setOnAction(e -> showLogs());
         Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
         MenuItem renameItem = new MenuItem("Rename Group…", Icons.of(Material2OutlinedAL.EDIT));
         renameItem.setOnAction(e -> { if (selectedGroupNode() != null) renameGroup(selectedGroupNode()); });
@@ -2065,8 +2189,8 @@ public final class ManagerView extends BorderPane
         MenuItem shutDown = item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, null, acpiBtn);
         MenuItem save = item("Save State", Material2OutlinedMZ.SAVE, null, saveBtn);
         MenuItem powerOff = item("Power Off", Material2OutlinedMZ.POWER_OFF, null, powerOffBtn);
-        List<MenuItem> oneMachineItems = List.of(settings, clone, move, snapshot, record, showLog, folder);
-        List<MenuItem> machineItems = List.of(moveTo, remove);
+        List<MenuItem> oneMachineItems = List.of(settings, clone, move, snapshot, record, folder);
+        List<MenuItem> machineItems = List.of(moveTo, showLog, remove);
         List<MenuItem> groupItems = List.of(renameItem, ungroupItem);
         List<MenuItem> severalItems = List.of(shutDown, save, powerOff);
         ContextMenu menu = new ContextMenu(start, headless, detachable, pause, reset, shutDown, save, powerOff, discard,
@@ -2099,7 +2223,7 @@ public final class ManagerView extends BorderPane
             clone.setDisable(snapshot.isDisable());
             settings.setDisable(settingsBtn.isDisabled());
             remove.setDisable(removeBtn.isDisabled());
-            showLog.setDisable(vm == null || client == null || !vm.accessibleProperty().get());
+            showLog.setDisable(logMachines().isEmpty());
             updateRecordItem(record);
             fillMoveMenu(moveTo);
         });

@@ -74,6 +74,23 @@ launches the existing Qt `VirtualBoxVM` window via
   `constructMedia` and `reconfigureVM` and starts the machine, the order
   the Qt manager uses. The fields are checked as the Qt wizard checks them
   (user names by guest family, host name, domain, product key).
+  - Phase 28, a *More options* tab with what only `VBoxManage unattended`
+    offered: the full name, locale, country, time zone (VirtualBox's own
+    list, with the place's names), a proxy, a command to run at the end,
+    a minimal installation and no updates from the network. Left empty, each
+    keeps Main's default, which the field shows: the user name, and this
+    host's locale, country and time zone. Main sets most of them into the
+    answer files without quoting, so quotes, `$`, `\` and line breaks are
+    refused before it is asked. A Windows guest gets GMT for a zone Windows
+    has no name for (136 of the 594, Asia/Kolkata and UTC among them); the
+    dialog says so and, for 128 of them, names the same place's other name
+    that Windows has (Asia/Calcutta).
+  - Following the installation (Phase 28): with the Guest Additions chosen,
+    the Activity panel keeps an entry until they report from the new system
+    (`IGuest::additionsRunLevel` Userland or Desktop), the one sign the host
+    gets that the installation is done; it fails if the machine stops first,
+    and gives up after four hours. Without the Guest Additions there is
+    nothing to follow: the installer's own log is inside the guest.
 - **Settings** (Phase 2): General (name, OS type, description, shared
   clipboard, drag and drop), System
   (memory, CPUs, firmware, boot order, TPM, UTC clock), Display (controller,
@@ -555,6 +572,16 @@ launches the existing Qt `VirtualBoxVM` window via
     and go away when the file becomes another run's log.
   - *Help > VBoxSVC Log…* (Phase 21) shows VBoxSVC.log and its older copies
     from the VirtualBox home folder in the same kind of window.
+  - Phase 28: *Show Log* with several machines selected opens one window with
+    a list to switch between them, as the Qt manager's Logs tool does; each
+    keeps its own bookmarks. *View* wraps lines, hides the line numbers and
+    sets the font size (6 to 44 pt; also Ctrl+plus, Ctrl+minus and Ctrl+0)
+    for every log window, kept where the Qt log viewer keeps them
+    (`GUI/LogViewerOptions`), so either reads the other's choice. The font is
+    the one Qt stored when it is installed, else the system's monospace.
+  - *Help > Installation Logs…* (Phase 28) shows what VirtualBox's Linux
+    installer and its kernel module setup wrote in /var/log
+    (`vbox-setup.log` and its older copies, `vbox-install.log`).
 - **Remove**: Remove Only, or Delete All Files (settings, logs, snapshots, hard
   disks, and ISO or floppy images inside the machine's own folder; images
   elsewhere are kept, as in the Qt GUI). Running machines cannot be removed.
@@ -678,7 +705,10 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    HostKey: the host key combination, on each host (unit-tested)
                    Shortcuts: the Qt GUI's actions (shortcuts.txt) and stored keys (unit-tested)
                    QtKeys: Qt key sequences to and from JavaFX (unit-tested)
-                   UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
+                   UnattendedCheck: the Qt wizard's unattended checks, and Main's for
+                   the further options (unit-tested; timezones.txt is IPRT's table)
+                   InstallProgress: following an unattended installation (unit-tested)
+                   LogViewerOptions: the Qt log viewer's GUI/LogViewerOptions (unit-tested)
                    MachineFilter: the tree's search (unit-tested)
                    MachineAction: what can be done in which state, and the questions (unit-tested)
                    StorageCheck: the Storage page's checks, slot and controller names (unit-tested)
@@ -706,6 +736,35 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 28 (2026-12-21), in a new driverless sandbox (its own VBoxSVC, debug
+build) with an ISO made there that Main takes for a Debian 13 netinst (a
+`.disk/info` line, isolinux and grub menus; it installs nothing). Machines
+were created and prepared but never started. Driven through `VBoxClient`
+from a separate test program, which read the answer files Main wrote; then
+in the app with real mouse and keyboard input on made-up `VBox.log` files,
+and with `vboxfx.snapshot` (dark):
+
+| Check | Result |
+|---|---|
+| Log options written: 14 pt, wrapped, no numbers | `Monospace,noFontStyleName,14,WrapLines,showLineNumbersDisabled`, as Qt writes it; read back |
+| This host's installation logs | `vbox-setup.log` and `.1` to `.4` (no `vbox-install.log` here); readable |
+| Every further option: Ada Lovelace, de_DE, DE, Europe/Berlin, a proxy, `touch /target/root/fx done`, minimal, no updates | Preseed: `time/zone string Europe/Berlin`, `locale string de_DE`, `user-fullname string Ada Lovelace`, `pkgsel/include string openssh-server`, `use_mirror boolean false`; post-install script: the proxy, and `log_command touch /target/root/fx done` |
+| Nothing set | The host's zone (America/Mexico_City), the user name as full name, no proxy line, no command |
+| Additions run level of a machine that is off | Empty |
+| In the app: two machines, *Show Log* | One window, *2 Machines — Logs*; the list switches to the second machine's log |
+| The stored options at 14 pt, wrapped | Long lines wrap at the window's edge; short lines one row high |
+| *View*: numbers on, wrapping off, size down to 11 | Shown at once; stored as `Monospace,noFontStyleName,11`; still so after a restart |
+| *Help > Installation Logs…* | This host's `/var/log/vbox-setup.log` |
+| New VM with the ISO, *More options* | Host defaults as prompts; `de-DE` refused in words; valid answers enable *Create and Install* (not pressed) |
+| The same with the OS family Windows and Asia/Kolkata | "Windows has no time zone for Asia/Kolkata; it would get GMT. Choose Asia/Calcutta (the same place)." |
+| Dark | Wrapped lines, numbers and the toolbar readable; nothing cut off |
+| `mvn test` | 175 tests pass (15 new) |
+
+Not tested: following a real installation (no machine was started: this
+sandbox has no vboxdrv, and the Additions only report from a running guest),
+a Windows ISO's answer files, `vbox-install.log` (this host has none), and
+the Qt log viewer reading what was stored here.
 
 Phase 27 (2026-12-21), on a machine made by VBoxManage in a new driverless
 sandbox (its own VBoxSVC, debug build), with the global extra data
@@ -1563,12 +1622,14 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   and the macOS Dock's actions are not in it; keys stored for them are kept.
   Qt's *Snapshot Pane* and *Media Manager* shortcuts and the like can be set,
   but this manager has no keys for those pages yet.
-- Logs not yet: the installer's log, several machines in one window, line
-  wrapping and the font size.
+- Logs: the log viewer's font family follows what Qt stored, but cannot be
+  chosen here (JavaFX has no font dialog); only the size.
 - The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and
   `glue-java.xsl` (fork PR #22, merged into `main`, not yet into this branch); the
   workaround here stays correct with or without it.
-- Unattended installation not yet: options only `VBoxManage unattended`
-  offers (time zone, locale, proxy, a post-install command), the Validation
-  Kit, and following the installation's progress.
+- Unattended installation not yet: the Validation Kit, the extra kernel
+  parameters and a language other than the ISO's. Main's country goes only
+  into Ubuntu's answer file, and FreeBSD's takes the full name unquoted, so
+  by reading the template a name with a space would break it; those are
+  Main's templates.
 - Not yet: translations, packaging (jlink).

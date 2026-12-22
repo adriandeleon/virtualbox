@@ -1979,6 +1979,22 @@ public final class VBoxClient implements AutoCloseable
                     u.setAdditionsIsoPath(un.additionsIso());
                 if (un.imageIndex() > 0)
                     u.setImageIndex(un.imageIndex());
+                /* "" keeps Main's default: the host's locale, country and time zone. */
+                if (!un.fullName().isEmpty())
+                    u.setFullUserName(un.fullName());
+                if (!un.locale().isEmpty())
+                    u.setLocale(un.locale());
+                if (!un.country().isEmpty())
+                    u.setCountry(un.country());
+                if (!un.timeZone().isEmpty())
+                    u.setTimeZone(un.timeZone());
+                if (!un.proxy().isEmpty())
+                    u.setProxy(un.proxy());
+                if (!un.postInstallCommand().isEmpty())
+                    u.setPostInstallCommand(un.postInstallCommand());
+                if (un.minimal())
+                    u.setPackageSelectionAdjustments("minimal");
+                u.setAvoidUpdatesOverNetwork(un.avoidUpdates());
                 u.prepare();
                 u.constructMedia();
                 u.reconfigureVM();
@@ -1988,6 +2004,41 @@ public final class VBoxClient implements AutoCloseable
                 safeRun(u::done);
             }
             return (Void) null;
+        });
+    }
+
+    /**
+     * How far the Guest Additions in a running machine have come
+     * (IGuest::additionsRunLevel: None, System, Userland or Desktop), read
+     * through a shared lock; "" when the machine is not running. After an
+     * unattended installation they start last, so this is the one sign that
+     * it has finished.
+     */
+    public CompletableFuture<String> additionsRunLevel(String id)
+    {
+        return call(() ->
+        {
+            IMachine m = vbox.findMachine(id);
+            if (access(m) != SettingsOptions.Access.RUNNING)
+                return "";
+            ISession session = mgr.getSessionObject();
+            try
+            {
+                m.lockMachine(session, LockType.Shared);
+            }
+            catch (RuntimeException e)
+            {
+                /* It stopped meanwhile. */
+                return "";
+            }
+            try
+            {
+                return session.getConsole().getGuest().getAdditionsRunLevel().name();
+            }
+            finally
+            {
+                safeRun(session::unlockMachine);
+            }
         });
     }
 
@@ -2182,7 +2233,38 @@ public final class VBoxClient implements AutoCloseable
         });
     }
 
-    /** Reads up to limit bytes of a file from serviceLogFiles, straight from the disk. */
+    /** The folder the Linux installer and vboxdrv.sh write their logs to. */
+    public static final File INSTALL_LOG_FOLDER = new File("/var/log");
+
+    /**
+     * The logs VirtualBox's own installation wrote on a Linux host:
+     * vbox-setup.log (vboxdrv.sh building and loading the kernel modules,
+     * the latest first, then its older copies .1, .2, ...) and
+     * vbox-install.log (the .run installer). Packages for other hosts keep
+     * no such logs; the list is then empty. Needs no VBoxSVC.
+     */
+    public CompletableFuture<List<LogFile>> installLogFiles()
+    {
+        return CompletableFuture.supplyAsync(() -> installLogFiles(INSTALL_LOG_FOLDER));
+    }
+
+    /** installLogFiles for a folder; vbox-install.log comes after the setup logs, as index 1000. */
+    public static List<LogFile> installLogFiles(File folder)
+    {
+        List<LogFile> out = new ArrayList<>();
+        String[] names = folder.list((dir, n) -> n.matches("vbox-setup\\.log(\\.\\d{1,4})?|vbox-install\\.log"));
+        for (String n : names == null ? new String[0] : names)
+        {
+            int index = n.equals("vbox-install.log") ? 1000
+                      : n.equals("vbox-setup.log") ? 0 : Integer.parseInt(n.substring("vbox-setup.log.".length()));
+            if (new File(folder, n).isFile())
+                out.add(new LogFile(index, n, new File(folder, n).getPath()));
+        }
+        out.sort(java.util.Comparator.comparingInt(LogFile::index));
+        return out;
+    }
+
+    /** Reads up to limit bytes of a file from serviceLogFiles or installLogFiles, straight from the disk. */
     public CompletableFuture<LogText> readServiceLog(LogFile file, long limit)
     {
         return CompletableFuture.supplyAsync(() ->

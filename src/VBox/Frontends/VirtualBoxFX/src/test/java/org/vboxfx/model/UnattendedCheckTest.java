@@ -92,4 +92,49 @@ class UnattendedCheckTest
                      UnattendedCheck.problems("vboxuser", "Linux", "pw", "pw", "deb", "lan", "", false,
                                               true, " ", p -> true));
     }
+
+    @Test
+    void localeAndCountryAreAsMainWantsThem()
+    {
+        assertEquals("", UnattendedCheck.localeProblem(""));
+        assertEquals("", UnattendedCheck.localeProblem("de_DE"));
+        assertTrue(UnattendedCheck.localeProblem("de-DE").contains("en_US"));
+        assertTrue(UnattendedCheck.localeProblem("de_de").contains("en_US"));
+        assertEquals("", UnattendedCheck.countryProblem("DE"));
+        assertTrue(UnattendedCheck.countryProblem("Germany").contains("two capitals"));
+    }
+
+    @Test
+    void timeZonesAreThoseVirtualBoxKnows()
+    {
+        assertEquals(594, UnattendedCheck.timeZoneNames().size());
+        assertTrue(UnattendedCheck.knownTimeZone("europe/berlin"));
+        assertEquals("", UnattendedCheck.timeZoneProblem("Europe/Berlin", "", "Windows"));
+        assertTrue(UnattendedCheck.timeZoneProblem("Mars/Olympus", "", "Linux").contains("does not know"));
+        /* Without a Windows name, Main gives a Windows guest GMT. */
+        assertEquals("", UnattendedCheck.timeZoneProblem("Asia/Kolkata", "", "Linux"));
+        assertTrue(UnattendedCheck.timeZoneProblem("Asia/Kolkata", "", "Windows").contains("GMT"));
+        assertTrue(UnattendedCheck.timeZoneProblem("Asia/Kolkata", "", "Windows").contains("Choose Asia/Calcutta"));
+        assertEquals("Asia/Calcutta", UnattendedCheck.windowsAlias("Asia/Kolkata"));
+        assertEquals("America/Buenos_Aires", UnattendedCheck.windowsAlias("America/Argentina/Buenos_Aires"));
+        /* Same offset today but another place: not offered. */
+        assertEquals("", UnattendedCheck.windowsAlias("Mars/Olympus"));
+        assertTrue(UnattendedCheck.timeZoneProblem("", "Asia/Kolkata", "Windows").contains("More options"));
+        /* An unknown host zone is the host's business. */
+        assertEquals("", UnattendedCheck.timeZoneProblem("", "Local/Odd", "Windows"));
+    }
+
+    @Test
+    void valuesMainPutsInUnquotedCannotBreakTheScripts()
+    {
+        assertEquals("", UnattendedCheck.fullNameProblem("Ada Lovelace"));
+        assertTrue(UnattendedCheck.fullNameProblem("O'Brien").contains("quotes"));
+        assertTrue(UnattendedCheck.fullNameProblem("$(reboot)").contains("$"));
+        assertEquals("", UnattendedCheck.proxyProblem("http://user@proxy:3128"));
+        assertTrue(UnattendedCheck.proxyProblem("http://proxy 3128").contains("without spaces"));
+        assertEquals("", UnattendedCheck.commandProblem("touch /target/root/done"));
+        assertTrue(UnattendedCheck.commandProblem("a\nb").contains("one line"));
+        assertEquals(List.of(), UnattendedCheck.moreProblems("", "", "", "", "Europe/Berlin", "Linux", "", ""));
+        assertEquals(2, UnattendedCheck.moreProblems("", "en", "U", "", "", "Linux", "", "").size());
+    }
 }
