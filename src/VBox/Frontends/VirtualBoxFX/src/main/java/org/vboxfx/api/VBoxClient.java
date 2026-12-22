@@ -1805,9 +1805,9 @@ public final class VBoxClient implements AutoCloseable
     /**
      * Brings the network's loopback mappings to after, once its prefix is
      * set: Main checks each offset against it. Main takes offset 0 as
-     * removing a mapping, but leaves it where it is
-     * (NATNetwork::addLocalMapping erases an empty range); then this says so
-     * once the rest is written.
+     * removing a mapping. One without the fix in NATNetwork::addLocalMapping
+     * (it erased an empty range) leaves it where it is; then this says so once
+     * the rest is written.
      */
     private static void writeLoopbacks(INATNetwork net, List<NatNetworkInfo.Loopback> after)
     {
@@ -1834,7 +1834,7 @@ public final class VBoxClient implements AutoCloseable
                                           .filter(a -> !wanted.contains(a)).toList();
         if (!kept.isEmpty())
             failed.add("VirtualBox kept the loopback mapping" + (kept.size() == 1 ? " " : "s ")
-                       + String.join(", ", kept) + ": Main cannot remove a mapping yet.");
+                       + String.join(", ", kept) + ": this version cannot remove one.");
         if (!failed.isEmpty())
             throw new VBoxApiException(String.join(" ", failed), 0, null);
     }
@@ -2941,10 +2941,11 @@ public final class VBoxClient implements AutoCloseable
     private static String audioProfile(long hz, long channels)
     {
         /*
-         * The rate alone decides when the channels read 0: Main loads the
-         * rate from the settings file through a 32-bit store into its 16-bit
-         * field, which zeroes the bits and channels next to it, so a Low or
-         * High profile read that way after VBoxSVC restarts.
+         * The rate alone decides when the channels read 0: a Main without the
+         * fix in MachineConfigFile loads the rate from the settings file
+         * through a 32-bit store into its 16-bit field, which zeroes the bits
+         * and channels next to it, so a Low or High profile reads that way
+         * after VBoxSVC restarts.
          */
         if (hz == 8000 && (channels == 1 || channels == 0))
             return "low";
