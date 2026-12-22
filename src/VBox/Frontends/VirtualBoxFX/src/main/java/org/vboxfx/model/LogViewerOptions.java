@@ -78,6 +78,23 @@ public record LogViewerOptions(String family, String style, int points, boolean 
         return new LogViewerOptions(family, style, p, wrap, lineNumbers);
     }
 
+    /**
+     * Another font family, "" or "Monospace" for the host's fixed font. The
+     * style (Bold, Italic and the like) is the family's own name, which
+     * another family may not have, so it goes back to the regular one.
+     */
+    public LogViewerOptions withFamily(String f)
+    {
+        String family = f.equalsIgnoreCase(DEFAULT_FAMILY) ? "" : f;
+        return family.equals(this.family) ? this : new LogViewerOptions(family, "", points, wrap, lineNumbers);
+    }
+
+    /** The family to show, "Monospace" for the host's fixed font. */
+    public String shownFamily()
+    {
+        return family.isEmpty() ? DEFAULT_FAMILY : family;
+    }
+
     public LogViewerOptions withWrap(boolean on)
     {
         return new LogViewerOptions(family, style, points, on, lineNumbers);

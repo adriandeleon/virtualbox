@@ -85,7 +85,8 @@ final class ToolsWindow extends Stage
      * @param openActivity shows a machine's own VM Activity tab in the manager
      */
     ToolsWindow(Window owner, VBoxClient client, Runner managerRunner, ObservableValue<Boolean> dark,
-                ObservableList<VmItem> machines, Consumer<VmItem> openActivity)
+                ObservableList<VmItem> machines, Consumer<VmItem> openActivity,
+                ObservableValue<java.util.Map<String, String>> shortcuts)
     {
         initOwner(owner);
         /* Results also show here: the manager's Activity panel may be behind this window. */
@@ -108,6 +109,7 @@ final class ToolsWindow extends Stage
         setTitle("Tools — VirtualBoxFX");
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         media = new MediaPane(client, runner);
+        PaneKeys.install(media, shortcuts, media.keyedButtons());
         networks = new NetworksPane(client, runner);
         activity = new ActivityOverviewPane(client, machines, openActivity, this::showsActivity);
         tabs.getTabs().addAll(tab(MEDIA, Material2OutlinedMZ.STORAGE, media),

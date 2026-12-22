@@ -86,11 +86,13 @@ import org.vboxfx.api.SnapshotInfo;
 import org.vboxfx.api.VBoxApiException;
 import org.vboxfx.api.VBoxClient;
 import org.vboxfx.api.VmEvent;
+import org.vboxfx.api.UpdateCheck;
 import org.vboxfx.api.VmState;
 import org.vboxfx.api.WindowSettings;
 import org.vboxfx.model.ActivityColumn;
 import org.vboxfx.model.FolderCommand;
 import org.vboxfx.model.DetailsLayout;
+import org.vboxfx.model.DesktopShortcut;
 import org.vboxfx.model.GroupDefinitions;
 import org.vboxfx.model.GroupDefinitions.Child;
 import org.vboxfx.model.GroupMoves;
@@ -214,6 +216,7 @@ public final class ManagerView extends BorderPane
                     p -> client.editSnapshot(vm.id(), s.id(), name, description));
             }
         });
+        PaneKeys.install(snapshots, shortcuts, snapshots.keyedButtons());
 
         details = new DetailsPane(() -> client, new DetailsPane.Actions()
         {
@@ -754,6 +757,70 @@ public final class ManagerView extends BorderPane
         });
     }
 
+    /** Machine > Create Shortcut on Desktop, for each chosen machine; each says in Activity where it went. */
+    private void createShortcuts()
+    {
+        for (VmItem vm : tree.selectedMachines())
+        {
+            Operation op = operations.start("Creating a desktop shortcut for " + vm.nameProperty().get());
+            try
+            {
+                java.nio.file.Path file = writeShortcut(vm);
+                op.messageProperty().set("Created " + file + ".");
+                op.succeed();
+            }
+            catch (java.io.IOException | RuntimeException e)
+            {
+                op.fail(describe(e));
+                activityToggle.setSelected(true);
+            }
+        }
+    }
+
+    private static java.nio.file.Path writeShortcut(VmItem vm) throws java.io.IOException
+    {
+        java.nio.file.Path home = java.nio.file.Path.of(System.getProperty("user.home"));
+        java.nio.file.Path folder = DesktopShortcut.desktopFolder(System.getenv(), home, p ->
+        {
+            try
+            {
+                return java.nio.file.Files.readAllLines(p);
+            }
+            catch (java.io.IOException | RuntimeException e)
+            {
+                return null;
+            }
+        });
+        if (!java.nio.file.Files.isDirectory(folder))
+            throw new IllegalStateException("There is no desktop folder " + folder + ".");
+        String vboxHome = System.getProperty("vbox.home", "");
+        java.nio.file.Path runner = vboxHome.isEmpty() ? null
+                : DesktopShortcut.runner(java.nio.file.Path.of(vboxHome), java.nio.file.Files::isExecutable);
+        if (runner == null)
+            throw new IllegalStateException("VirtualBoxVM, which the shortcut would start, is not in " + vboxHome
+                                            + ".");
+        String name = vm.nameProperty().get();
+        java.nio.file.Path file = DesktopShortcut.target(folder, name, vm.id(), p ->
+        {
+            try
+            {
+                return java.nio.file.Files.isRegularFile(p) ? java.nio.file.Files.readString(p) : null;
+            }
+            catch (java.io.IOException | RuntimeException e)
+            {
+                /* Unreadable: not ours to overwrite. */
+                return "";
+            }
+        });
+        java.nio.file.Files.writeString(file, DesktopShortcut.entry(name, vm.id(), runner.toString()));
+        /* Desktops start an entry on the desktop only if it can be run, as Qt also sets. */
+        java.util.Set<java.nio.file.attribute.PosixFilePermission> perms =
+                new java.util.HashSet<>(java.nio.file.Files.getPosixFilePermissions(file));
+        perms.add(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE);
+        java.nio.file.Files.setPosixFilePermissions(file, perms);
+        return file;
+    }
+
     private void newVm()
     {
         if (client == null)
@@ -1256,8 +1323,13 @@ public final class ManagerView extends BorderPane
         grid.setHgap(12);
         grid.setVgap(10);
         grid.setPadding(new Insets(12, 16, 4, 16));
-        grid.addRow(0, new Label("Name"), name);
-        grid.addRow(1, new Label("Description"), description);
+        Label nameLabel = new Label("Name");
+        Label descriptionLabel = new Label("Description");
+        /* The text area would otherwise take the labels' room and leave them as "...". */
+        for (Label l : List.of(nameLabel, descriptionLabel))
+            l.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        grid.addRow(0, nameLabel, name);
+        grid.addRow(1, descriptionLabel, description);
 
         Dialog<ButtonType> dialog = new Dialog<>();
         dialog.initOwner(getScene().getWindow());
@@ -1927,6 +1999,12 @@ public final class ManagerView extends BorderPane
         showLog.setOnAction(e -> showLogs());
         Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
         MenuItem record = new MenuItem("Start Recording", Icons.of(Material2OutlinedMZ.VIDEOCAM));
+        MenuItem shortcut = new MenuItem("Create Shortcut on Desktop",
+                                         Icons.of(Material2OutlinedAL.ADD_TO_HOME_SCREEN));
+        withKeys(shortcut, "CreateVMAlias");
+        shortcut.setOnAction(e -> createShortcuts());
+        /* Qt writes .lnk files on Windows and aliases on macOS, which this does not do yet. */
+        shortcut.setVisible(DesktopShortcut.supported(System.getProperty("os.name", "")));
         Menu machine = new Menu("Machine", null,
                                 withKeys(startItem(), "StartVMNormal"),
                                 withKeys(startItems().get(0), "StartVMHeadless"),
@@ -1949,6 +2027,7 @@ public final class ManagerView extends BorderPane
                                 showLog,
                                 item("Show in File Manager", Material2OutlinedAL.FOLDER_OPEN, "ShowVMInFileManager",
                                      folderBtn),
+                                shortcut,
                                 new SeparatorMenuItem(),
                                 item("Remove…", Material2OutlinedAL.DELETE, "RemoveVM", removeBtn));
         machine.setOnShowing(e ->
@@ -1958,6 +2037,7 @@ public final class ManagerView extends BorderPane
                                   && vm.accessibleProperty().get()));
             clone.setDisable(snapshot.isDisable());
             showLog.setDisable(logMachines().isEmpty());
+            shortcut.setDisable(!tree.onlyMachines() || tree.selectedMachines().isEmpty());
             updateRecordItem(record);
             fillMoveMenu(moveTo);
         });
@@ -1997,7 +2077,11 @@ public final class ManagerView extends BorderPane
         MenuItem installation = new MenuItem("Installation Logs…", Icons.of(Material2OutlinedAL.ARTICLE));
         installation.setOnAction(e -> openInstallationLogs());
         installation.disableProperty().bind(newBtn.disableProperty());
-        Menu help = new Menu("Help", null, service, installation, new SeparatorMenuItem(), withKeys(about, "About"));
+        MenuItem update = new MenuItem("Check for Updates…", Icons.of(Material2OutlinedMZ.UPDATE));
+        update.setOnAction(e -> checkForUpdates());
+        update.disableProperty().bind(newBtn.disableProperty());
+        Menu help = new Menu("Help", null, service, installation, new SeparatorMenuItem(), withKeys(update, "Update"),
+                             withKeys(about, "About"));
 
         MenuBar bar = new MenuBar(file, machine, groupMenu, toolsMenu, view, help);
         bar.getStyleClass().add("app-menu-bar");
@@ -2043,7 +2127,8 @@ public final class ManagerView extends BorderPane
         {
             if (tools != null)
                 tools.close();
-            tools = new ToolsWindow(owner, client, this::runTool, darkProperty(), model.items(), this::showActivity);
+            tools = new ToolsWindow(owner, client, this::runTool, darkProperty(), model.items(), this::showActivity,
+                                    shortcuts);
         }
         ToolsWindow window = tools;
         return window.showTab(tab).thenApply(v -> window);
@@ -2128,6 +2213,51 @@ public final class ManagerView extends BorderPane
     {
         return List.of(item("Start Headless", Material2OutlinedMZ.VISIBILITY_OFF, null, headlessBtn),
                        item("Start Detachable", Material2OutlinedMZ.OPEN_IN_NEW, null, detachableBtn));
+    }
+
+    /** Help > Check for Updates: the check runs in Activity, and its answer comes in a dialog, as in Qt. */
+    private void checkForUpdates()
+    {
+        if (client == null)
+            return;
+        run("Checking for a new version of VirtualBox", null, p -> client.checkForUpdates(p))
+                .thenAccept(r -> Platform.runLater(() -> showUpdate(r)));
+    }
+
+    private void showUpdate(UpdateCheck r)
+    {
+        Alert a = new Alert(Alert.AlertType.INFORMATION);
+        a.initOwner(getScene().getWindow());
+        a.setTitle("Check for Updates");
+        if (!r.available())
+        {
+            a.setHeaderText(r.state().equals("NotAvailable") ? "Nothing to update" : "No answer");
+            a.setContentText(r.state().equals("NotAvailable")
+                             ? "You are already running the most recent version of VirtualBox."
+                             : "The update server's answer could not be read (" + r.state() + ").");
+            a.showAndWait();
+            return;
+        }
+        a.setHeaderText("New version found");
+        a.setGraphic(dialogIcon(Material2OutlinedMZ.UPDATE, Styles.ACCENT));
+        Label text = new Label("VirtualBox " + r.version() + " has been released. You can download it here:");
+        text.setWrapText(true);
+        javafx.scene.control.Hyperlink link = new javafx.scene.control.Hyperlink(r.downloadUrl());
+        link.setOnAction(e ->
+        {
+            try
+            {
+                new ProcessBuilder(FolderCommand.forUrl(System.getProperty("os.name", ""), r.downloadUrl()))
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            }
+            catch (java.io.IOException ex)
+            {
+                operations.start("Opening " + r.downloadUrl()).fail(describe(ex));
+            }
+        });
+        a.getDialogPane().setContent(new VBox(6, text, link));
+        a.showAndWait();
     }
 
     private void showAbout()

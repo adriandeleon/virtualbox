@@ -618,7 +618,8 @@ public final class DevCapture
                             new MachineSettings.PortForward("web", "TCP", "127.0.0.1", 8080, "", 80));
         Dialog<?> d = window.networks().natDialog(
                 new NatNetworkInfo("Lab", "10.0.2.0/24", "10.0.2.1", true, true, true, "fd17:625c:f037:2::/64", true,
-                                   rules, List.of()), java.util.Set.of(), false);
+                                   rules, List.of(), List.of(new NatNetworkInfo.Loopback("127.0.0.1", 2))),
+                java.util.Set.of(), false);
         d.getDialogPane().lookupAll(".tab-pane").stream().findFirst()
          .ifPresent(t -> ((javafx.scene.control.TabPane) t).getSelectionModel().select(1));
         return d;

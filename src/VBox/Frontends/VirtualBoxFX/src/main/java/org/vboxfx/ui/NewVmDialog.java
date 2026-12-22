@@ -98,6 +98,9 @@ final class NewVmDialog extends Dialog<NewVmSpec>
     private final TextField postInstall = new TextField();
     private final CheckBox minimal = new CheckBox("Minimal installation");
     private final CheckBox avoidUpdates = new CheckBox("No updates from the network");
+    /* Windows Setup's language, of those on the ISO; none picked keeps the ISO's first. */
+    private final ComboBox<String> language = new ComboBox<>();
+    private final TextField kernelParameters = new TextField();
     /* The answers on one tab and these on another: shown together they are taller than some screens. */
     private final Tab more = new Tab("More options");
     /** The host's values, which VirtualBox uses when a field is left empty. */
@@ -272,13 +275,15 @@ final class NewVmDialog extends Dialog<NewVmSpec>
             problems.addAll(UnattendedCheck.moreProblems(fullName.getText().strip(), locale.getText().strip(),
                                                          country.getText().strip(), zone(), HOST_ZONE, familyId,
                                                          proxy.getText().strip(), postInstall.getText().strip()));
+            if (!kernelParameters.isDisabled())
+                problems.addAll(UnattendedCheck.kernelParametersProblem(kernelParameters.getText().strip()));
             return problems.isEmpty() ? "" : problems.getFirst();
         }, name.textProperty(), folder.textProperty(), iso.textProperty(), detected, unattended.selectedProperty(),
            user.textProperty(), password.textProperty(), repeat.textProperty(), hostname.textProperty(),
            domain.textProperty(), productKey.textProperty(), installAdditions.selectedProperty(),
            additionsIso.textProperty(), type.valueProperty(), fullName.textProperty(), locale.textProperty(),
            country.textProperty(), timeZone.getEditor().textProperty(), timeZone.valueProperty(),
-           proxy.textProperty(), postInstall.textProperty()));
+           proxy.textProperty(), postInstall.textProperty(), kernelParameters.textProperty()));
         BooleanBinding invalid = name.textProperty().isEmpty().or(problem.textProperty().isNotEmpty())
                                      .or(type.valueProperty().isNull());
         getDialogPane().lookupButton(create).disableProperty().bind(invalid);
@@ -395,8 +400,17 @@ final class NewVmDialog extends Dialog<NewVmSpec>
         ToolsWindow.row(g, row++, "Time zone", timeZone);
         ToolsWindow.row(g, row++, "Proxy", proxy);
         ToolsWindow.row(g, row++, "Run at the end", postInstall);
+        ToolsWindow.row(g, row++, "Language", language);
+        ToolsWindow.row(g, row++, "Kernel parameters", kernelParameters);
         ToolsWindow.row(g, row++, "", minimal);
         ToolsWindow.row(g, row, "", avoidUpdates);
+        language.setMaxWidth(Double.MAX_VALUE);
+        /* Only Windows Setup's answer file names a language, and there it must be one the ISO has. */
+        language.disableProperty().bind(Bindings.createBooleanBinding(
+                () -> !windows() || language.getItems().size() < 2, type.valueProperty(), language.getItems()));
+        kernelParameters.disableProperty().bind(Bindings.createBooleanBinding(
+                () -> type.getValue() == null || !type.getValue().familyId().equals("Linux"), type.valueProperty()));
+        kernelParameters.setPromptText("None added, or such as nomodeset");
         fullName.promptTextProperty().bind(Bindings.createStringBinding(
                 () -> user.getText().isEmpty() ? "The user name" : user.getText(), user.textProperty()));
         locale.setPromptText(HOST_LOCALE.isEmpty() ? "en_US" : HOST_LOCALE);
@@ -424,7 +438,17 @@ final class NewVmDialog extends Dialog<NewVmSpec>
                                        + "Linux, Fedora and Debian)"));
         avoidUpdates.setTooltip(new Tooltip("Installs the packages on the ISO only, where the installer can (Debian "
                                             + "and Oracle Linux)"));
+        language.setTooltip(new Tooltip("The language Windows is installed in, of those on the ISO; none chosen "
+                                        + "keeps the ISO's first. Other guests take the locale."));
+        kernelParameters.setTooltip(new Tooltip("Added to VirtualBox's own parameters on the installer's boot "
+                                                + "menu (Debian, Ubuntu, Red Hat and the like); they apply to the "
+                                                + "installer only"));
         return g;
+    }
+
+    private boolean windows()
+    {
+        return type.getValue() != null && type.getValue().familyId().toLowerCase().contains("windows");
     }
 
     /** The time zone typed or picked; an editable list's value lags its editor until Enter. */
@@ -487,6 +511,11 @@ final class NewVmDialog extends Dialog<NewVmSpec>
             installAdditions.setSelected(READABLE.test(info.defaultAdditionsIso()));
         }
         edition.getItems().setAll(info.imageNames());
+        List<String> languages = info.osLanguages().isBlank() ? List.of()
+                                                              : List.of(info.osLanguages().strip().split("\\s+"));
+        language.getItems().setAll(languages);
+        language.setValue(null);
+        language.setPromptText(languages.isEmpty() ? "The ISO's" : "The ISO's: " + languages.getFirst());
         /* IUnattended's default image is index 1. */
         int first = info.imageIndices().indexOf(1L);
         if (!edition.getItems().isEmpty())
@@ -520,7 +549,9 @@ final class NewVmDialog extends Dialog<NewVmSpec>
                                   installAdditions.isSelected(), additionsIso.getText().trim(), index,
                                   headless.isSelected(), fullName.getText().strip(), locale.getText().strip(),
                                   country.getText().strip(), canonicalZone(zone()), proxy.getText().strip(),
-                                  postInstall.getText().strip(), minimal.isSelected(), avoidUpdates.isSelected());
+                                  postInstall.getText().strip(), minimal.isSelected(), avoidUpdates.isSelected(),
+                                  language.isDisabled() || language.getValue() == null ? "" : language.getValue(),
+                                  kernelParameters.isDisabled() ? "" : kernelParameters.getText().strip());
     }
 
     /** The zone as VirtualBox spells it (its lookup ignores capitals; the answer files take the name as given). */

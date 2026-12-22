@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Set;
 
 import org.vboxfx.api.MachineSettings;
+import org.vboxfx.api.NatNetworkInfo;
 
 /**
  * Checks for the Tools window's dialogs: new, copied and resized media, NAT
@@ -270,6 +271,54 @@ public final class ToolsCheck
                       + (r.hostIp().isBlank() ? "" : " on " + r.hostIp().strip()) + ".");
         }
         return p;
+    }
+
+    /**
+     * A NAT network's loopback mappings, as Main and the NAT service take
+     * them (NATNetwork::addLocalMapping, VBoxNetSlirpNAT::initIPv4LoopbackMap):
+     * each a 127.x.y.z address, once, at an offset inside the network that
+     * is not the network's own address, its gateway (1), its DNS address (3)
+     * or its broadcast address, and no two at one offset. cidr is the
+     * network's IPv4 prefix; the offsets are checked only when it is valid.
+     */
+    public static List<String> natLoopbacks(List<NatNetworkInfo.Loopback> loopbacks, String cidr)
+    {
+        List<String> p = new ArrayList<>();
+        String[] net = cidr.strip().split("/", -1);
+        long netIp = net.length == 2 ? ipv4(net[0]) : -1;
+        int bits = net.length == 2 ? intOr(net[1], -1) : -1;
+        long size = netIp >= 0 && bits >= 8 && bits <= 30 ? 1L << (32 - bits) : -1;
+        Set<String> addresses = new HashSet<>();
+        Set<Integer> offsets = new HashSet<>();
+        for (NatNetworkInfo.Loopback l : loopbacks)
+        {
+            long a = ipv4(l.address());
+            String where = "Loopback " + l.address().strip() + ": ";
+            if (a < 0 || a >>> 24 != 127)
+                p.add(where + "the host address must be a loopback one, such as 127.0.0.1 or 127.0.1.1.");
+            else if (!addresses.add(text(a)))
+                p.add("Two loopback mappings are for " + text(a) + ".");
+            if (l.offset() == 1 || l.offset() == 3)
+                p.add(where + "offset " + l.offset() + " is the network's "
+                      + (l.offset() == 1 ? "gateway" : "DNS address") + "; use 2 or 4 and up.");
+            else if (l.offset() < 1 || size > 0 && l.offset() >= size - 1)
+                p.add(where + "the offset must give an address inside the network"
+                      + (size > 0 ? ", from 2 to " + (size - 2) + "." : "."));
+            else if (!offsets.add(l.offset()))
+                p.add("Two loopback mappings use offset " + l.offset() + ".");
+        }
+        return p;
+    }
+
+    /** The address offset steps into the network of cidr, such as 10.0.2.2 for 2; "" if cidr is not valid. */
+    public static String natAddress(String cidr, int offset)
+    {
+        String[] net = cidr.strip().split("/", -1);
+        long netIp = net.length == 2 ? ipv4(net[0]) : -1;
+        int bits = net.length == 2 ? intOr(net[1], -1) : -1;
+        if (netIp < 0 || bits < 8 || bits > 30 || offset < 0 || offset >= 1L << (32 - bits))
+            return "";
+        return text((netIp & mask(bits)) + offset);
     }
 
     /** The 16 bytes of a literal IPv6 address, or null; never looks a name up. */

@@ -119,6 +119,7 @@ final class MediaPane extends ToolsWindow.ToolPane
     private final Button compactBtn = button("Compact…", Material2OutlinedMZ.UNFOLD_LESS, this::compact);
     private final Button releaseBtn = button("Release…", Material2OutlinedAL.LINK_OFF, this::release);
     private final Button removeBtn = button("Remove…", Material2OutlinedAL.DELETE, this::remove);
+    private final Button refreshBtn;
 
     MediaPane(VBoxClient client, ToolsWindow.Runner runner)
     {
@@ -148,7 +149,7 @@ final class MediaPane extends ToolsWindow.ToolPane
             kind = (Kind) now.getUserData();
             show(null);
         });
-        Button refreshBtn = button(null, Material2OutlinedMZ.REFRESH, this::refresh);
+        refreshBtn = button(null, Material2OutlinedMZ.REFRESH, this::refresh);
         refreshBtn.getStyleClass().add(Styles.BUTTON_ICON);
         refreshBtn.setTooltip(new Tooltip("Read the list again"));
         HBox kindRow = new HBox(kindBox);
@@ -704,5 +705,13 @@ final class MediaPane extends ToolsWindow.ToolPane
         c.setPrefWidth(width);
         c.setCellValueFactory(cd -> new ReadOnlyStringWrapper(value.apply(cd.getValue().getValue())));
         return c;
+    }
+
+    /** The buttons Qt's Media Manager keys work, by action ID, for PaneKeys. */
+    java.util.Map<String, Button> keyedButtons()
+    {
+        return java.util.Map.of("AddMedium", addBtn, "CreateMedium", createBtn, "CopyMedium", copyBtn,
+                                "MoveMedium", moveBtn, "RemoveMedium", removeBtn, "ReleaseMedium", releaseBtn,
+                                "RefreshMedia", refreshBtn);
     }
 }

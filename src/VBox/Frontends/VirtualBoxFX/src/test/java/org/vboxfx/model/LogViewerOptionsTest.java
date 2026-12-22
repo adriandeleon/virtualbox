@@ -57,4 +57,19 @@ class LogViewerOptionsTest
         assertEquals(44, LogViewerOptions.DEFAULT.withPoints(100).shownPoints());
         assertEquals(LogViewerOptions.DEFAULT, LogViewerOptions.reset());
     }
+
+    @Test
+    void anotherFamilyDropsTheStyle()
+    {
+        LogViewerOptions o = LogViewerOptions.parse("DejaVu Sans Mono,Bold,12");
+        LogViewerOptions f = o.withFamily("Liberation Mono");
+        assertEquals("Liberation Mono,noFontStyleName,12", f.format());
+        assertEquals("Liberation Mono", f.shownFamily());
+        /* Monospace is the host's fixed font, stored as Qt stores it. */
+        LogViewerOptions m = f.withFamily("Monospace");
+        assertEquals("", m.family());
+        assertEquals("Monospace", m.shownFamily());
+        assertEquals("Monospace,noFontStyleName,12", m.format());
+        assertEquals(m, m.withFamily("monospace"));
+    }
 }

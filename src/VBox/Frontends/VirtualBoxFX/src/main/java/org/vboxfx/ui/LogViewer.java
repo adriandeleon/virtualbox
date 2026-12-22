@@ -35,13 +35,16 @@ import javafx.scene.control.CustomMenuItem;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
+import javafx.scene.control.Menu;
 import javafx.scene.control.MenuButton;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.RadioMenuItem;
 import javafx.scene.control.SelectionMode;
 import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.Spinner;
 import javafx.scene.control.TextInputControl;
 import javafx.scene.control.ToggleButton;
+import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.Tooltip;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
@@ -820,6 +823,8 @@ final class LogViewer extends Stage
         HBox sizeRow = new HBox(8, sizeLabel, size, SettingsDialog.muted("pt"));
         sizeRow.setAlignment(Pos.CENTER_LEFT);
         CustomMenuItem sizeItem = new CustomMenuItem(sizeRow, false);
+        /* A submenu: a list's own popup inside the menu would close the menu. */
+        Menu font = new Menu("Font");
         MenuItem reset = new MenuItem("Reset to Defaults");
         wrap.setOnAction(e -> options.set(options.get().withWrap(wrap.isSelected())));
         numbers.setOnAction(e -> options.set(options.get().withLineNumbers(numbers.isSelected())));
@@ -835,10 +840,24 @@ final class LogViewer extends Stage
             wrap.setSelected(now.wrap());
             numbers.setSelected(now.lineNumbers());
             size.getValueFactory().setValue(now.shownPoints());
+            List<String> families = new ArrayList<>(List.of("Monospace"));
+            families.addAll(monospacedFamilies());
+            /* A family Qt stored that this host lacks is shown too, as the one chosen. */
+            if (!families.contains(now.shownFamily()))
+                families.add(1, now.shownFamily());
+            ToggleGroup group = new ToggleGroup();
+            font.getItems().setAll(families.stream().map(f ->
+            {
+                RadioMenuItem item = new RadioMenuItem(f);
+                item.setToggleGroup(group);
+                item.setSelected(f.equals(now.shownFamily()));
+                item.setOnAction(a -> options.set(options.get().withFamily(f)));
+                return (MenuItem) item;
+            }).toList());
         });
-        viewMenu.setTooltip(new Tooltip("Text size, wrapping and line numbers, for every log window (Ctrl+plus and "
-                                        + "Ctrl+minus for the size)"));
-        viewMenu.getItems().setAll(wrap, numbers, sizeItem, new SeparatorMenuItem(), reset);
+        viewMenu.setTooltip(new Tooltip("Font, text size, wrapping and line numbers, for every log window "
+                                        + "(Ctrl+plus and Ctrl+minus for the size)"));
+        viewMenu.getItems().setAll(wrap, numbers, font, sizeItem, new SeparatorMenuItem(), reset);
     }
 
     /**
@@ -859,6 +878,41 @@ final class LogViewer extends Stage
                                                          + "-fx-cell-size: %dpx;", family, o.shownPoints(), line);
         view.pseudoClassStateChanged(WRAP, o.wrap());
         view.refresh();
+    }
+
+    private static List<String> monospaced;
+
+    /**
+     * The host's font families whose narrow and wide letters are as wide,
+     * which suits a log: the choice Qt's font dialog offers as fixed fonts.
+     * Measured once, as the list of families does not change while running.
+     */
+    private static List<String> monospacedFamilies()
+    {
+        if (monospaced == null)
+        {
+            List<String> out = new ArrayList<>();
+            for (String f : javafx.scene.text.Font.getFamilies())
+            {
+                javafx.scene.text.Font font = javafx.scene.text.Font.font(f, 12);
+                /* JavaFX falls back to its default font for a family it cannot load. */
+                if (!font.getFamily().equals(f))
+                    continue;
+                double narrow = width("iiiiiiiiii", font);
+                double wide = width("MMMMMMMMMM", font);
+                if (narrow > 0 && Math.abs(narrow - wide) < 0.5)
+                    out.add(f);
+            }
+            monospaced = List.copyOf(out);
+        }
+        return monospaced;
+    }
+
+    private static double width(String text, javafx.scene.text.Font font)
+    {
+        javafx.scene.text.Text t = new javafx.scene.text.Text(text);
+        t.setFont(font);
+        return t.getLayoutBounds().getWidth();
     }
 
     /** 0..size-1 without a list of boxed numbers. */

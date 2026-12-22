@@ -47,9 +47,13 @@ public record WindowSettings(Map<String, String> values)
     private static final String MOUSE_CAPTURE = "GUI/MouseCapturePolicy";
     private static final String DEFAULT_CLOSE = "GUI/DefaultCloseAction";
     private static final String RESTRICTED_CLOSE = "GUI/RestrictedCloseActions";
+    private static final String CLOSE_HOOK = "GUI/CloseActionHook";
+    private static final String GURU = "GUI/GuruMeditationHandler";
 
     /** The mouse capture policies, by their names in the extra data (MouseCapturePolicy). */
     public static final List<String> MOUSE_CAPTURE_POLICIES = List.of("Default", "HostComboOnly", "Disabled");
+    /** What the window does on a guru meditation (GuruMeditationHandlerType): ask, power off, or nothing. */
+    public static final List<String> GURU_HANDLERS = List.of("Default", "PowerOff", "Ignore");
     /**
      * The close actions (MachineCloseAction), in the close dialog's order.
      * PowerOffRestoringSnapshot is Power Off with the current snapshot
@@ -178,7 +182,7 @@ public record WindowSettings(Map<String, String> values)
                                                     HIDDEN_MENUS, STATUS_BAR, HIDDEN_INDICATORS, INDICATOR_ORDER,
                                                     MINI_TOOLBAR, MINI_TOOLBAR_PLACE, SCALE_FACTOR, AUTORESIZE,
                                                     AUTOMOUNT, SCALING, MOUSE_CAPTURE, DEFAULT_CLOSE,
-                                                    RESTRICTED_CLOSE));
+                                                    RESTRICTED_CLOSE, CLOSE_HOOK, GURU));
         for (Menu m : Menu.values())
             keys.add(m.key);
         KEYS = List.copyOf(keys);
@@ -442,6 +446,33 @@ public record WindowSettings(Map<String, String> values)
         return with(RESTRICTED_CLOSE, String.join(",", out));
     }
 
+    /**
+     * A program the window runs, with the machine's UUID as its one
+     * argument, in place of the close dialog and the default close action
+     * (UIMachineWindow::closeEvent); "" for none. Qt starts it as it is
+     * named, with no shell, and closes nothing itself.
+     */
+    public String closeHook()
+    {
+        return value(CLOSE_HOOK);
+    }
+
+    public WindowSettings withCloseHook(String program)
+    {
+        return program.equals(closeHook()) ? this : with(CLOSE_HOOK, program);
+    }
+
+    /** One of GURU_HANDLERS; Default (ask) for anything else, as in Qt. */
+    public String guruHandler()
+    {
+        return GURU_HANDLERS.stream().filter(h -> h.equalsIgnoreCase(value(GURU))).findFirst().orElse("Default");
+    }
+
+    public WindowSettings withGuruHandler(String handler)
+    {
+        return handler.equals(guruHandler()) ? this : with(GURU, handler.equals("Default") ? "" : handler);
+    }
+
     /** What to write to turn before into this: values by key, "" to remove one. */
     public Map<String, String> changesFrom(WindowSettings before)
     {
@@ -454,7 +485,8 @@ public record WindowSettings(Map<String, String> values)
 
     /**
      * A value that means the default, for a machine whose key cannot just be
-     * removed because the global extra data says something else.
+     * removed because the global extra data says something else; null when
+     * there is none: Qt would run any close hook it is given.
      */
     public static String explicitDefault(String key)
     {
@@ -465,7 +497,8 @@ public record WindowSettings(Map<String, String> values)
             case MINI_TOOLBAR_PLACE -> "Bottom";
             case SCALE_FACTOR -> "1";
             case SCALING -> "None";
-            case MOUSE_CAPTURE -> "Default";
+            case MOUSE_CAPTURE, GURU -> "Default";
+            case CLOSE_HOOK -> null;
             /* Any word that is not an action: Qt then asks. */
             case DEFAULT_CLOSE -> "Ask";
             default -> ","; /* A list of nothing. */

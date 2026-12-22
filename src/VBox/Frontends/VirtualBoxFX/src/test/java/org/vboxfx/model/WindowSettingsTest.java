@@ -140,6 +140,9 @@ class WindowSettingsTest
     {
         for (String key : WindowSettings.KEYS)
         {
+            /* The close hook has none (closeHookAndGuruHandler). */
+            if (WindowSettings.explicitDefault(key) == null)
+                continue;
             WindowSettings w = of(key, WindowSettings.explicitDefault(key));
             assertEquals(DEFAULT.visualState(), w.visualState(), key);
             assertTrue(w.menuBar() && w.statusBar() && w.miniToolbar() && !w.miniToolbarAtTop(), key);
@@ -153,6 +156,7 @@ class WindowSettingsTest
             assertEquals("Default", w.mouseCapture(), key);
             assertEquals("", w.defaultCloseAction(), key);
             assertTrue(WindowSettings.CLOSE_ACTIONS.stream().allMatch(w::isCloseOffered), key);
+            assertEquals("Default", w.guruHandler(), key);
         }
     }
 
@@ -230,5 +234,24 @@ class WindowSettingsTest
         assertTrue(SettingsCheck.windowProblems(none.withCloseOffered("PowerOff", true)).isEmpty());
         WindowSettings hidden = DEFAULT.withDefaultCloseAction("Shutdown").withCloseOffered("Shutdown", false);
         assertEquals(1, SettingsCheck.windowProblems(hidden).size());
+    }
+
+    @Test
+    void closeHookAndGuruHandler()
+    {
+        WindowSettings w = WindowSettings.DEFAULT;
+        assertEquals("", w.closeHook());
+        assertEquals("Default", w.guruHandler());
+        WindowSettings c = w.withCloseHook("/usr/local/bin/vm-close").withGuruHandler("PowerOff");
+        assertEquals(Map.of("GUI/CloseActionHook", "/usr/local/bin/vm-close", "GUI/GuruMeditationHandler",
+                            "PowerOff"), c.changesFrom(w));
+        /* Qt reads the handler without regard to case, and anything else as Default. */
+        assertEquals("Ignore", new WindowSettings(Map.of("GUI/GuruMeditationHandler", "ignore")).guruHandler());
+        assertEquals("Default", new WindowSettings(Map.of("GUI/GuruMeditationHandler", "Reboot")).guruHandler());
+        assertEquals(Map.of("GUI/CloseActionHook", "", "GUI/GuruMeditationHandler", ""),
+                     w.changesFrom(c));
+        assertEquals("Default", WindowSettings.explicitDefault("GUI/GuruMeditationHandler"));
+        /* Qt would run any hook it is given, so a machine cannot say "none" over a global one. */
+        assertEquals(null, WindowSettings.explicitDefault("GUI/CloseActionHook"));
     }
 }

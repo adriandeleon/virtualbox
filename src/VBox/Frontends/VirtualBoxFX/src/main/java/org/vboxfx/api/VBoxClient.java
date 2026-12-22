@@ -993,6 +993,13 @@ public final class VBoxClient implements AutoCloseable
             {
                 String key = e.getKey(), value = e.getValue();
                 boolean global = value.isEmpty() && !nonNull(vbox.getExtraData(key)).isEmpty();
+                if (global && WindowSettings.explicitDefault(key) == null)
+                {
+                    /* Only the close hook has no such value. */
+                    failed.add("The global extra data runs a close hook for every machine; one machine cannot run "
+                               + "none.");
+                    continue;
+                }
                 sm.setExtraData(key, global ? WindowSettings.explicitDefault(key) : value);
             }
         }
@@ -1717,7 +1724,8 @@ public final class VBoxClient implements AutoCloseable
                                                            Objects.requireNonNullElse(n.getIPv6Prefix(), ""),
                                                            n.getAdvertiseDefaultIPv6RouteEnabled(),
                                                            natRules(n.getPortForwardRules4()),
-                                                           natRules(n.getPortForwardRules6())))
+                                                           natRules(n.getPortForwardRules6()),
+                                                           loopbacks(n)))
                               .sorted(Comparator.comparing(NatNetworkInfo::name, String.CASE_INSENSITIVE_ORDER))
                               .toList());
     }
@@ -1781,8 +1789,52 @@ public final class VBoxClient implements AutoCloseable
             writeNatRules(net, true, natRules(net.getPortForwardRules6()), n.rules6());
             if (n.enabled() != net.getEnabled())
                 net.setEnabled(n.enabled());
+            /* Last, as it may report what Main did not take once all else is written. */
+            writeLoopbacks(net, n.loopbacks());
             return null;
         });
+    }
+
+    private static List<NatNetworkInfo.Loopback> loopbacks(INATNetwork n)
+    {
+        return n.getLocalMappings().stream().map(NatNetworkInfo.Loopback::parse).filter(Objects::nonNull).toList();
+    }
+
+    /**
+     * Brings the network's loopback mappings to after, once its prefix is
+     * set: Main checks each offset against it. Main takes offset 0 as
+     * removing a mapping, but leaves it where it is
+     * (NATNetwork::addLocalMapping erases an empty range); then this says so
+     * once the rest is written.
+     */
+    private static void writeLoopbacks(INATNetwork net, List<NatNetworkInfo.Loopback> after)
+    {
+        List<NatNetworkInfo.Loopback> before = loopbacks(net);
+        Set<String> wanted = Set.copyOf(after.stream().map(NatNetworkInfo.Loopback::address).toList());
+        List<String> failed = new ArrayList<>();
+        for (NatNetworkInfo.Loopback l : before)
+            if (!wanted.contains(l.address()))
+                net.addLocalMapping(l.address(), 0);
+        for (NatNetworkInfo.Loopback l : after)
+            if (!before.contains(l))
+            {
+                try
+                {
+                    net.addLocalMapping(l.address(), l.offset());
+                }
+                catch (RuntimeException e)
+                {
+                    /* Main says no more than "invalid argument". */
+                    failed.add("Main refused the loopback mapping " + l.address() + " at offset " + l.offset() + ".");
+                }
+            }
+        List<String> kept = loopbacks(net).stream().map(NatNetworkInfo.Loopback::address)
+                                          .filter(a -> !wanted.contains(a)).toList();
+        if (!kept.isEmpty())
+            failed.add("VirtualBox kept the loopback mapping" + (kept.size() == 1 ? " " : "s ")
+                       + String.join(", ", kept) + ": Main cannot remove a mapping yet.");
+        if (!failed.isEmpty())
+            throw new VBoxApiException(String.join(" ", failed), 0, null);
     }
 
     private static void writeNatRules(INATNetwork net, boolean ipv6, List<MachineSettings.PortForward> before,
@@ -1963,38 +2015,34 @@ public final class VBoxClient implements AutoCloseable
         return call(() ->
         {
             UnattendedSpec un = spec.unattended();
+            String parameters = "";
+            if (!un.kernelParameters().isBlank())
+            {
+                /*
+                 * Main's parameters replace its own, which it works out in
+                 * prepare(), after which they cannot be set: a first
+                 * installer reads them, and the real one gets them with the
+                 * extra ones.
+                 */
+                IUnattended probe = vbox.createUnattendedInstaller();
+                try
+                {
+                    configureUnattended(probe, id, spec);
+                    probe.prepare();
+                    parameters = UnattendedSpec.installParameters(
+                            nonNull(probe.getExtraInstallKernelParameters()), un.kernelParameters());
+                }
+                finally
+                {
+                    safeRun(probe::done);
+                }
+            }
             IUnattended u = vbox.createUnattendedInstaller();
             try
             {
-                u.setIsoPath(spec.isoPath());
-                detectIsoOS(u);
-                u.setMachine(vbox.findMachine(id));
-                u.setUser(un.user());
-                u.setUserPassword(un.password());
-                u.setHostname(un.hostname());
-                if (!un.productKey().isBlank())
-                    u.setProductKey(un.productKey());
-                u.setInstallGuestAdditions(un.installAdditions());
-                if (un.installAdditions())
-                    u.setAdditionsIsoPath(un.additionsIso());
-                if (un.imageIndex() > 0)
-                    u.setImageIndex(un.imageIndex());
-                /* "" keeps Main's default: the host's locale, country and time zone. */
-                if (!un.fullName().isEmpty())
-                    u.setFullUserName(un.fullName());
-                if (!un.locale().isEmpty())
-                    u.setLocale(un.locale());
-                if (!un.country().isEmpty())
-                    u.setCountry(un.country());
-                if (!un.timeZone().isEmpty())
-                    u.setTimeZone(un.timeZone());
-                if (!un.proxy().isEmpty())
-                    u.setProxy(un.proxy());
-                if (!un.postInstallCommand().isEmpty())
-                    u.setPostInstallCommand(un.postInstallCommand());
-                if (un.minimal())
-                    u.setPackageSelectionAdjustments("minimal");
-                u.setAvoidUpdatesOverNetwork(un.avoidUpdates());
+                configureUnattended(u, id, spec);
+                if (!parameters.isEmpty())
+                    u.setExtraInstallKernelParameters(parameters);
                 u.prepare();
                 u.constructMedia();
                 u.reconfigureVM();
@@ -2005,6 +2053,43 @@ public final class VBoxClient implements AutoCloseable
             }
             return (Void) null;
         });
+    }
+
+    /** Everything of spec on u before prepare(). */
+    private void configureUnattended(IUnattended u, String id, NewVmSpec spec)
+    {
+        UnattendedSpec un = spec.unattended();
+        u.setIsoPath(spec.isoPath());
+        detectIsoOS(u);
+        u.setMachine(vbox.findMachine(id));
+        u.setUser(un.user());
+        u.setUserPassword(un.password());
+        u.setHostname(un.hostname());
+        if (!un.productKey().isBlank())
+            u.setProductKey(un.productKey());
+        u.setInstallGuestAdditions(un.installAdditions());
+        if (un.installAdditions())
+            u.setAdditionsIsoPath(un.additionsIso());
+        if (un.imageIndex() > 0)
+            u.setImageIndex(un.imageIndex());
+        /* "" keeps Main's default: the host's locale, country and time zone. */
+        if (!un.fullName().isEmpty())
+            u.setFullUserName(un.fullName());
+        if (!un.locale().isEmpty())
+            u.setLocale(un.locale());
+        if (!un.country().isEmpty())
+            u.setCountry(un.country());
+        if (!un.timeZone().isEmpty())
+            u.setTimeZone(un.timeZone());
+        if (!un.proxy().isEmpty())
+            u.setProxy(un.proxy());
+        if (!un.postInstallCommand().isEmpty())
+            u.setPostInstallCommand(un.postInstallCommand());
+        if (un.minimal())
+            u.setPackageSelectionAdjustments("minimal");
+        u.setAvoidUpdatesOverNetwork(un.avoidUpdates());
+        if (!un.language().isEmpty())
+            u.setLanguage(un.language());
     }
 
     /**
@@ -2067,6 +2152,22 @@ public final class VBoxClient implements AutoCloseable
     /* ------------------------------------------------------------------ */
     /* Preferences, logs, groups                                          */
     /* ------------------------------------------------------------------ */
+
+    /**
+     * Help > Check for Updates: asks the host update agent now, as the Qt
+     * GUI's UINotificationProgressNewVersionChecker does, over the proxy and
+     * channel of the preferences. It fails in a build without the agent.
+     */
+    public CompletableFuture<UpdateCheck> checkForUpdates(DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IUpdateAgent ua = vbox.getHost().getUpdateHost();
+            return track(ua.checkFor(), percent, () -> {})
+                    .thenCompose(v -> call(() -> new UpdateCheck(ua.getState().name(), nonNull(ua.getVersion()),
+                                                                 nonNull(ua.getDownloadUrl()))));
+        }).thenCompose(f -> f);
+    }
 
     /** The global preferences: system properties, the host update agent, and the Qt GUI's extradata. */
     public CompletableFuture<GlobalPreferences> preferences()

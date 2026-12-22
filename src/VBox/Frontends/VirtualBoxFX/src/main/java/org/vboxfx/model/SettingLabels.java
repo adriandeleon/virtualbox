@@ -72,6 +72,11 @@ public final class SettingLabels
                                                                   "PowerOffRestoringSnapshot",
                                                                   "Power off and restore the current snapshot");
 
+    /** What the window does on a guru meditation, GUI/GuruMeditationHandler. */
+    public static final Map<String, String> GURU_HANDLER = labels("Default", "Asks whether to power off",
+                                                                  "PowerOff", "Powers the machine off",
+                                                                  "Ignore", "Nothing");
+
     private SettingLabels() {}
 
     /** The name of value in labels, or value itself. */

@@ -10,6 +10,7 @@ import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.geometry.Insets;
 import javafx.scene.Node;
+import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.ContextMenu;
@@ -21,12 +22,14 @@ import javafx.scene.control.SeparatorMenuItem;
 import javafx.scene.control.Spinner;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
+import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.DataFormat;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 
 import org.kordamp.ikonli.Ikon;
@@ -180,6 +183,51 @@ final class WindowPage extends VBox
                                             (w, on) -> w.withCloseOffered(a, on)));
         offered.setPadding(new Insets(0, 0, 0, 26));
 
+        TextField hook = new TextField(settings.closeHook());
+        hook.setPromptText("Nothing: the close dialog or action above");
+        HBox.setHgrow(hook, Priority.ALWAYS);
+        refreshers.add(() -> hook.setText(value().closeHook()));
+        hook.textProperty().addListener((o, was, now) ->
+        {
+            if (!now.strip().equals(value().closeHook()))
+                change(w -> w.withCloseHook(now.strip()));
+        });
+        Button browse = new Button("Choose…");
+        browse.setOnAction(e ->
+        {
+            javafx.stage.FileChooser chooser = new javafx.stage.FileChooser();
+            chooser.setTitle("Program to Run on Closing");
+            java.io.File f = chooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
+            if (f != null)
+                hook.setText(f.getAbsolutePath());
+        });
+        Label hookNote = note("");
+        Runnable showHook = () ->
+        {
+            String h = hook.getText().strip();
+            hookNote.setText(h.isEmpty() ? "The window then runs this program with the machine's UUID, in place of "
+                                           + "the close dialog, and closes nothing itself."
+                                         : runnable(h) ? "Runs " + h + " <machine UUID>, in place of the close "
+                                                         + "dialog; the program has to close or stop the machine."
+                                                       : "There is no program " + h + " on this host; closing the "
+                                                         + "window would then do nothing.");
+        };
+        hook.textProperty().addListener((o, a, b) -> showHook.run());
+        showHook.run();
+        HBox hookRow = new HBox(8, new Label("On closing, run"), hook, browse);
+        hookRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+
+        ComboBox<String> guru = SettingsDialog.choice(WindowSettings.GURU_HANDLERS, SettingLabels.GURU_HANDLER,
+                                                      settings.guruHandler());
+        refreshers.add(() -> guru.setValue(value().guruHandler()));
+        guru.valueProperty().addListener((o, was, now) ->
+        {
+            if (now != null)
+                change(w -> w.withGuruHandler(now));
+        });
+        HBox guruRow = new HBox(14, new Label("On a guru meditation, the window"), guru);
+        guruRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+
         VBox box = new VBox(10, scaleRow, indent(note(scaleNote)), resize,
                             indent(note("As View > Adjust Window Size and Auto-resize Guest Display; it needs the "
                                         + "Guest Additions.")),
@@ -193,7 +241,11 @@ final class WindowPage extends VBox
                                         + "off.")),
                             new Label("The close dialog offers"), offered,
                             indent(note("Continue in the background only shows for a machine started detachable; "
-                                        + "restoring the snapshot only with Power off and a snapshot to restore.")));
+                                        + "restoring the snapshot only with Power off and a snapshot to restore.")),
+                            hookRow, indent(hookNote),
+                            guruRow,
+                            indent(note("A guru meditation is the machine stopping on an error it cannot go on "
+                                        + "from; the window first saves a screenshot to the log folder.")));
         box.setPadding(new Insets(12, 0, 0, 0));
         return box;
     }
@@ -209,6 +261,22 @@ final class WindowPage extends VBox
         scroll.setFitToWidth(true);
         scroll.getStyleClass().add("edge-to-edge");
         return scroll;
+    }
+
+    /**
+     * Whether Qt's QProcess::startDetached would find program: a file that
+     * can be run, named with its path or found on PATH.
+     */
+    static boolean runnable(String program)
+    {
+        java.io.File f = new java.io.File(program);
+        if (program.contains(java.io.File.separator))
+            return f.isFile() && f.canExecute();
+        String path = System.getenv("PATH");
+        for (String dir : (path == null ? "" : path).split(java.io.File.pathSeparator))
+            if (!dir.isEmpty() && new java.io.File(dir, program).canExecute())
+                return true;
+        return false;
     }
 
     private static Node indent(Node n)

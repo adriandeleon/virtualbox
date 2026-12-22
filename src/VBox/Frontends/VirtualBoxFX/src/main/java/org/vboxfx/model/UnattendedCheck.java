@@ -317,4 +317,21 @@ public final class UnattendedCheck
                 out.add(p);
         return out;
     }
+
+    /**
+     * Extra kernel parameters for the installer. Main writes them as they
+     * are into the ISO's isolinux and GRUB menus, where GRUB would take a
+     * ";" as the end of the command, "$" and quotes for its own, and a line
+     * break as the next line.
+     */
+    public static List<String> kernelParametersProblem(String parameters)
+    {
+        if (parameters.contains("\n") || parameters.contains("\r"))
+            return List.of("Write the kernel parameters on one line.");
+        for (String c : List.of(";", "$", "`", "\\", "\"", "'", "{", "}", "#"))
+            if (parameters.contains(c))
+                return List.of("The kernel parameters cannot contain \"" + c + "\": they go into the boot menus "
+                               + "as they are.");
+        return List.of();
+    }
 }

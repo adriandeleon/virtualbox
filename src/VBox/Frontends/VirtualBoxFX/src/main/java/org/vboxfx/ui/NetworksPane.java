@@ -181,8 +181,9 @@ final class NetworksPane extends ToolsWindow.ToolPane
     /**
      * The Create and Edit NAT Network form, as Qt's network manager has it:
      * the addresses and IPv6 on one tab, the IPv4 and IPv6 port-forwarding
-     * rules on the other. On a NAT network every rule names the guest's
-     * address, as machines share the network.
+     * rules on the next. On a NAT network every rule names the guest's
+     * address, as machines share the network. A third tab has the loopback
+     * mappings, which Qt does not show.
      */
     Dialog<NatNetworkInfo> natDialog(NatNetworkInfo start, Set<String> otherNames, boolean create)
     {
@@ -232,7 +233,11 @@ final class NetworksPane extends ToolsWindow.ToolPane
                                                      "An empty host IP listens on every host address.", "Any",
                                                      "Required, such as fd17:625c:f037:2::5")));
         families.setPadding(new Insets(8, 0, 0, 0));
-        TabPane tabs = new TabPane(tab("General", general), tab("Port Forwarding", families));
+        ObservableList<NatNetworkInfo.Loopback> loopbacks = FXCollections.observableArrayList(start.loopbacks());
+        VBox loopbackBox = LoopbackEditor.editor(loopbacks, this::window, cidr.textProperty());
+        loopbackBox.setPadding(new Insets(14, 4, 4, 4));
+        TabPane tabs = new TabPane(tab("General", general), tab("Port Forwarding", families),
+                                   tab("Loopback", loopbackBox));
         /* As wide as the wider tab (the rules), so the dialog does not cut it off when that tab is chosen. */
         tabs.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         GridPane g = ToolsWindow.grid();
@@ -247,6 +252,7 @@ final class NetworksPane extends ToolsWindow.ToolPane
                                         p.addAll(ToolsCheck.natIPv6Prefix(prefix.getText()));
                                     p.addAll(ToolsCheck.natRules(rules4, false, cidr.getText()));
                                     p.addAll(ToolsCheck.natRules(rules6, true, cidr.getText()));
+                                    p.addAll(ToolsCheck.natLoopbacks(loopbacks, cidr.getText()));
                                     return p;
                                 },
                                 () -> new NatNetworkInfo(name.getText().strip(), cidr.getText().strip(),
@@ -254,9 +260,9 @@ final class NetworksPane extends ToolsWindow.ToolPane
                                                          ipv6.isSelected(),
                                                          ipv6.isSelected() ? prefix.getText().strip()
                                                                            : start.ipv6Prefix(),
-                                                         route.isSelected(), rules4, rules6),
+                                                         route.isSelected(), rules4, rules6, loopbacks),
                                 name.textProperty(), cidr.textProperty(), ipv6.selectedProperty(),
-                                prefix.textProperty(), rules4, rules6);
+                                prefix.textProperty(), rules4, rules6, loopbacks);
     }
 
     private static Tab tab(String title, Node content)

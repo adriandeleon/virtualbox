@@ -8,6 +8,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.vboxfx.api.MachineSettings.PortForward;
+import org.vboxfx.api.NatNetworkInfo.Loopback;
 
 class ToolsCheckTest
 {
@@ -175,5 +176,33 @@ class ToolsCheckTest
                              "IPv6 rule \"v6\": the guest IP must be an IPv6 address."),
                      ToolsCheck.natRules(List.of(new PortForward("v6", "TCP", "", 0, "10.0.2.15", 22)), true,
                                          "bad"));
+    }
+
+    @Test
+    void loopbackMappings()
+    {
+        String cidr = "10.0.2.0/24";
+        assertEquals(List.of(), ToolsCheck.natLoopbacks(List.of(new Loopback("127.0.0.1", 2),
+                                                                new Loopback("127.0.1.1", 4)), cidr));
+        assertEquals("10.0.2.2", ToolsCheck.natAddress(cidr, 2));
+        assertEquals("10.0.2.254", ToolsCheck.natAddress(cidr, 254));
+        assertEquals("", ToolsCheck.natAddress("10.0.2.0", 2));
+        List<String> p = ToolsCheck.natLoopbacks(List.of(new Loopback("10.0.0.1", 4),
+                                                         new Loopback("127.0.0.2", 1),
+                                                         new Loopback("127.0.0.3", 3),
+                                                         new Loopback("127.0.0.4", 255),
+                                                         new Loopback("127.0.0.5", 5),
+                                                         new Loopback("127.0.0.5", 6),
+                                                         new Loopback("127.0.0.7", 6)), cidr);
+        assertEquals(List.of("Loopback 10.0.0.1: the host address must be a loopback one, such as 127.0.0.1 or "
+                             + "127.0.1.1.",
+                             "Loopback 127.0.0.2: offset 1 is the network's gateway; use 2 or 4 and up.",
+                             "Loopback 127.0.0.3: offset 3 is the network's DNS address; use 2 or 4 and up.",
+                             "Loopback 127.0.0.4: the offset must give an address inside the network, from 2 to 254.",
+                             "Two loopback mappings are for 127.0.0.5.",
+                             "Two loopback mappings use offset 6."), p);
+        /* Main's own form of a mapping. */
+        assertEquals(new Loopback("127.0.1.1", 4), Loopback.parse("127.0.1.1=4"));
+        assertEquals(null, Loopback.parse("127.0.1.1"));
     }
 }

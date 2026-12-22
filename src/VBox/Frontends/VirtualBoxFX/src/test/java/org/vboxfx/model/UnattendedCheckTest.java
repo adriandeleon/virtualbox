@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.vboxfx.api.UnattendedSpec;
 
 class UnattendedCheckTest
 {
@@ -136,5 +137,21 @@ class UnattendedCheckTest
         assertTrue(UnattendedCheck.commandProblem("a\nb").contains("one line"));
         assertEquals(List.of(), UnattendedCheck.moreProblems("", "", "", "", "Europe/Berlin", "Linux", "", ""));
         assertEquals(2, UnattendedCheck.moreProblems("", "en", "U", "", "", "Linux", "", "").size());
+    }
+
+    @Test
+    void kernelParameters()
+    {
+        /* Debian's end in "--": the extra ones go before, for the installer only. */
+        assertEquals(" auto=true priority=critical quiet nomodeset console=ttyS0 --",
+                     UnattendedSpec.installParameters(" auto=true priority=critical quiet --",
+                                                      " nomodeset console=ttyS0 "));
+        assertEquals(" ks=cdrom:/ks.cfg nomodeset", UnattendedSpec.installParameters(" ks=cdrom:/ks.cfg ", "nomodeset"));
+        assertEquals(" ks=cdrom:/ks.cfg ", UnattendedSpec.installParameters(" ks=cdrom:/ks.cfg ", "  "));
+        assertEquals(List.of(), UnattendedCheck.kernelParametersProblem("nomodeset console=ttyS0,115200n8"));
+        assertEquals(List.of("Write the kernel parameters on one line."),
+                     UnattendedCheck.kernelParametersProblem("a\nb"));
+        assertEquals(List.of("The kernel parameters cannot contain \";\": they go into the boot menus as they are."),
+                     UnattendedCheck.kernelParametersProblem("quiet; reboot"));
     }
 }
