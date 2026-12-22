@@ -203,6 +203,11 @@
  */
 #define VMSVGA_IS_VALID_FIFO_REG(a_iIndex, a_offFifoMin) ( ((a_iIndex) + 1) * sizeof(uint32_t) <= (a_offFifoMin) )
 
+/** How long the FIFO thread polls the host GPU for pending guest fences before it goes to sleep. */
+#define VMSVGA_FENCE_POLL_NS            UINT64_C(200000)
+/** How long to wait for the host GPU to reach all guest fences when the FIFO thread is about to stop. */
+#define VMSVGA_FENCE_DRAIN_TIMEOUT_MS   2000
+
 
 /*********************************************************************************************************************************
 *   Global Variables                                                                                                             *
@@ -4030,6 +4035,120 @@ static void vmsvgaR3UpdateFence(PVGASTATE pThis, PVGASTATECC pThisCC, uint32_t u
 }
 
 
+/** Signals the guest fences which have been reached by the host GPU.
+ *
+ * @param pDevIns     The device instance.
+ * @param pThis       The shared VGA/VMSVGA state.
+ * @param pThisCC     The VGA/VMSVGA state for the current context.
+ * @param fForce      Signal all fences, even if the host GPU has not reached them.
+ * @return true if there are fences which the host GPU has not reached yet.
+ * @thread FIFO
+ */
+static bool vmsvgaR3FenceProcessPending(PPDMDEVINS pDevIns, PVGASTATE pThis, PVGASTATECC pThisCC, bool fForce)
+{
+# ifdef VBOX_WITH_VMSVGA3D
+    for (;;)
+    {
+        uint32_t u32FenceId = 0;
+        int const rc = vmsvga3dGpuFencePoll(pThisCC, fForce, &u32FenceId);
+        if (rc != VINF_SUCCESS)
+            return rc == VINF_TRY_AGAIN;
+
+        uint32_t u32IrqStatus = 0;
+        vmsvgaR3UpdateFence(pThis, pThisCC, u32FenceId, &u32IrqStatus);
+        if (u32IrqStatus)
+            vmsvgaR3CmdBufRaiseIRQ(pDevIns, pThis, u32IrqStatus);
+    }
+# else
+    RT_NOREF(pDevIns, pThis, pThisCC, fForce);
+    return false;
+# endif
+}
+
+
+/** Waits until the host GPU reaches all guest fences and signals them.
+ *
+ * The wait is limited, because a host GPU driver might never complete the commands which were submitted by the guest.
+ * The remaining fences are signalled anyway after that.
+ *
+ * @param pDevIns     The device instance.
+ * @param pThis       The shared VGA/VMSVGA state.
+ * @param pThisCC     The VGA/VMSVGA state for the current context.
+ * @thread FIFO
+ */
+static void vmsvgaR3FenceDrain(PPDMDEVINS pDevIns, PVGASTATE pThis, PVGASTATECC pThisCC)
+{
+    uint64_t const msStart = RTTimeMilliTS();
+    while (vmsvgaR3FenceProcessPending(pDevIns, pThis, pThisCC, /*fForce=*/ false))
+    {
+        if (RTTimeMilliTS() - msStart >= VMSVGA_FENCE_DRAIN_TIMEOUT_MS)
+        {
+            LogRelMax(8, ("VMSVGA: The host GPU has not completed guest commands in %u ms\n", VMSVGA_FENCE_DRAIN_TIMEOUT_MS));
+            vmsvgaR3FenceProcessPending(pDevIns, pThis, pThisCC, /*fForce=*/ true);
+            break;
+        }
+        RTThreadSleep(1);
+    }
+}
+
+
+/** Checks for the pending guest fences before the FIFO thread goes to sleep.
+ *
+ * The guest is often waiting for the last fence, which is usually reached soon. So poll it for a short time.
+ *
+ * @param pDevIns     The device instance.
+ * @param pThis       The shared VGA/VMSVGA state.
+ * @param pThisCC     The VGA/VMSVGA state for the current context.
+ * @return true if there are pending fences, i.e. the FIFO thread must not sleep for long.
+ * @thread FIFO
+ */
+static bool vmsvgaR3FencePollBeforeSleep(PPDMDEVINS pDevIns, PVGASTATE pThis, PVGASTATECC pThisCC)
+{
+    if (!vmsvgaR3FenceProcessPending(pDevIns, pThis, pThisCC, /*fForce=*/ false))
+        return false;
+
+    uint64_t const nsStart = RTTimeNanoTS();
+    do
+    {
+        if (vmsvgaR3CmdBufHasWork(pThisCC))
+            return true;
+        RTThreadYield();
+        if (!vmsvgaR3FenceProcessPending(pDevIns, pThis, pThisCC, /*fForce=*/ false))
+            return false;
+    } while (RTTimeNanoTS() - nsStart < VMSVGA_FENCE_POLL_NS);
+    return true;
+}
+
+
+/** Processes a fence which has been submitted by the guest.
+ *
+ * The guest assumes that everything which was submitted before the fence, including queries, is completed when the fence
+ * is signalled. So the fence is signalled when the host GPU reaches it.
+ *
+ * @param pDevIns       The device instance.
+ * @param pThis         The shared VGA/VMSVGA state.
+ * @param pThisCC       The VGA/VMSVGA state for the current context.
+ * @param u32FenceId    The fence.
+ * @param pu32IrqStatus Where to store SVGA_IRQFLAG_ if the fence is signalled immediately.
+ * @thread FIFO
+ */
+static void vmsvgaR3FenceSubmit(PPDMDEVINS pDevIns, PVGASTATE pThis, PVGASTATECC pThisCC, uint32_t u32FenceId,
+                                uint32_t *pu32IrqStatus)
+{
+# ifdef VBOX_WITH_VMSVGA3D
+    int rc = vmsvga3dGpuFenceInsert(pThisCC, u32FenceId);
+    if (RT_SUCCESS(rc))
+        return;
+
+    /* Fences must be signalled in order. */
+    vmsvgaR3FenceDrain(pDevIns, pThis, pThisCC);
+# else
+    RT_NOREF(pDevIns);
+# endif
+    vmsvgaR3UpdateFence(pThis, pThisCC, u32FenceId, pu32IrqStatus);
+}
+
+
 #ifdef VMSVGA_CMD_STATS
 static struct
 {
@@ -4282,7 +4401,7 @@ static SVGACBStatus vmsvgaR3CmdBufProcessCommands(PPDMDEVINS pDevIns, PVGASTATE 
                 STAM_REL_COUNTER_INC(&pSvgaR3State->StatR3CmdFence);
                 Log(("SVGA_CMD_FENCE %#x\n", pCmd->fence));
 
-                vmsvgaR3UpdateFence(pThis, pThisCC, pCmd->fence, pu32IrqStatus);
+                vmsvgaR3FenceSubmit(pDevIns, pThis, pThisCC, pCmd->fence, pu32IrqStatus);
                 break;
             }
 
@@ -4628,6 +4747,7 @@ static void vmsvgaR3CmdBufProcessBuffers(PPDMDEVINS pDevIns, PVGASTATE pThis, PV
 #ifdef VBOX_WITH_VMSVGA3D
         vmsvga3dProcessPendingTasks(pThis, pThisCC);
 #endif
+        vmsvgaR3FenceProcessPending(pDevIns, pThis, pThisCC, /*fForce=*/ false);
 
         /* See if there is a submitted buffer. */
         PVMSVGACMDBUF pCmdBuf = NULL;
@@ -4704,7 +4824,7 @@ static void vmsvgaR3CmdBufProcessBuffers(PPDMDEVINS pDevIns, PVGASTATE pThis, PV
             {
                 uint32_t const SubmissionFenceId = RT_LO_U32(pCmdBuf->hdr.id);
                 if (SubmissionFenceId)
-                    vmsvgaR3UpdateFence(pThis, pThisCC, SubmissionFenceId, &u32IrqStatus);
+                    vmsvgaR3FenceSubmit(pDevIns, pThis, pThisCC, SubmissionFenceId, &u32IrqStatus);
             }
         }
 
@@ -5343,6 +5463,12 @@ static void vmsvgaR3FifoHandleExtCmd(PPDMDEVINS pDevIns, PVGASTATE pThis, PVGAST
             Log(("vmsvgaR3FifoLoop: reset the fifo thread.\n"));
             Assert(pThisCC->svga.pvFIFOExtCmdParam == NULL);
 
+# ifdef VBOX_WITH_VMSVGA3D
+            /* Forget pending fences, the guest is not interested in them anymore. */
+            for (uint32_t u32FenceId = 0; vmsvga3dGpuFencePoll(pThisCC, /*fForce=*/ true, &u32FenceId) == VINF_SUCCESS;)
+            { /* nothing */ }
+
+# endif
             vmsvgaR3ResetScreens(pThis, pThisCC);
 # ifdef VBOX_WITH_VMSVGA3D
             /* The 3d subsystem must be reset from the fifo thread. */
@@ -6050,6 +6176,10 @@ static DECLCALLBACK(int) vmsvgaR3FifoLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
         /* First check any pending actions. */
         vmsvgaR3FifoPendingActions(pDevIns, pThis, pThisCC);
 
+        /* The host GPU does not wake up this thread, so check often if there are pending fences.
+         * This must be done before checking for work, because the guest might submit commands in the meantime. */
+        bool const fPendingFences = vmsvgaR3FencePollBeforeSleep(pDevIns, pThis, pThisCC);
+
         /*
          * Unless there's already work pending, go to sleep for a short while.
          * (See polling/sleep interval config above.)
@@ -6059,7 +6189,9 @@ static DECLCALLBACK(int) vmsvgaR3FifoLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
         {
             ASMAtomicWriteBool(&pThis->svga.fFIFOThreadSleeping, true);
             Assert(pThis->cMilliesRefreshInterval > 0);
-            if (cMsSleep < pThis->cMilliesRefreshInterval)
+            if (fPendingFences)
+                rc = PDMDevHlpSUPSemEventWaitNoResume(pDevIns, pThis->svga.hFIFORequestSem, 1 /*ms*/);
+            else if (cMsSleep < pThis->cMilliesRefreshInterval)
                 rc = PDMDevHlpSUPSemEventWaitNoResume(pDevIns, pThis->svga.hFIFORequestSem, cMsSleep);
             else
             {
@@ -6092,7 +6224,8 @@ static DECLCALLBACK(int) vmsvgaR3FifoLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
         {
             if (!vmsvgaR3FifoHasWork(pThisCC, pThis->svga.uLastCursorUpdateCount))
             {
-                cMsSleep = RT_MIN(cMsSleep + cMsIncSleep, cMsMaxSleep);
+                if (!fPendingFences)
+                    cMsSleep = RT_MIN(cMsSleep + cMsIncSleep, cMsMaxSleep);
                 continue;
             }
             STAM_REL_COUNTER_INC(&pSVGAState->StatFifoTodoTimeout);
@@ -6243,27 +6376,8 @@ static DECLCALLBACK(int) vmsvgaR3FifoLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
                 SVGAFifoCmdFence *pCmdFence;
                 VMSVGAFIFO_GET_CMD_BUFFER_BREAK(pCmdFence, SVGAFifoCmdFence, sizeof(*pCmdFence));
                 STAM_REL_COUNTER_INC(&pSVGAState->StatR3CmdFence);
-                if (VMSVGA_IS_VALID_FIFO_REG(SVGA_FIFO_FENCE, offFifoMin))
-                {
-                    Log(("vmsvgaR3FifoLoop: SVGA_CMD_FENCE %#x\n", pCmdFence->fence));
-                    pFIFO[SVGA_FIFO_FENCE] = pCmdFence->fence;
-
-                    if (pThis->svga.u32IrqMask & SVGA_IRQFLAG_ANY_FENCE)
-                    {
-                        Log(("vmsvgaR3FifoLoop: any fence irq\n"));
-                        u32IrqStatus |= SVGA_IRQFLAG_ANY_FENCE;
-                    }
-                    else
-                    if (    VMSVGA_IS_VALID_FIFO_REG(SVGA_FIFO_FENCE_GOAL, offFifoMin)
-                        &&  (pThis->svga.u32IrqMask & SVGA_IRQFLAG_FENCE_GOAL)
-                        &&  pFIFO[SVGA_FIFO_FENCE_GOAL] == pCmdFence->fence)
-                    {
-                        Log(("vmsvgaR3FifoLoop: fence goal reached irq (fence=%#x)\n", pCmdFence->fence));
-                        u32IrqStatus |= SVGA_IRQFLAG_FENCE_GOAL;
-                    }
-                }
-                else
-                    Log(("SVGA_CMD_FENCE is bogus when offFifoMin is %#x!\n", offFifoMin));
+                Log(("vmsvgaR3FifoLoop: SVGA_CMD_FENCE %#x\n", pCmdFence->fence));
+                vmsvgaR3FenceSubmit(pDevIns, pThis, pThisCC, pCmdFence->fence, &u32IrqStatus);
                 break;
             }
 
@@ -6579,6 +6693,11 @@ static DECLCALLBACK(int) vmsvgaR3FifoLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
     }
 
     /*
+     * The VM is being suspended or powered off. Pending fences are not a part of the saved state.
+     */
+    vmsvgaR3FenceDrain(pDevIns, pThis, pThisCC);
+
+    /*
      * Free the bounce buffer. (There are no returns above!)
      */
     RTMemFree(pbBounceBuf);
@@ -6651,13 +6770,18 @@ static DECLCALLBACK(int) vmsvgaR3CmdBufLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThre
         /* First check any pending actions. */
         vmsvgaR3FifoPendingActions(pDevIns, pThis, pThisCC);
 
+        /* The host GPU does not wake up this thread, so check often if there are pending fences. */
+        bool const fPendingFences = vmsvgaR3FencePollBeforeSleep(pDevIns, pThis, pThisCC);
+
         /*
          * Unless there's already work pending, go to sleep for a short while.
          * (See polling/sleep interval config above.)
          */
         ASMAtomicWriteBool(&pThis->svga.fFIFOThreadSleeping, true);
         Assert(pThis->cMilliesRefreshInterval > 0);
-        if (cMsSleep < pThis->cMilliesRefreshInterval)
+        if (fPendingFences)
+            rc = PDMDevHlpSUPSemEventWaitNoResume(pDevIns, pThis->svga.hFIFORequestSem, 1 /*ms*/);
+        else if (cMsSleep < pThis->cMilliesRefreshInterval)
             rc = PDMDevHlpSUPSemEventWaitNoResume(pDevIns, pThis->svga.hFIFORequestSem, cMsSleep);
         else
         {
@@ -6713,6 +6837,11 @@ static DECLCALLBACK(int) vmsvgaR3CmdBufLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThre
          */
         vmsvgaR3CmdBufProcessBuffers(pDevIns, pThis, pThisCC, pThread);
     }
+
+    /*
+     * The VM is being suspended or powered off. Pending fences are not a part of the saved state.
+     */
+    vmsvgaR3FenceDrain(pDevIns, pThis, pThisCC);
 
     return VINF_SUCCESS;
 }

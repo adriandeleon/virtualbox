@@ -154,6 +154,8 @@ int vmsvga3dScreenUpdateFromSurface(PVGASTATE pThis, PVGASTATECC pThisCC, VMSVGA
 int vmsvga3dScreenUpdateFromScreenTarget(PVGASTATE pThis, PVGASTATECC pThisCC, VMSVGASCREENOBJECT *pDstScreen, SVGA3dRect const &rect,
                                          SVGA3dSurfaceImageId const &srcImage);
 void vmsvga3dProcessPendingTasks(PVGASTATE pThis, PVGASTATECC pThisCC);
+int vmsvga3dGpuFenceInsert(PVGASTATECC pThisCC, uint32_t u32FenceId);
+int vmsvga3dGpuFencePoll(PVGASTATECC pThisCC, bool fForce, uint32_t *pu32FenceId);
 
 int vmsvga3dCreateOutputTarget(PVGASTATE pThis, PVGASTATECC pThisCC, VMSVGAOUTPUTTARGET *pOutputTarget);
 void vmsvga3dDestroyOutputTarget(PVGASTATECC pThisCC, VMSVGAOUTPUTTARGET *pOutputTarget);
@@ -437,6 +439,10 @@ typedef struct
     DECLCALLBACKMEMBER(int, pfnCreateOutputTarget,        (PVGASTATE pThis, PVGASTATECC pThisCC, VMSVGAOUTPUTTARGET *pOutputTarget));
     /* Optional method that is called to destroy a output target (3D backend specific part). */
     DECLCALLBACKMEMBER(void, pfnDestroyOutputTarget,      (PVGASTATECC pThisCC, VMSVGAOUTPUTTARGET *pOutputTarget));
+    /* Optional methods for guest fences which must not be signalled before the host GPU has completed the preceding commands.
+     * Either both or none of them must be implemented. See vmsvga3dGpuFenceInsert and vmsvga3dGpuFencePoll. */
+    DECLCALLBACKMEMBER(int, pfnGpuFenceInsert,            (PVGASTATECC pThisCC, uint32_t u32FenceId));
+    DECLCALLBACKMEMBER(int, pfnGpuFencePoll,              (PVGASTATECC pThisCC, bool fForce, uint32_t *pu32FenceId));
 } VMSVGA3DBACKENDFUNCS3D;
 
 /* VGPU9 3D */
