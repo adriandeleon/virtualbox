@@ -1846,7 +1846,11 @@ typedef struct NVME
      * @{ */
     /** Interrupt mask. */
     volatile uint32_t               u32IntrMask;
-    uint32_t                        u32Alignment1;
+    /** Whether the enabled controller holds its own reference in cActivities.
+     * Only changed by register writes and the PDM callbacks, which don't run
+     * concurrently. */
+    bool volatile                   fCtrlActivityRef;
+    bool                            afAlignment1[3];
     /** Interrupt vectors states. */
     NVMEINTRVEC                     aIntrVecs[NVME_INTR_VEC_MAX];
     /** @} */
@@ -1984,7 +1988,10 @@ typedef struct NVMER3
     /** Indicates that PDMDevHlpAsyncNotificationCompleted should be called when
      * a submission queue is entering the idle state. */
     bool volatile                   fSignalIdle;
-    bool                            afAlignment5[7];
+    /** Set when the controller's own activity reference was dropped by a suspend,
+     * so that the resume can take it again. */
+    bool                            fCtrlActivityRefSuspended;
+    bool                            afAlignment5[6];
     /** @} */
 } NVMER3;
 
@@ -2393,6 +2400,71 @@ static void nvmeStateSetFatalError(PNVME pThis)
 }
 
 /**
+ * Takes the reference the enabled controller holds in the activity counter,
+ * unless it holds it already.
+ *
+ * @param   pThis     The NVMe controller shared instance data.
+ */
+static void nvmeCtrlActivityRefTake(PNVME pThis)
+{
+    if (!ASMAtomicXchgBool(&pThis->fCtrlActivityRef, true))
+        ASMAtomicIncU32(&pThis->cActivities);
+}
+
+/**
+ * Drops the reference the enabled controller holds in the activity counter.
+ *
+ * The controller can end up in the fault state with or without it, so this
+ * must never decrement the counter if the reference isn't held.
+ *
+ * @returns true if the reference was held and is dropped now, false if not.
+ * @param   pThis     The NVMe controller shared instance data.
+ */
+static bool nvmeCtrlActivityRefDrop(PNVME pThis)
+{
+    if (ASMAtomicXchgBool(&pThis->fCtrlActivityRef, false))
+    {
+        ASMAtomicDecU32(&pThis->cActivities);
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Checks whether a doorbell write is to be ignored because the controller is
+ * disabled or being disabled.
+ *
+ * Writes racing a disable are expected from a guest driver which is shutting the
+ * controller down, so they must not put the controller into the fault state.
+ *
+ * @returns true if the doorbell write is to be ignored.
+ * @param   pThis     The NVMe controller shared instance data.
+ */
+DECLINLINE(bool) nvmeIsDoorbellIgnored(PNVME pThis)
+{
+    NVMESTATE const enmState = (NVMESTATE)ASMAtomicReadU32((volatile uint32_t *)&pThis->enmState);
+    return enmState == NVMESTATE_INIT
+        || enmState == NVMESTATE_QUIESCING
+        || enmState == NVMESTATE_RESETTING;
+}
+
+#ifdef IN_RING3
+/**
+ * Finishes the controller reset that a disable started, when the last request
+ * and worker activity ended after the disable.
+ *
+ * @param   pDevIns     The device instance.
+ * @param   pThis       The NVMe controller shared instance data.
+ */
+static void nvmeR3CtrlResetIfQuiesced(PPDMDEVINS pDevIns, PNVME pThis)
+{
+    if (   pThis->enmState == NVMESTATE_QUIESCING
+        && ASMAtomicReadU32(&pThis->cActivities) == 0)
+        nvmeR3CtrlReset(pDevIns, pThis, PDMDEVINS_2_DATA_CC(pDevIns, PNVMECC));
+}
+#endif
+
+/**
  * Read the capability (CAP) register.
  */
 static VBOXSTRICTRC HcCap_r(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iReg, uint64_t *pu64Value)
@@ -2549,6 +2621,23 @@ static VBOXSTRICTRC HcCtrlCfg_w(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iReg, 
 
     NVMESTATE enmStateOld = (NVMESTATE)ASMAtomicReadU32((volatile uint32_t *)&pThis->enmState);
 
+    /*
+     * When the guest enables the controller again without waiting for CSTS.RDY
+     * to clear after the disable, finish the reset first if nothing is active
+     * anymore.
+     */
+    if (   u64Value & NVME_CC_EN
+        && enmStateOld == NVMESTATE_QUIESCING
+        && ASMAtomicReadU32(&pThis->cActivities) == 0)
+    {
+#ifndef IN_RING3
+        return VINF_IOM_R3_MMIO_WRITE;
+#else
+        nvmeR3CtrlResetIfQuiesced(pDevIns, pThis);
+        enmStateOld = (NVMESTATE)ASMAtomicReadU32((volatile uint32_t *)&pThis->enmState);
+#endif
+    }
+
     if (   u64Value & NVME_CC_EN
         && enmStateOld == NVMESTATE_INIT)
     {
@@ -2566,13 +2655,14 @@ static VBOXSTRICTRC HcCtrlCfg_w(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iReg, 
             bool fXchg = false;
             ASMAtomicCmpXchgSize(&pThis->enmState, NVMESTATE_READY, enmStateOld, fXchg);
             Assert(fXchg);
-            ASMAtomicIncU32(&pThis->cActivities);
+            nvmeCtrlActivityRefTake(pThis);
         }
     }
     else if (   !(u64Value & NVME_CC_EN)
              && (   enmStateOld == NVMESTATE_READY
                  || enmStateOld == NVMESTATE_PAUSED
-                 || enmStateOld == NVMESTATE_SHUTDOWN_COMPLETE))
+                 || enmStateOld == NVMESTATE_SHUTDOWN_COMPLETE
+                 || enmStateOld == NVMESTATE_FAULT))
     {
 #ifndef IN_RING3
         return VINF_IOM_R3_MMIO_WRITE;
@@ -2580,21 +2670,18 @@ static VBOXSTRICTRC HcCtrlCfg_w(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iReg, 
         /* Disable processing. */
         bool fXchg = false;
         ASMAtomicCmpXchgSize(&pThis->enmState, NVMESTATE_QUIESCING, enmStateOld, fXchg);
+        RT_NOREF(fXchg); /* A worker may have set the fault state meanwhile, the guest then disables again. */
+
         /*
          * If there is no outstanding request waiting for completion or an active thread
-         * we can reset the controller state now.
+         * we can reset the controller state now.  Otherwise the reset is finished by the
+         * guest's next read of CSTS or write of CC after the activity ended.
          *
-         * When a shutdown processing completed in the previous state there shouldn't be
-         * any activity.
+         * A disable is also how the guest recovers from the fault state, which the
+         * controller can have entered with or without its activity reference.
          */
-        uint32_t cActivitiesNew = 0;
-        if (enmStateOld != NVMESTATE_SHUTDOWN_COMPLETE)
-            cActivitiesNew = ASMAtomicDecU32(&pThis->cActivities);
-        else
-            Assert(pThis->cActivities == 0);
-
-        if (!cActivitiesNew)
-            nvmeR3CtrlReset(pDevIns, pThis, PDMDEVINS_2_DATA_CC(pDevIns, PNVMECC));
+        nvmeCtrlActivityRefDrop(pThis);
+        nvmeR3CtrlResetIfQuiesced(pDevIns, pThis);
 #endif
     }
 
@@ -2616,7 +2703,8 @@ static VBOXSTRICTRC HcCtrlCfg_w(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iReg, 
              * If there is no activity on the controller except than ours we can mark the shutdown
              * as complete.
              */
-            cActivities = ASMAtomicDecU32(&pThis->cActivities);
+            nvmeCtrlActivityRefDrop(pThis);
+            cActivities = ASMAtomicReadU32(&pThis->cActivities);
         }
 
         if (!cActivities)
@@ -2633,6 +2721,21 @@ static VBOXSTRICTRC HcCtrlSts_r(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iReg, 
 {
     RT_NOREF(pDevIns, iReg);
 
+    /*
+     * Guests poll CSTS.RDY after disabling the controller, so this is where a reset
+     * which had to wait for outstanding requests gets finished.
+     */
+    if (   pThis->enmState == NVMESTATE_QUIESCING
+        && ASMAtomicReadU32(&pThis->cActivities) == 0)
+    {
+#ifndef IN_RING3
+        *pu64Value = 0;
+        return VINF_IOM_R3_MMIO_READ;
+#else
+        nvmeR3CtrlResetIfQuiesced(pDevIns, pThis);
+#endif
+    }
+
     uint32_t u32Val;
     switch (pThis->enmState)
     {
@@ -2640,6 +2743,9 @@ static VBOXSTRICTRC HcCtrlSts_r(PPDMDEVINS pDevIns, PNVME pThis, uint32_t iReg, 
             u32Val = NVME_CSTS_PP | NVME_CSTS_RDY | NVME_CSTS_SHST_SET(NVME_CSTS_SHST_NORMAL);
             break;
         case NVMESTATE_QUIESCING:
+            /* RDY only clears once the reset is done, the guest must not set up the controller before. */
+            u32Val = NVME_CSTS_PP | NVME_CSTS_RDY | NVME_CSTS_SHST_SET(NVME_CSTS_SHST_NORMAL);
+            break;
         case NVMESTATE_RESETTING:
         case NVMESTATE_INIT:
             u32Val = NVME_CSTS_PP | NVME_CSTS_SHST_SET(NVME_CSTS_SHST_NORMAL);
@@ -2707,8 +2813,8 @@ static VBOXSTRICTRC HcAdmQueueAttr_r(PPDMDEVINS pDevIns, PNVME pThis, uint32_t i
     PNVMEQUEUESUBM pAdmQueueSubm = &pThis->aQueuesSubm[NVME_ADM_QUEUE_ID];
     PNVMEQUEUECOMP pAdmQueueComp = &pThis->aQueuesComp[NVME_ADM_QUEUE_ID];
 
-    *pu64Value =  NVME_AQA_ACQS_SET(pAdmQueueSubm->Hdr.cEntries - 1)  /* 0's based value */
-                | NVME_AQA_ASQS_SET(pAdmQueueComp->Hdr.cEntries - 1); /* 0's based value */
+    *pu64Value =  NVME_AQA_ASQS_SET(pAdmQueueSubm->Hdr.cEntries - 1)  /* 0's based value */
+                | NVME_AQA_ACQS_SET(pAdmQueueComp->Hdr.cEntries - 1); /* 0's based value */
 
     RT_NOREF(pDevIns, iReg);
     return VINF_SUCCESS;
@@ -2725,8 +2831,8 @@ static VBOXSTRICTRC HcAdmQueueAttr_w(PPDMDEVINS pDevIns, PNVME pThis, uint32_t i
 
     if (pThis->enmState == NVMESTATE_INIT)
     {
-        pAdmQueueSubm->Hdr.cEntries = NVME_AQA_ACQS_RET(u32Val) + 1;
-        pAdmQueueComp->Hdr.cEntries = NVME_AQA_ASQS_RET(u32Val) + 1;
+        pAdmQueueSubm->Hdr.cEntries = NVME_AQA_ASQS_RET(u32Val) + 1;
+        pAdmQueueComp->Hdr.cEntries = NVME_AQA_ACQS_RET(u32Val) + 1;
     }
 
     RT_NOREF(pDevIns, iReg);
@@ -2866,7 +2972,7 @@ static VBOXSTRICTRC nvmeQueueSubmWrite(PPDMDEVINS pDevIns, PNVME pThis, uint32_t
 #endif
         }
     }
-    else
+    else if (!nvmeIsDoorbellIgnored(pThis))
         nvmeStateSetFatalError(pThis);
 
     return VINF_SUCCESS;
@@ -3014,7 +3120,7 @@ static VBOXSTRICTRC nvmeQueueCompWrite(PPDMDEVINS pDevIns, PNVME pThis, uint32_t
 #endif
         }
     }
-    else
+    else if (!nvmeIsDoorbellIgnored(pThis))
         nvmeStateSetFatalError(pThis);
 
     return VINF_SUCCESS;
@@ -5946,6 +6052,16 @@ static void nvmeR3CtrlReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC)
     pThisCC->cAsyncEvtReqsCur = 0;
 
     /*
+     * Lower the interrupt if it is raised.  Otherwise, after a VM reset, the PCI bus
+     * still sees the pin as high and drops the first interrupt the guest gets when
+     * it uses pin based interrupts, as the interrupt controllers were reset.  With
+     * pin based interrupts only vector 0 is used, and for MSI this just clears the
+     * pending bit.
+     */
+    if (pThis->aIntrVecs[0].cEvtsWaiting > 0)
+        nvmeIntrUpdate(pDevIns, 0, false /* fSet */);
+
+    /*
      * Initialize the interrupt vector states.
      */
     for (unsigned i = 0; i < RT_ELEMENTS(pThis->aIntrVecs); i++)
@@ -6037,6 +6153,8 @@ static void nvmeR3HwReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC)
 {
     pThis->enmState = NVMESTATE_INIT;
     pThis->cActivities = 0;
+    pThis->fCtrlActivityRef = false;
+    pThisCC->fCtrlActivityRefSuspended = false;
 
     nvmeR3CtrlReset(pDevIns, pThis, pThisCC);
 
@@ -6648,6 +6766,10 @@ static DECLCALLBACK(int) nvmeR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uin
     {
         /* Restore the controller instance data. */
         PDMDEVHLP_SSM_GET_ENUM32_RET(pHlp, pSSM, pThis->enmState, NVMESTATE);
+        /* The resume after loading takes the activity reference of an enabled controller. */
+        pThis->fCtrlActivityRef = false;
+        pThisCC->fCtrlActivityRefSuspended =    pThis->enmState == NVMESTATE_READY
+                                             || pThis->enmState == NVMESTATE_PAUSED;
         pHlp->pfnSSMGetU32V(pSSM, &pThis->u32IntrMask);
         for (unsigned i = 0; i < RT_ELEMENTS(pThis->aIntrVecs); i++)
         {
@@ -6877,15 +6999,12 @@ static void nvmeR3SuspendOrPowerOff(PPDMDEVINS pDevIns)
     PNVMECC pThisCC = PDMDEVINS_2_DATA_CC(pDevIns, PNVMECC);
 
     /*
-     * For the case where the suspend notification is called
-     * before the power off one the activity counter is already
-     * 0 so skip the decrement to avoid any hangs.
+     * Drop the controller's own activity reference so that the counter reaches 0
+     * once all requests completed.  When the suspend notification came before
+     * the power off one, it is dropped already.
      */
-    if (   (   pThis->enmState == NVMESTATE_READY
-            || pThis->enmState == NVMESTATE_PAUSED
-            || pThis->enmState == NVMESTATE_FAULT)
-        && ASMAtomicReadU32(&pThis->cActivities) > 0)
-        ASMAtomicDecU32(&pThis->cActivities);
+    if (nvmeCtrlActivityRefDrop(pThis))
+        pThisCC->fCtrlActivityRefSuspended = true;
 
     ASMAtomicWriteBool(&pThisCC->fSignalIdle, true);
     if (!nvmeR3IoReqAllCompleted(pDevIns))
@@ -6941,12 +7060,15 @@ static DECLCALLBACK(void) nvmeR3Suspend(PPDMDEVINS pDevIns)
  */
 static DECLCALLBACK(void) nvmeR3Resume(PPDMDEVINS pDevIns)
 {
-    PNVME pThis = PDMDEVINS_2_DATA(pDevIns, PNVME);
+    PNVME   pThis   = PDMDEVINS_2_DATA(pDevIns, PNVME);
+    PNVMECC pThisCC = PDMDEVINS_2_DATA_CC(pDevIns, PNVMECC);
     Log(("nvmeR3Resume:\n"));
 
-    if (   pThis->enmState == NVMESTATE_READY
-        || pThis->enmState == NVMESTATE_PAUSED)
-        ASMAtomicIncU32(&pThis->cActivities);
+    if (pThisCC->fCtrlActivityRefSuspended)
+    {
+        pThisCC->fCtrlActivityRefSuspended = false;
+        nvmeCtrlActivityRefTake(pThis);
+    }
 }
 
 
@@ -7046,10 +7168,13 @@ static DECLCALLBACK(void) nvmeR3Reset(PPDMDEVINS pDevIns)
     PNVMECC pThisCC = PDMDEVINS_2_DATA_CC(pDevIns, PNVMECC);
     LogFlow(("nvmeR3Reset:\n"));
 
-    if (   (   pThis->enmState == NVMESTATE_READY
-            || pThis->enmState == NVMESTATE_PAUSED
-            || pThis->enmState == NVMESTATE_FAULT))
-        ASMAtomicDecU32(&pThis->cActivities);
+    /*
+     * Drop the controller's own activity reference, if it holds it, and wait for
+     * the requests to complete.  The fault state can be entered with or without
+     * it, so this must not depend on the state.
+     */
+    nvmeCtrlActivityRefDrop(pThis);
+    pThisCC->fCtrlActivityRefSuspended = false;
 
     ASMAtomicWriteBool(&pThisCC->fSignalIdle, true);
     if (!nvmeR3IoReqAllCompleted(pDevIns))
