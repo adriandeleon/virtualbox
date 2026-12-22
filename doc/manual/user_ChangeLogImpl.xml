@@ -164,6 +164,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>3D: Fixed rendering to or reading from multisampled array
+          textures in guests using the VMSVGA graphics controller, which could
+          hang the virtual machine</para>
+      </listitem>
+
+      <listitem>
         <para>NAT: Fixed ICMP traceroute missing intermediate hops when using
           NAT networking</para>
       </listitem>
