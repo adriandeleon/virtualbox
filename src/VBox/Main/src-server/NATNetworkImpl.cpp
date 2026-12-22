@@ -610,58 +610,63 @@ HRESULT NATNetwork::addLocalMapping(const com::Utf8Str &aHostId, LONG aOffset)
     RTNETADDRIPV4 addr;
     int vrc = RTNetStrToIPv4Addr(Utf8Str(aHostId).c_str(), &addr);
     if (RT_FAILURE(vrc))
-        return E_INVALIDARG;
+        return setError(E_INVALIDARG, tr("Invalid IPv4 address '%s'"), aHostId.c_str());
 
     /* check against 127/8 */
     if ((RT_N2H_U32(addr.u) >> IN_CLASSA_NSHIFT) != IN_LOOPBACKNET)
-        return E_INVALIDARG;
+        return setError(E_INVALIDARG, tr("'%s' is not a loopback address (127.0.0.0/8)"), aHostId.c_str());
 
-    /* check against networkid vs network mask */
-    RTNETADDRIPV4 net, mask;
-    vrc = RTCidrStrToIPv4(Utf8Str(m->s.strIPv4NetworkCidr).c_str(), &net, &mask);
-    if (RT_FAILURE(vrc))
-        return E_INVALIDARG;
-
-    if (((net.u + (uint32_t)aOffset) & mask.u) != net.u)
-        return E_INVALIDARG;
-
-    settings::NATLoopbackOffsetList::iterator it;
-
-    it = std::find(m->s.llHostLoopbackOffsetList.begin(),
-                   m->s.llHostLoopbackOffsetList.end(),
-                   aHostId);
-    if (it != m->s.llHostLoopbackOffsetList.end())
     {
+        AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+        /* check against networkid vs network mask */
+        RTNETADDRIPV4 net, mask;
+        vrc = RTCidrStrToIPv4(m->s.strIPv4NetworkCidr.c_str(), &net, &mask);
+        if (RT_FAILURE(vrc))
+            return setError(E_INVALIDARG, tr("Invalid IPv4 network '%s'"), m->s.strIPv4NetworkCidr.c_str());
+
+        if (((net.u + (uint32_t)aOffset) & mask.u) != net.u)
+            return setError(E_INVALIDARG, tr("Offset %d is outside the network %s"),
+                            aOffset, m->s.strIPv4NetworkCidr.c_str());
+
+        settings::NATLoopbackOffsetList::iterator it;
+        it = std::find(m->s.llHostLoopbackOffsetList.begin(),
+                       m->s.llHostLoopbackOffsetList.end(),
+                       aHostId);
         if (aOffset == 0) /* erase */
-            m->s.llHostLoopbackOffsetList.erase(it, it);
-        else /* modify */
         {
-            settings::NATLoopbackOffsetList::iterator it1;
-            it1 = std::find(m->s.llHostLoopbackOffsetList.begin(),
-                            m->s.llHostLoopbackOffsetList.end(),
-                            (uint32_t)aOffset);
-            if (it1 != m->s.llHostLoopbackOffsetList.end())
-                return E_INVALIDARG; /* this offset is already registered. */
+            if (it == m->s.llHostLoopbackOffsetList.end())
+                return setError(VBOX_E_OBJECT_NOT_FOUND,
+                                tr("No loopback mapping for '%s' exists"), aHostId.c_str());
 
-            (*it).u32Offset = (uint32_t)aOffset;
+            m->s.llHostLoopbackOffsetList.erase(it);
         }
+        else
+        {
+            settings::NATLoopbackOffsetList::iterator itOffset;
+            itOffset = std::find(m->s.llHostLoopbackOffsetList.begin(),
+                                 m->s.llHostLoopbackOffsetList.end(),
+                                 (uint32_t)aOffset);
+            if (itOffset != m->s.llHostLoopbackOffsetList.end())
+            {
+                if (itOffset == it)
+                    return S_OK; /* unchanged */
+                return setError(E_INVALIDARG,
+                                tr("Offset %d is already mapped to '%s'"),
+                                aOffset, itOffset->strLoopbackHostAddress.c_str());
+            }
 
-        AutoWriteLock vboxLock(m->pVirtualBox COMMA_LOCKVAL_SRC_POS);
-        return m->pVirtualBox->i_saveSettings();
+            if (it != m->s.llHostLoopbackOffsetList.end()) /* modify */
+                it->u32Offset = (uint32_t)aOffset;
+            else /* add */
+            {
+                settings::NATHostLoopbackOffset off;
+                off.strLoopbackHostAddress = aHostId;
+                off.u32Offset = (uint32_t)aOffset;
+                m->s.llHostLoopbackOffsetList.push_back(off);
+            }
+        }
     }
-
-    /* injection */
-    it = std::find(m->s.llHostLoopbackOffsetList.begin(),
-                   m->s.llHostLoopbackOffsetList.end(),
-                   (uint32_t)aOffset);
-
-    if (it != m->s.llHostLoopbackOffsetList.end())
-        return E_INVALIDARG; /* offset is already registered. */
-
-    settings::NATHostLoopbackOffset off;
-    off.strLoopbackHostAddress = aHostId;
-    off.u32Offset = (uint32_t)aOffset;
-    m->s.llHostLoopbackOffsetList.push_back(off);
 
     AutoWriteLock vboxLock(m->pVirtualBox COMMA_LOCKVAL_SRC_POS);
     return m->pVirtualBox->i_saveSettings();

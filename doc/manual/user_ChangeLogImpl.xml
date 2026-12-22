@@ -239,6 +239,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>NAT Network: Fixed IPv4 loopback mappings not being removed by
+          VBoxManage natnetwork modify --loopback-4 delete or through the API</para>
+      </listitem>
+
+      <listitem>
         <para>Main: A global USB device filter that fails to load no longer makes
           the global USB device filters after it disappear</para>
       </listitem>
