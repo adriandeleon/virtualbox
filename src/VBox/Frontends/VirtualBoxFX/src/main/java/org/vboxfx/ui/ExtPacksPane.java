@@ -108,10 +108,10 @@ final class ExtPacksPane extends ToolsWindow.ToolPane
             install(file.getPath());
     }
 
-    /** Opens the file through Main, asks as Qt does, then installs it. */
-    void install(String path)
+    /** Opens the file through Main, asks as Qt does, then installs it. Completes once the questions are answered. */
+    CompletableFuture<Void> install(String path)
     {
-        ToolsWindow.onFx(client.openExtPackFile(path), (pack, t) ->
+        return ToolsWindow.onFx(client.openExtPackFile(path), (pack, t) ->
         {
             if (t != null)
             {

@@ -3,6 +3,7 @@ package org.vboxfx.model;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * How the log viewer shows a log, kept as the Qt log viewer keeps it in the
@@ -80,13 +81,42 @@ public record LogViewerOptions(String family, String style, int points, boolean 
 
     /**
      * Another font family, "" or "Monospace" for the host's fixed font. The
-     * style (Bold, Italic and the like) is the family's own name, which
-     * another family may not have, so it goes back to the regular one.
+     * style is the family's own name (Oblique in one, Italic in another),
+     * which another family may not have, so it goes back to the regular one.
      */
     public LogViewerOptions withFamily(String f)
     {
         String family = f.equalsIgnoreCase(DEFAULT_FAMILY) ? "" : f;
         return family.equals(this.family) ? this : new LogViewerOptions(family, "", points, wrap, lineNumbers);
+    }
+
+    /** Another of the family's styles by its name, as Qt stores it; "" for the regular one. */
+    public LogViewerOptions withStyle(String s)
+    {
+        return new LogViewerOptions(family, s, points, wrap, lineNumbers);
+    }
+
+    /** Whether the style's name says bold ("Bold", "Bold Oblique", "SemiBold"). */
+    public boolean bold()
+    {
+        return isBold(style);
+    }
+
+    /** Whether the style's name says italic; some families call it oblique. */
+    public boolean italic()
+    {
+        return isItalic(style);
+    }
+
+    public static boolean isBold(String style)
+    {
+        return style.toLowerCase(Locale.ROOT).contains("bold");
+    }
+
+    public static boolean isItalic(String style)
+    {
+        String s = style.toLowerCase(Locale.ROOT);
+        return s.contains("italic") || s.contains("oblique");
     }
 
     /** The family to show, "Monospace" for the host's fixed font. */

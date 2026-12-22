@@ -119,7 +119,7 @@ public final class DevCapture
                 /* With -Dvboxfx.snapshotInstall=NAME this one is really created, installed and started headless. */
                 String install = System.getProperty("vboxfx.snapshotInstall", "");
                 dialog.fillForCapture(install.isEmpty() ? "Debian Trixie" : install);
-                dialog.setIsoForCapture(iso);
+                dialog.setIso(iso);
                 pause(2000, () ->
                 {
                     write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-newvm-install.png");

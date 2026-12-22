@@ -561,12 +561,13 @@ final class NewVmDialog extends Dialog<NewVmSpec>
                               .orElse(zone);
     }
 
-    /* Hooks for DevCapture. */
-
-    void setIsoForCapture(String path)
+    /** Fills in the installer ISO, which is then read as if it had been chosen. */
+    void setIso(String path)
     {
         iso.setText(path);
     }
+
+    /* Hooks for DevCapture. */
 
     void fillForCapture(String machineName)
     {

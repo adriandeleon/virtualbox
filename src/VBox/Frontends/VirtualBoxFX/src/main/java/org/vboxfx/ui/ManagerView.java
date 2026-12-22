@@ -91,6 +91,7 @@ import org.vboxfx.api.VmState;
 import org.vboxfx.api.WindowSettings;
 import org.vboxfx.model.ActivityColumn;
 import org.vboxfx.model.FolderCommand;
+import org.vboxfx.model.FileKind;
 import org.vboxfx.model.DetailsLayout;
 import org.vboxfx.model.DesktopShortcut;
 import org.vboxfx.model.GroupDefinitions;
@@ -703,6 +704,79 @@ public final class ManagerView extends BorderPane
         return run("Adding " + new File(path).getName(), null, p -> client.addMachine(path)).thenAccept(this::showNew);
     }
 
+    /**
+     * Opens the files given on the command line or by a file manager, one
+     * after another, as the Qt manager does (see FileKind). Call it on the FX
+     * thread once connected.
+     */
+    public void openFiles(List<String> paths)
+    {
+        CompletableFuture<Void> previous = CompletableFuture.completedFuture(null);
+        for (String path : paths)
+            /* handle: a file that fails has said so and does not stop the next. */
+            previous = previous.handleAsync((v, t) -> openFile(new File(path).getAbsoluteFile()), Platform::runLater)
+                               .thenCompose(f -> f);
+    }
+
+    /** Completes when the file's questions are answered; what they started can go on. */
+    private CompletableFuture<Void> openFile(File file)
+    {
+        CompletableFuture<Void> done = CompletableFuture.completedFuture(null);
+        if (!file.isFile())
+        {
+            errorAlert("Could not open " + file.getName(),
+                       new IllegalArgumentException("There is no file " + file + ".")).showAndWait();
+            return done;
+        }
+        switch (FileKind.of(file.getName()))
+        {
+            case MACHINE -> openMachineFile(file);
+            case APPLIANCE -> { return importAppliance(file); }
+            case EXTENSION_PACK ->
+            {
+                return openTools(ToolsWindow.EXTENSION_PACKS)
+                        .thenComposeAsync(window -> window.extPacks().install(file.getPath()), Platform::runLater);
+            }
+            case ISO -> { return newVm(file.getPath()); }
+            case OTHER -> errorAlert("Could not open " + file.getName(), new IllegalArgumentException(
+                    "VirtualBoxFX opens machines (.vbox, .xml), appliances (.ova, .ovf), extension packs "
+                    + "(.vbox-extpack) and installer images (.iso).")).showAndWait();
+        }
+        return done;
+    }
+
+    /** A machine in the list is shown when it runs, else started; another is added. */
+    private void openMachineFile(File file)
+    {
+        VmItem vm = model.items().stream()
+                         .filter(i -> isSameFile(file, i.settingsFileProperty().get())).findFirst().orElse(null);
+        if (vm == null)
+        {
+            addMachine(file.getPath());
+            return;
+        }
+        tree.select(GroupDefinitions.itemDefinition(false, vm.id()));
+        if (canDo(MachineAction.SHOW, vm))
+            showWindow(vm);
+        else if (canDo(MachineAction.START, vm))
+            start(vm, "gui");
+        else
+            errorAlert("Could not start " + vm.nameProperty().get(), new IllegalStateException(
+                    "The machine cannot be started or shown in its present state.")).showAndWait();
+    }
+
+    private static boolean isSameFile(File file, String other)
+    {
+        try
+        {
+            return !other.isEmpty() && Files.isSameFile(file.toPath(), Path.of(other));
+        }
+        catch (java.io.IOException e)
+        {
+            return false; /* The other machine's file is gone or out of reach. */
+        }
+    }
+
     private void moveVm(VmItem vm)
     {
         client.defaultMachineFolder().thenAcceptAsync(f ->
@@ -823,9 +897,18 @@ public final class ManagerView extends BorderPane
 
     private void newVm()
     {
-        if (client == null)
-            return;
-        prepareNewVmDialog().thenAccept(dialog -> dialog.showAndWait().ifPresent(this::create))
+        if (client != null)
+            newVm("");
+    }
+
+    /** New VM, with an installer ISO filled in unless iso is "". Completes once the dialog is closed. */
+    private CompletableFuture<Void> newVm(String iso)
+    {
+        return prepareNewVmDialog().thenAccept(dialog ->
+                {
+                    dialog.setIso(iso);
+                    dialog.showAndWait().ifPresent(this::create);
+                })
                 .exceptionally(t ->
                 {
                     Platform.runLater(() -> showError("Could not read the guest OS types", t));
@@ -978,10 +1061,15 @@ public final class ManagerView extends BorderPane
                 new javafx.stage.FileChooser.ExtensionFilter("Appliances (OVA, OVF)", "*.ova", "*.ovf"),
                 new javafx.stage.FileChooser.ExtensionFilter("All files", "*"));
         java.io.File file = chooser.showOpenDialog(getScene().getWindow());
-        if (file == null)
-            return;
+        if (file != null)
+            importAppliance(file);
+    }
+
+    /** Reads the appliance and asks what to import; completes once the dialog is closed. */
+    private CompletableFuture<Void> importAppliance(File file)
+    {
         String name = file.getName();
-        prepareImportDialog(file.getPath(), "Reading " + name).thenAccept(prepared ->
+        return prepareImportDialog(file.getPath(), "Reading " + name).thenAccept(prepared ->
         {
             /* As Qt: a signature Main cannot verify is shown first, and the user may stop there. */
             if (!ImportDialog.acceptSignature(getScene().getWindow(), prepared.certificate()))
@@ -2459,11 +2547,16 @@ public final class ManagerView extends BorderPane
 
     private static void showError(String header, Throwable t)
     {
+        errorAlert(header, t).show();
+    }
+
+    private static Alert errorAlert(String header, Throwable t)
+    {
         Alert alert = new Alert(Alert.AlertType.ERROR);
         alert.setTitle("VirtualBoxFX");
         alert.setHeaderText(header);
         alert.setContentText(describe(t));
-        alert.show();
+        return alert;
     }
 
     static String describe(Throwable t)

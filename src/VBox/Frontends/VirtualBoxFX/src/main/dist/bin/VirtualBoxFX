@@ -17,13 +17,18 @@
 # --install-desktop-entry adds VirtualBoxFX to the desktop's application menu
 # for this user (a .desktop file in $XDG_DATA_HOME/applications that starts
 # this launcher, with --vbox-home if one is given); --remove-desktop-entry
-# takes it away again.
+# takes it away again. With --file-types the entry also opens machines,
+# appliances and extension packs from the file manager. That is asked for
+# apart because such an entry comes before the one of an installed VirtualBox.
+#
+# Files to open: machines (.vbox), appliances (.ova, .ovf), extension packs
+# (.vbox-extpack) and installer images (.iso).
 #
 
 usage()
 {
-    echo "Usage: $0 [--vbox-home DIR] [-Dproperty=value ...]"
-    echo "       $0 [--vbox-home DIR] --install-desktop-entry"
+    echo "Usage: $0 [--vbox-home DIR] [-Dproperty=value ...] [FILE ...]"
+    echo "       $0 [--vbox-home DIR] --install-desktop-entry [--file-types]"
     echo "       $0 --remove-desktop-entry"
 }
 
@@ -46,7 +51,8 @@ here=$(cd "$(dirname "$self")/.." && pwd) || exit 1
 vbox_home=${VBOXFX_VBOX_HOME:-}
 vbox_home_arg=
 desktop=
-# Goes through the arguments once, putting the Java ones back at the end.
+file_types=
+# Goes through the arguments once, putting the Java ones and the files back at the end.
 count=$#
 while [ "$count" -gt 0 ]; do
     arg=$1
@@ -70,6 +76,9 @@ while [ "$count" -gt 0 ]; do
         --remove-desktop-entry)
             desktop=remove
             ;;
+        --file-types)
+            file_types=1
+            ;;
         -D*|-X*)
             set -- "$@" "$arg"
             ;;
@@ -77,13 +86,20 @@ while [ "$count" -gt 0 ]; do
             usage
             exit 0
             ;;
-        *)
+        -*)
             echo "$0: unknown argument: $arg" >&2
             usage >&2
             exit 2
             ;;
+        *)
+            set -- "$@" "$arg"
+            ;;
     esac
 done
+if [ -n "$file_types" ] && [ "$desktop" != install ]; then
+    echo "$0: --file-types goes with --install-desktop-entry." >&2
+    exit 2
+fi
 
 entry=${XDG_DATA_HOME:-$HOME/.local/share}/applications/virtualboxfx.desktop
 # Both replace or remove only a file this launcher wrote.
@@ -114,6 +130,9 @@ if [ "$desktop" = install ]; then
     if [ -n "$vbox_home_arg" ]; then
         exec_line="$exec_line --vbox-home $(desktop_value "$vbox_home_arg" arg)"
     fi
+    if [ -n "$file_types" ]; then
+        exec_line="$exec_line %F"
+    fi
     mkdir -p "$(dirname "$entry")" || exit 1
     {
         echo "[Desktop Entry]"
@@ -125,6 +144,10 @@ if [ "$desktop" = install ]; then
         printf 'Icon=%s\n' "$(desktop_value "$here/share/icons/virtualboxfx.svg")"
         echo "Terminal=false"
         echo "Categories=Emulator;System;"
+        if [ -n "$file_types" ]; then # As VirtualBox's own entry.
+            types=application/x-virtualbox
+            echo "MimeType=$types-vbox;$types-vbox-extpack;$types-ovf;$types-ova;"
+        fi
         echo "StartupWMClass=org.vboxfx.VBoxFxApp" # JavaFX names the windows after the Application class.
         echo "X-VirtualBoxFX=true"
     } > "$entry" || exit 1
@@ -152,12 +175,36 @@ if [ -z "$vbox_home" ] || [ ! -f "$vbox_home/$bridge" ] || [ ! -f "$vbox_home/li
 fi
 vbox_home=$(cd "$vbox_home" && pwd) || exit 1
 
+# Java's options go before the module and the files after it. sh has only this
+# one list, so it goes round twice: a copy to take the files from later, then
+# the options, the module, and the files.
+count=$#
+set -- "$@" "$@"
+left=$count
+while [ "$left" -gt 0 ]; do
+    arg=$1
+    shift
+    left=$((left - 1))
+    case "$arg" in
+        -*) set -- "$@" "$arg" ;;
+    esac
+done
+set -- "$@" --module-path "$here/lib/virtualboxfx.jar:$vbox_home/$bridge" --module org.vboxfx/org.vboxfx.Launcher
+left=$count
+while [ "$left" -gt 0 ]; do
+    arg=$1
+    shift
+    left=$((left - 1))
+    case "$arg" in
+        -*) ;;
+        *) set -- "$@" "$arg" ;;
+    esac
+done
+
 # shellcheck disable=SC2086 # VBOXFX_JAVA_OPTIONS holds several options.
 exec "$here/runtime/bin/java" \
     --enable-native-access=javafx.graphics,vboxjxpcom,org.vboxfx \
     "-Dvbox.home=$vbox_home" \
     "-Djava.library.path=$vbox_home" \
     $VBOXFX_JAVA_OPTIONS \
-    "$@" \
-    --module-path "$here/lib/virtualboxfx.jar:$vbox_home/$bridge" \
-    --module org.vboxfx/org.vboxfx.Launcher
+    "$@"

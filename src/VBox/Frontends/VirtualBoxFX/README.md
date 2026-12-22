@@ -625,7 +625,9 @@ launches the existing Qt `VirtualBoxVM` window via
     the one Qt stored when it is installed, else the system's monospace.
     Phase 29: *View > Font* chooses the family among this host's fixed-width
     fonts (measured, as JavaFX does not say which are); a family Qt stored
-    that this host lacks is shown and kept.
+    that this host lacks is shown and kept. Phase 33: *View > Font Style*
+    offers the styles that family has, by its own names (*Oblique* in one,
+    *Italic* in another), as Qt stores them.
   - *Help > Installation Logs…* (Phase 28) shows what VirtualBox's Linux
     installer and its kernel module setup wrote in /var/log
     (`vbox-setup.log` and its older copies, `vbox-install.log`).
@@ -708,6 +710,18 @@ and `/opt/VirtualBox` that has them, and says so when none has.
 target/VirtualBoxFX/bin/VirtualBoxFX --vbox-home ~/src/vbox/out/linux.amd64/debug/bin -Dvboxfx.theme=dark
 ```
 
+Other arguments are files to open (Phase 33), one after another once
+VirtualBox answers, as the Qt manager does: a machine's `.vbox` (or `.xml`) is
+started, or shown when it runs, and added when it is not in the list; `.ova`
+and `.ovf` open the Import dialog; `.vbox-extpack` opens *Extension Packs* and
+asks to install; `.iso` opens New VM with the installer filled in. Unlike Qt,
+which passes over them in silence, a missing file or another kind is reported,
+and several appliances are all offered.
+
+```bash
+target/VirtualBoxFX/bin/VirtualBoxFX --vbox-home ~/src/vbox/out/linux.amd64/debug/bin ~/Downloads/server.ova
+```
+
 Arguments starting with `-D` or `-X` go to Java, so the properties below work
 as `-Dvboxfx.theme=dark` and so on; `$VBOXFX_JAVA_OPTIONS` adds more Java
 options. The launcher can be linked to from elsewhere (`~/bin`). The runtime
@@ -724,6 +738,15 @@ package). `--remove-desktop-entry` takes it away. Neither replaces nor
 removes a file of that name that VirtualBoxFX did not write. A package in a
 folder with `%` in its path is refused: GLib looks for the program before it
 reads `%%`, so GNOME could not start it.
+
+With `--file-types` as well (Phase 33), the entry also opens machines,
+appliances and extension packs from the file manager. That is a switch of its
+own because a user's entry comes before the system's: with it, VirtualBoxFX
+becomes the program a double click uses for these files, instead of an
+installed VirtualBox (until another is chosen under *Open With*). Installing
+the entry again without `--file-types` gives them back. The types of
+`.vbox` and `.vbox-extpack` files come from an installed VirtualBox's MIME
+package; without one, file managers do not know them.
 
 ```bash
 target/VirtualBoxFX/bin/VirtualBoxFX --vbox-home ~/src/vbox/out/linux.amd64/debug/bin --install-desktop-entry
@@ -809,6 +832,7 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    InstallProgress: following an unattended installation (unit-tested)
                    LogViewerOptions: the Qt log viewer's GUI/LogViewerOptions (unit-tested)
                    MachineFilter: the tree's search (unit-tested)
+                   FileKind: what to do with a file given to the manager (unit-tested)
                    MachineAction: what can be done in which state, and the questions (unit-tested)
                    StorageCheck: the Storage page's checks, slot and controller names (unit-tested)
                    FolderCommand: how to open the host's file manager (unit-tested)
@@ -840,6 +864,24 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 33 (2026-12-22), in the Phase 29 sandbox (its own VBoxSVC, debug build,
+no vboxdrv), on the package:
+
+| Check | Result |
+|---|---|
+| The launcher with a stub in Java's place: files between `-D`, `-X` and `--vbox-home`, names with spaces, `$`, `"`, `\` and backticks, an empty one | Java's options come before the module, the files after it, each as given |
+| `--foo`; `--file-types` alone | Refused with the usage; refused (exit 2 for both) |
+| `--install-desktop-entry` with and without `--file-types` | `desktop-file-validate` passes; only with it do the entry's `MimeType` and `%F` appear and `gio mime` name VirtualBoxFX as the default; `gio launch` passes two files on; removing the entry gives the default back to the installed VirtualBox |
+| Started with a missing file, a `.txt`, a `.vbox` not in the list, an `.ova`, a `.vbox-extpack` and an `.iso` | Two errors, then the machine added and selected, the Import dialog, *Extension Packs* with the install question and license, New VM with the ISO recognised. The errors did not wait for each other at first; fixed, and checked with the first two files and the machine |
+| The same `.vbox`, now in the list, by a path through a symbolic link | Recognised and started (it stops without the driver, as it must here; the Activity pane has Main's reason) |
+| Log *View > Font Style*, DejaVu Sans Mono | Book, Oblique, Bold, Bold Oblique; each shown at once and stored by that name, Book as `noFontStyleName` |
+| `Liberation Mono,Italic,9` stored before the start | Shown in italic; the menu has that family's Regular, Italic, Bold, Bold Italic |
+| `mvn package` | 189 tests pass (2 new) |
+
+Not tested: showing a running machine by its file (nothing runs without the
+driver), a double click in a file manager (`gio launch` stood in for it), and
+the Qt log window with a style stored here.
 
 Phase 32 (2026-12-21), in the Phase 29 sandbox (its own VBoxSVC, debug build,
 no vboxdrv), on the package, with handmade test packs: "VBoxFX Test" 7.3.0
@@ -1784,9 +1826,8 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   (`0-ff`, `zz`) made a debug VBoxSVC stop on an assertion; fixed in
   fork PR #61 (merged into `main`, not yet into this branch). The Qt
   GUI's field pattern still lets such values through.
-- Tools not yet: host-only networks on macOS (`IHostOnlyNetwork`),
-  installing extension packs (it needs administrator rights through a
-  helper) and cloud profiles. A NAT network's `localhostReachable`,
+- Tools not yet: host-only networks on macOS (`IHostOnlyNetwork`) and cloud
+  profiles. A NAT network's `localhostReachable`,
   `forwardBroadcast`, MTU and MRU are `E_NOTIMPL` in Main, and the IPv6
   loopback offset is stored but not read by the NAT service, so FX offers
   none of them.
@@ -1829,10 +1870,11 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   Qt's *Snapshot Pane* and *Media Manager* shortcuts work (Phase 29), the
   *Network Manager* ones (Phase 31) and the *Extension Pack Manager* ones
   (Phase 32); the *Cloud* ones can be set, but there are no cloud pages here.
-- Extension packs: installing one from a `.vbox-extpack` file given on the
-  command line or opened from a file manager, as Qt does, is not offered.
-- Logs: the font's style (bold, italic) is not offered; choosing a family
-  drops the style Qt stored.
+- Files: dropping them on the manager's window, which Qt opens in the same
+  way as those on its command line, is not offered.
+- Logs: choosing another font family goes back to its regular style. A style
+  that is neither bold nor italic (Light, say), stored by Qt, is kept but
+  drawn as the regular one.
 - The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and
   `glue-java.xsl` (fork PR #22, merged into `main`, not yet into this branch); the
   workaround here stays correct with or without it.

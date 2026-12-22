@@ -28,6 +28,8 @@ import org.vboxfx.ui.ManagerView;
 /**
  * VirtualBoxFX application.
  *
+ * The arguments are files to open once connected (see ManagerView.openFiles).
+ *
  * System properties:
  *   vbox.home              VirtualBox install / kmk bin directory (required by the XPCOM bridge)
  *   vboxfx.theme           "light" or "dark"; default: the last choice of the Dark toggle
@@ -85,6 +87,8 @@ public class VBoxFxApp extends Application
         {
             if (!snapshot.isBlank())
                 DevCapture.run(view, snapshot, Long.getLong("vboxfx.snapshotDelayMs", 1500));
+            else if (t == null)
+                view.openFiles(getParameters().getRaw());
         }));
     }
 

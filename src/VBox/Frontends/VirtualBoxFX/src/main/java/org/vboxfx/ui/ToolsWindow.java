@@ -161,6 +161,11 @@ final class ToolsWindow extends Stage
         return networks;
     }
 
+    ExtPacksPane extPacks()
+    {
+        return extPacks;
+    }
+
     ActivityOverviewPane activity()
     {
         return activity;

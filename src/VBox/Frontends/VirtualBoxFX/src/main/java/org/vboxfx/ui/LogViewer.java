@@ -57,6 +57,8 @@ import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.HeaderBar;
 import javafx.scene.layout.VBox;
+import javafx.scene.text.FontPosture;
+import javafx.scene.text.FontWeight;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 import javafx.stage.Window;
@@ -825,6 +827,7 @@ final class LogViewer extends Stage
         CustomMenuItem sizeItem = new CustomMenuItem(sizeRow, false);
         /* A submenu: a list's own popup inside the menu would close the menu. */
         Menu font = new Menu("Font");
+        Menu style = new Menu("Font Style");
         MenuItem reset = new MenuItem("Reset to Defaults");
         wrap.setOnAction(e -> options.set(options.get().withWrap(wrap.isSelected())));
         numbers.setOnAction(e -> options.set(options.get().withLineNumbers(numbers.isSelected())));
@@ -854,10 +857,51 @@ final class LogViewer extends Stage
                 item.setOnAction(a -> options.set(options.get().withFamily(f)));
                 return (MenuItem) item;
             }).toList());
+            fillStyleMenu(style, now);
         });
-        viewMenu.setTooltip(new Tooltip("Font, text size, wrapping and line numbers, for every log window "
+        viewMenu.setTooltip(new Tooltip("Font, style, text size, wrapping and line numbers, for every log window "
                                         + "(Ctrl+plus and Ctrl+minus for the size)"));
-        viewMenu.getItems().setAll(wrap, numbers, font, sizeItem, new SeparatorMenuItem(), reset);
+        viewMenu.getItems().setAll(wrap, numbers, font, style, sizeItem, new SeparatorMenuItem(), reset);
+    }
+
+    /**
+     * The styles the shown family has, by its own names (Oblique in one,
+     * Italic in another). The regular one is stored as no style, as when Qt
+     * was given none.
+     */
+    private void fillStyleMenu(Menu menu, LogViewerOptions now)
+    {
+        String family = cssFamily(now);
+        List<String> styles = new ArrayList<>();
+        for (FontWeight weight : List.of(FontWeight.NORMAL, FontWeight.BOLD))
+            for (FontPosture posture : List.of(FontPosture.REGULAR, FontPosture.ITALIC))
+            {
+                /* A family without the style gives its nearest one, listed already. */
+                String name = javafx.scene.text.Font.font(family, weight, posture, 12).getStyle();
+                if (!styles.contains(name))
+                    styles.add(name);
+            }
+        /* A style Qt stored that is not among them (Light, say) is shown too, as the one chosen. */
+        String regular = styles.getFirst();
+        String shown = now.style().isEmpty() ? regular : now.style();
+        if (!styles.contains(shown))
+            styles.add(shown);
+        ToggleGroup group = new ToggleGroup();
+        menu.getItems().setAll(styles.stream().map(s ->
+        {
+            RadioMenuItem item = new RadioMenuItem(s);
+            item.setToggleGroup(group);
+            item.setSelected(s.equals(shown));
+            item.setOnAction(a -> options.set(options.get().withStyle(s.equals(regular) ? "" : s)));
+            return (MenuItem) item;
+        }).toList());
+    }
+
+    /** The family to draw with; the host's fixed font when none is chosen or this host lacks it. */
+    private static String cssFamily(LogViewerOptions o)
+    {
+        return o.family().isEmpty() || o.family().equalsIgnoreCase("Monospace")
+               || !javafx.scene.text.Font.getFamilies().contains(o.family()) ? "monospace" : o.family();
     }
 
     /**
@@ -872,10 +916,10 @@ final class LogViewer extends Stage
         long line = Math.max(22, Math.round(px * 1.17 + 6));
         view.setFixedCellSize(o.wrap() ? -1 : line);
         numberWidth = Math.max(68, Math.round(px * 5.6));
-        String family = o.family().isEmpty() || o.family().equalsIgnoreCase("Monospace")
-                        || !javafx.scene.text.Font.getFamilies().contains(o.family()) ? "monospace" : o.family();
         cellStyle = String.format(java.util.Locale.ROOT, "-fx-font-family: \"%s\"; -fx-font-size: %dpt; "
-                                                         + "-fx-cell-size: %dpx;", family, o.shownPoints(), line);
+                                                         + "-fx-font-weight: %s; -fx-font-style: %s; "
+                                                         + "-fx-cell-size: %dpx;", cssFamily(o), o.shownPoints(),
+                                  o.bold() ? "bold" : "normal", o.italic() ? "italic" : "normal", line);
         view.pseudoClassStateChanged(WRAP, o.wrap());
         view.refresh();
     }

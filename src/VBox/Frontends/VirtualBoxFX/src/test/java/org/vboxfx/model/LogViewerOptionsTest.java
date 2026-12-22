@@ -59,6 +59,20 @@ class LogViewerOptionsTest
     }
 
     @Test
+    void storesTheStyleByItsName()
+    {
+        LogViewerOptions o = LogViewerOptions.parse("DejaVu Sans Mono,noFontStyleName,12,WrapLines");
+        LogViewerOptions b = o.withStyle("Bold Oblique");
+        assertEquals("DejaVu Sans Mono,Bold Oblique,12,WrapLines", b.format());
+        assertEquals(b, LogViewerOptions.parse(b.format()));
+        assertTrue(b.bold() && b.italic());
+        assertTrue(o.withStyle("Italic").italic() && !o.withStyle("Italic").bold());
+        assertFalse(o.withStyle("Book").bold() || o.withStyle("Book").italic());
+        assertEquals(o, b.withStyle(""));
+        assertEquals("Monospace,Bold,9", LogViewerOptions.DEFAULT.withStyle("Bold").format());
+    }
+
+    @Test
     void anotherFamilyDropsTheStyle()
     {
         LogViewerOptions o = LogViewerOptions.parse("DejaVu Sans Mono,Bold,12");
