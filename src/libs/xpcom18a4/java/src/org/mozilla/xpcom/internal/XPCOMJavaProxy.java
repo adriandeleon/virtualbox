@@ -73,8 +73,53 @@ public class XPCOMJavaProxy implements InvocationHandler {
    * @return  address of XPCOM object as a long
    */
   protected static long getNativeXPCOMInstance(Object aProxy) {
+    if (aProxy instanceof Release) {
+      return ((Release) aProxy).nativeXPCOMPtr;
+    }
     XPCOMJavaProxy proxy = (XPCOMJavaProxy) Proxy.getInvocationHandler(aProxy);
     return proxy.nativeXPCOMPtr;
+  }
+
+  /*
+   * VBox: proxies are released through java.lang.ref.Cleaner where there is
+   * one (Java 9 and later), as finalization is deprecated for removal; it is
+   * reached by reflection, as the bridge is also built for older Java. Before
+   * that, the proxy's finalize() releases it (XPCOMJavaProxyBase).
+   */
+  private static final Object cleaner;
+  private static final Method cleanerRegister;
+
+  static {
+    Object c = null;
+    Method register = null;
+    try {
+      Class<?> k = Class.forName("java.lang.ref.Cleaner");
+      register = k.getMethod("register", new Class[] { Object.class, Runnable.class });
+      c = k.getMethod("create", new Class[0]).invoke(null, new Object[0]);
+    } catch (Exception e) {
+      c = null;
+      register = null;
+    }
+    cleaner = c;
+    cleanerRegister = register;
+  }
+
+  /**
+   * Releases the XPCOM object of a proxy once the proxy is unreachable. It
+   * must not refer to the proxy, so it stands in for it when passed to
+   * <code>finalizeProxyNative</code>: <code>getNativeXPCOMInstance</code>
+   * gives the same XPCOM object for both.
+   */
+  private static final class Release implements Runnable {
+    private final long nativeXPCOMPtr;
+
+    Release(long aXPCOMInstance) {
+      nativeXPCOMPtr = aXPCOMInstance;
+    }
+
+    public void run() {
+      finalizeProxyNative(this);
+    }
   }
 
   /**
@@ -92,7 +137,18 @@ public class XPCOMJavaProxy implements InvocationHandler {
     //     we get rid of the "XPCOMJavaProxyBase.java" class, we can revert
     //     to the old method below.
 //    return Proxy.newProxyInstance(aInterface.getClassLoader(),
-    return Proxy.newProxyInstance(XPCOMJavaProxy.class.getClassLoader(),
+    ClassLoader loader = XPCOMJavaProxy.class.getClassLoader();
+    if (cleaner != null) {
+      Object proxy = Proxy.newProxyInstance(loader, new Class[] { aInterface },
+              new XPCOMJavaProxy(aXPCOMInstance));
+      try {
+        cleanerRegister.invoke(cleaner, new Object[] { proxy, new Release(aXPCOMInstance) });
+        return proxy;
+      } catch (Exception e) {
+        // Not expected; the proxy below releases the XPCOM object itself.
+      }
+    }
+    return Proxy.newProxyInstance(loader,
             new Class[] { aInterface, XPCOMJavaProxyBase.class },
             new XPCOMJavaProxy(aXPCOMInstance));
   }
