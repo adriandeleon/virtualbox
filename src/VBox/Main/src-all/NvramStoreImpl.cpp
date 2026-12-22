@@ -119,8 +119,9 @@ struct NvramStore::Data
     Console * const         pParent;
     /** Number of references held to this NVRAM store from the various devices/drivers. */
     volatile uint32_t       cRefs;
-    /** Flag whether the NVRAM data was saved during a save state operation
-     * preventing it from getting written to the backing file. */
+    /** Flag whether the VM goes away after its state was saved or teleported
+     * successfully, preventing the NVRAM data from getting written to the backing
+     * file.  See i_onStateSaved(). */
     bool                    fSsmSaved;
 #else
     /** The Machine object owning this NVRAM store. */
@@ -358,6 +359,11 @@ void NvramStore::uninit()
 HRESULT NvramStore::getNonVolatileStorageFile(com::Utf8Str &aNonVolatileStorageFile)
 {
 #ifndef VBOX_COM_INPROC
+    /* Keep the machine from being uninitialized while we use it. This must be
+     * done before locking it, as it waits for us with the lock held. */
+    AutoCaller machineCaller(m->pParent);
+    if (FAILED(machineCaller.hrc())) return machineCaller.hrc();
+
     Utf8Str strTmp;
     {
         AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
@@ -1707,6 +1713,41 @@ DECLCALLBACK(int) NvramStore::i_nvramStoreDelete(PPDMIVFSCONNECTOR pInterface, c
 }
 
 
+/**
+ * Called by the console after the VM state was saved or teleported successfully.
+ *
+ * @param   fContinues  Whether the VM continues afterwards (online snapshot) or is
+ *                      going to be powered off.
+ *
+ * @note    The caller must not own any locks if @a fContinues is true, as this can
+ *          call into VBoxSVC.
+ */
+void NvramStore::i_onStateSaved(bool fContinues)
+{
+    if (!fContinues)
+    {
+        /* The NVRAM content is part of the saved state now, so the backing file must be left alone. */
+        AutoWriteLock wlock(this COMMA_LOCKVAL_SRC_POS);
+        m->fSsmSaved = true;
+        return;
+    }
+
+    /* VBoxSVC is going to copy the backing file for the snapshot, so bring it up to date. The saved
+       state has the current content as well, so a failure isn't a reason for failing the snapshot. */
+    int vrc;
+    try
+    {
+        vrc = i_saveStore();
+    }
+    catch (...)
+    {
+        vrc = VERR_UNEXPECTED_EXCEPTION;
+    }
+    if (RT_FAILURE(vrc))
+        LogRel(("NVRAM: Failed to write the NVRAM file for the snapshot: %Rrc\n", vrc));
+}
+
+
 /*static*/
 DECLCALLBACK(int) NvramStore::i_SsmSaveExec(PPDMDRVINS pDrvIns, PSSMHANDLE pSSM)
 {
@@ -1727,7 +1768,6 @@ DECLCALLBACK(int) NvramStore::i_SsmSaveExec(PPDMDRVINS pDrvIns, PSSMHANDLE pSSM)
         RTMemFree(pvData);
     AssertRCReturn(vrc, vrc);
 
-    pThis->pNvramStore->m->fSsmSaved = true;
     return pHlp->pfnSSMPutU32(pSSM, UINT32_MAX); /* sanity/terminator */
 }
 

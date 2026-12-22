@@ -1185,17 +1185,16 @@ void WebMWriter::writeSeekHeader(void)
     RTStrPrintf(szApp, sizeof(szApp), VBOX_PRODUCT " %sr%u", VBOX_VERSION_STRING, RTBldCfgRevision());
 
     Assert(m_CurSeg.m_tcAbsLastWrittenMs >= m_CurSeg.m_tcAbsStartMs);
-    const WebMTimecodeAbs tcAbsDurationMs = m_CurSeg.m_tcAbsLastWrittenMs - m_CurSeg.m_tcAbsStartMs;
+    WebMTimecodeAbs tcAbsDurationMs = m_CurSeg.m_tcAbsLastWrittenMs - m_CurSeg.m_tcAbsStartMs;
+
+    /* The duration spans from the first to the last written time code, so it is 0 if all blocks written share the
+     * same time code, e.g. if there only is a single video frame. As this is perfectly valid but the duration element
+     * must be greater than 0, use the smallest possible duration then. */
+    if (   !tcAbsDurationMs
+        && m_CurSeg.m_cClusters) /* Anything written yet? */
+        tcAbsDurationMs = 1;
 
     LogFunc(("%zu cue points, tcAbsDurationMs=%RU64\n", m_CurSeg.m_lstCuePoints.size(), tcAbsDurationMs));
-
-    /* Sanity. */
-    if (   !m_CurSeg.m_lstCuePoints.empty()
-        &&  m_CurSeg.m_tcAbsLastWrittenMs) /* There must be at least one write happened. */
-        AssertMsg(tcAbsDurationMs, ("Current segment (%zu cue points) seems to be empty (duration is 0)"
-                                    " -- tcAbsLastWrittenMs=%RU64, tcAbsStartMs=%RU64\n",
-                                    m_CurSeg.m_lstCuePoints.size(),
-                                    m_CurSeg.m_tcAbsLastWrittenMs, m_CurSeg.m_tcAbsStartMs));
 
     subStart(MkvElem_Info)
         .serializeUnsignedInteger(MkvElem_TimecodeScale, m_CurSeg.m_uTimecodeScaleFactor)

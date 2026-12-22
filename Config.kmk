@@ -907,6 +907,8 @@ VBOX_WITH_VRDP_AUTHMOD = 1
 #VBOX_WITH_VBOXFB = 1
 # The basic frontend not using Main/COM/XPCOM.
 #VBOX_WITH_VBOXBFE = 1
+# The MCP server frontend, read-only prototype (requires VBOX_WITH_PYTHON).
+#VBOX_WITH_VBOXMCP = 1
 # Enables the Python<->XPCOM, Python<->COM and (WS enabled) Python<->WS bindings.
 VBOX_WITH_PYTHON ?= 1
 # Enables the PERL<->WS binding (if WS enabled).
@@ -9653,7 +9655,8 @@ ifndef VBOX_SVN_REV
   # VBOX_SVN_REV_CONFIG_FALLBACK is not properly populated for a git checkout,
   # as the $Rev: 115404 $ is not expanded, so we have to set it based on the information in the repo.
   #
-  VBOX_SVN_REV_FALLBACK := $(shell $(GIT) log -1 $(PATH_ROOT)/Config.kmk | $(SED) -e 's/^[ \t]*//' -e '/svn:sync-xref-src-repo-rev\: r/!d' -e 's/svn:sync-xref-src-repo-rev\: r*//; t a; :a q')
+  # Only look at commits carrying the sync trailer, so local (fork) commits are skipped.
+  VBOX_SVN_REV_FALLBACK := $(shell $(GIT) log -1 '--grep=sync-xref-src-repo-rev:.r[0-9]' $(PATH_ROOT)/Config.kmk | $(SED) -e 's/^[ \t]*//' -e '/svn:sync-xref-src-repo-rev\: r/!d' -e 's/svn:sync-xref-src-repo-rev\: r*//; t a; :a q')
  endif
 
  # Rule for generating a timestamp and updating the real thing on change.
@@ -9669,7 +9672,10 @@ ifndef VBOX_SVN_REV
 	$(QUIET)$(RM) -f $@.tmp
  else
   ifneq ($(VBOX_GIT_DEP),)
-	-$(REDIRECT) -E 'LC_ALL=C' -wo $@.tmp -- $(GIT) log -1 $(PATH_ROOT)
+  # Use the newest commit with the sync trailer, skipping local commits and merges.
+	-$(REDIRECT) -E 'LC_ALL=C' -wo $@.tmp -- $(GIT) log -1 '--grep=sync-xref-src-repo-rev:.r[0-9]' $(PATH_ROOT)
+  # Append fallback in case no such commit is found.
+	$(QUIET)$(APPEND) $@.tmp 'svn:sync-xref-src-repo-rev: r$(VBOX_SVN_REV_FALLBACK)'
 	$(SED) -e 's/^[ \t]*//' -e '/svn:sync-xref-src-repo-rev\: r/!d' -e 's/svn:sync-xref-src-repo-rev\: r*/export VBOX_SVN_REV=/; t a; :a q' --output $@ $@.tmp
 	$(QUIET)$(RM) -f $@.tmp
   else

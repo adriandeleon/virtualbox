@@ -102,7 +102,22 @@ typedef struct DXDEVICE
     D3D11BLITTER                Blitter;               /* Blits one texture to another. */
 
     RTLISTANCHOR                listPendingQueries;    /* Pending queries (DXQUERY::nodePendingQuery). */
+
+    RTLISTANCHOR                listPendingFences;     /* Guest fences, oldest first (DXGPUFENCE::nodeFence). */
+    RTLISTANCHOR                listFreeFences;        /* Fences for reuse (DXGPUFENCE::nodeFence). */
+    uint32_t                    cPendingFences;        /* Number of elements in listPendingFences. */
 } DXDEVICE;
+
+/* Guest fence which is signalled when the host GPU reaches it. */
+typedef struct DXGPUFENCE
+{
+    RTLISTNODE                  nodeFence;             /* DXDEVICE::listPendingFences or listFreeFences. */
+    ID3D11Query                *pQuery;                /* D3D11_QUERY_EVENT */
+    uint32_t                    u32FenceId;            /* The guest fence. */
+} DXGPUFENCE;
+
+/* The guest can submit fences faster than the host GPU completes them. Limit the number of tracked fences. */
+#define DX_MAX_PENDING_FENCES 1024
 
 /* Kind of a texture view. */
 typedef enum VMSVGA3DBACKVIEWTYPE
@@ -329,7 +344,8 @@ typedef struct DXBOUNDINDEXBUFFER
  *   - allocate a large dynamic buffer
  *   - update the buffer with constant data in SetSingleConstantBuffer using MAP_NO_OVERWRITE
  *   - use xSSetConstantBuffers1 with offset in setupPipeline
- *   - keep track of current offFree and when the buffer is full issue a query and get a new buffer
+ *   - keep track of current offFree and when the buffer is full get a new buffer
+ *   - issue a query for a full buffer after a draw, when no constant buffer slot uses the buffer anymore
  *   - when query finishes the buffer can be reused
  */
 
@@ -341,6 +357,7 @@ typedef struct DXCONSTANTBUFFERSTATE
     ID3D11Buffer *apConstantBuffer[SVGA3D_DX_MAX_CONSTBUFFERS];
     UINT           aFirstConstant[SVGA3D_DX_MAX_CONSTBUFFERS];
     UINT           aNumConstants[SVGA3D_DX_MAX_CONSTBUFFERS];
+    DXUPLOADBUFFER *apUploadBuffer[SVGA3D_DX_MAX_CONSTBUFFERS]; /* The owners of apConstantBuffer elements. */
 } DXCONSTANTBUFFERSTATE;
 
 /* 8 * maximum constant buffer size (4096 * 16) */
@@ -834,6 +851,8 @@ static DXGI_FORMAT vmsvgaDXSurfaceFormat2Dxgi(SVGA3dSurfaceFormat format)
         case SVGA3D_BC7_UNORM:                  return DXGI_FORMAT_BC7_UNORM;
         case SVGA3D_BC7_UNORM_SRGB:             return DXGI_FORMAT_BC7_UNORM_SRGB;
         case SVGA3D_AYUV:                       return DXGI_FORMAT_AYUV;
+        /* D3D11 has no typeless variant of this format, and the guest only views it as R11G11B10_FLOAT. */
+        case SVGA3D_R11G11B10_TYPELESS:         return DXGI_FORMAT_R11G11B10_FLOAT;
 
         case SVGA3D_FORMAT_INVALID:
         case SVGA3D_FORMAT_MAX:                 break;
@@ -1549,6 +1568,9 @@ static int dxDeviceCreate(PVMSVGA3DBACKEND pBackend, DXDEVICE *pDXDevice)
         rc = VERR_NOT_SUPPORTED;
 
     RTListInit(&pDXDevice->listPendingQueries);
+    RTListInit(&pDXDevice->listPendingFences);
+    RTListInit(&pDXDevice->listFreeFences);
+    pDXDevice->cPendingFences = 0;
 
     if (SUCCEEDED(hr))
     {
@@ -1567,9 +1589,28 @@ static int dxDeviceCreate(PVMSVGA3DBACKEND pBackend, DXDEVICE *pDXDevice)
 }
 
 
+static void dxDestroyFences(PRTLISTANCHOR pList)
+{
+    DXGPUFENCE *pFence, *pNext;
+    RTListForEachSafe(pList, pFence, pNext, DXGPUFENCE, nodeFence)
+    {
+        RTListNodeRemove(&pFence->nodeFence);
+        D3D_RELEASE(pFence->pQuery);
+        RTMemFree(pFence);
+    }
+}
+
+
 static void dxDeviceDestroy(PVMSVGA3DBACKEND pBackend, DXDEVICE *pDevice)
 {
     RT_NOREF(pBackend);
+
+    if (pDevice->listPendingFences.pNext) /* The lists are not initialized if the device creation failed early. */
+    {
+        dxDestroyFences(&pDevice->listPendingFences);
+        dxDestroyFences(&pDevice->listFreeFences);
+        pDevice->cPendingFences = 0;
+    }
 
     BlitRelease(&pDevice->Blitter);
 
@@ -2297,12 +2338,20 @@ static HRESULT dxRenderTargetViewCreate(PVGASTATECC pThisCC, SVGACOTableDXRTView
             }
             else
             {
-                desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
-                                   ? D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY
-                                   : D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
-                desc.Texture2DArray.MipSlice = pEntry->desc.tex.mipSlice;
-                desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
-                desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                /* The multisample array view has no mip slice, so its fields are in other places. */
+                if (pSurface->surfaceDesc.multisampleCount > 1)
+                {
+                    desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY;
+                    desc.Texture2DMSArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DMSArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
+                else
+                {
+                    desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+                    desc.Texture2DArray.MipSlice = pEntry->desc.tex.mipSlice;
+                    desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE3D:
@@ -2378,13 +2427,21 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
             }
             else
             {
-                desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
-                                   ? D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY
-                                   : D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-                desc.Texture2DArray.MostDetailedMip = pEntry->desc.tex.mostDetailedMip;
-                desc.Texture2DArray.MipLevels = pEntry->desc.tex.mipLevels;
-                desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
-                desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                /* The multisample array view has no mip range, so its fields are in other places. */
+                if (pSurface->surfaceDesc.multisampleCount > 1)
+                {
+                    desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY;
+                    desc.Texture2DMSArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DMSArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
+                else
+                {
+                    desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+                    desc.Texture2DArray.MostDetailedMip = pEntry->desc.tex.mostDetailedMip;
+                    desc.Texture2DArray.MipLevels = pEntry->desc.tex.mipLevels;
+                    desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE3D:
@@ -2409,7 +2466,6 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
             }
             break;
         case SVGA3D_RESOURCE_BUFFEREX:
-            AssertFailed(); /** @todo test. */
             desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
             desc.BufferEx.FirstElement = pEntry->desc.bufferex.firstElement;
             desc.BufferEx.NumElements = pEntry->desc.bufferex.numElements;
@@ -2524,12 +2580,20 @@ static HRESULT dxDepthStencilViewCreate(PVGASTATECC pThisCC, SVGACOTableDXDSView
             }
             else
             {
-                desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
-                                   ? D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY
-                                   : D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
-                desc.Texture2DArray.MipSlice = pEntry->mipSlice;
-                desc.Texture2DArray.FirstArraySlice = pEntry->firstArraySlice;
-                desc.Texture2DArray.ArraySize = pEntry->arraySize;
+                /* The multisample array view has no mip slice, so its fields are in other places. */
+                if (pSurface->surfaceDesc.multisampleCount > 1)
+                {
+                    desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY;
+                    desc.Texture2DMSArray.FirstArraySlice = pEntry->firstArraySlice;
+                    desc.Texture2DMSArray.ArraySize = pEntry->arraySize;
+                }
+                else
+                {
+                    desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+                    desc.Texture2DArray.MipSlice = pEntry->mipSlice;
+                    desc.Texture2DArray.FirstArraySlice = pEntry->firstArraySlice;
+                    desc.Texture2DArray.ArraySize = pEntry->arraySize;
+                }
             }
             break;
         case SVGA3D_RESOURCE_TEXTURECUBE:
@@ -2723,8 +2787,9 @@ static int dxBackendSurfaceAlloc(PVMSVGA3DBACKENDSURFACE *ppBackendSurface)
 
 static UINT dxBindFlags(SVGA3dSurfaceAllFlags surfaceFlags)
 {
-    /* Catch unimplemented flags. */
-    Assert(!RT_BOOL(surfaceFlags & (SVGA3D_SURFACE_BIND_LOGICOPS | SVGA3D_SURFACE_BIND_RAW_VIEWS)));
+    /* Catch unimplemented flags. SVGA3D_SURFACE_BIND_RAW_VIEWS is not a bind flag,
+     * the caller sets D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS for it. */
+    Assert(!RT_BOOL(surfaceFlags & SVGA3D_SURFACE_BIND_LOGICOPS));
 
     UINT BindFlags = 0;
 
@@ -3110,6 +3175,14 @@ static int vmsvga3dBackSurfaceCreateResource(PVGASTATECC pThisCC, PVMSVGA3DSURFA
     /* First try to derive the usage from explicit hints. */
     if (pSurface->f.surfaceFlags & (SVGA3D_SURFACE_STAGING_UPLOAD | SVGA3D_SURFACE_STAGING_DOWNLOAD))
         Usage = D3D11_USAGE_STAGING;
+    else if (pSurface->f.surfaceFlags & SVGA3D_SURFACE_BIND_UAVIEW)
+    {
+        /* The GPU writes to resources with unordered access views and D3D11 does not allow
+         * this for dynamic resources. The GL 4.3 guest driver adds the flag to buffers which
+         * also have the dynamic hint and vertex or index buffer flags, e.g. persistently mapped buffers.
+         */
+        Usage = D3D11_USAGE_DEFAULT;
+    }
     else if (pSurface->f.surfaceFlags & SVGA3D_SURFACE_HINT_DYNAMIC)
         Usage = D3D11_USAGE_DYNAMIC;
     else if (pSurface->f.surfaceFlags & SVGA3D_SURFACE_HINT_STATIC)
@@ -3340,6 +3413,14 @@ static int dxEnsureResource(PVGASTATECC pThisCC, uint32_t sid,
 
     if (pSurface->pBackendSurface == NULL)
     {
+        /* A buffer which has not been updated yet gets its initial data from the guest memory. */
+        if (   pSurface->format == SVGA3D_BUFFER
+            && pSurface->paMipmapLevels[0].pSurfaceData == NULL)
+        {
+            rc = vmsvga3dSurfaceInitBufferFromMob(pThisCC, pSurface);
+            AssertRCReturn(rc, rc);
+        }
+
         /* Create the actual texture or buffer. */
         rc = vmsvga3dBackSurfaceCreateResource(pThisCC, pSurface);
         AssertRCReturn(rc, rc);
@@ -3797,6 +3878,7 @@ typedef struct DXPIPELINESTATE
     UINT                        SampleMask;
     ID3D11RenderTargetView     *apRenderTargetView[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT];
     ID3D11DepthStencilView     *pDepthStencilView;
+    ID3D11UnorderedAccessView  *apUnorderedAccessView[SVGA3D_DX11_1_MAX_UAVIEWS]; /* Views of the output merger stage. */
     UINT                        NumViewports;
     D3D11_VIEWPORT              aViewport[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
 } DXPIPELINESTATE;
@@ -3817,6 +3899,17 @@ static void dxSavePipelineState(ID3D11DeviceContext1 *pImmediateContext, DXPIPEL
     pImmediateContext->RSGetState(&pSavedState->pRasterizerState);
     pImmediateContext->OMGetBlendState(&pSavedState->pBlendState, pSavedState->BlendFactor, &pSavedState->SampleMask);
     pImmediateContext->OMGetRenderTargets(RT_ELEMENTS(pSavedState->apRenderTargetView), pSavedState->apRenderTargetView, &pSavedState->pDepthStencilView);
+
+    /* Setting render targets also unbinds the unordered access views of the output merger stage. */
+    ID3D11Device *pDevice = NULL;
+    pImmediateContext->GetDevice(&pDevice);
+    UINT const cMaxUAViews = pDevice->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1
+                           ? SVGA3D_DX11_1_MAX_UAVIEWS
+                           : SVGA3D_MAX_UAVIEWS;
+    D3D_RELEASE(pDevice);
+    RT_ZERO(pSavedState->apUnorderedAccessView);
+    pImmediateContext->OMGetRenderTargetsAndUnorderedAccessViews(0, NULL, NULL, 0, cMaxUAViews, pSavedState->apUnorderedAccessView);
+
     pSavedState->NumViewports = RT_ELEMENTS(pSavedState->aViewport);
     pImmediateContext->RSGetViewports(&pSavedState->NumViewports, &pSavedState->aViewport[0]);
 }
@@ -3849,9 +3942,22 @@ static void dxRestorePipelineState(ID3D11DeviceContext1 *pImmediateContext, DXPI
     D3D_RELEASE(SavedState.pRasterizerState);
     pImmediateContext->OMSetBlendState(SavedState.pBlendState, SavedState.BlendFactor, SavedState.SampleMask);
     D3D_RELEASE(SavedState.pBlendState);
-    pImmediateContext->OMSetRenderTargets(RT_ELEMENTS(SavedState.apRenderTargetView), SavedState.apRenderTargetView, SavedState.pDepthStencilView);
+
+    /* Render targets and unordered access views share the output slots, the latter must follow the former. */
+    UINT NumRTVs = RT_ELEMENTS(SavedState.apRenderTargetView);
+    while (NumRTVs > 0 && SavedState.apRenderTargetView[NumRTVs - 1] == NULL)
+        --NumRTVs;
+    UINT idxUAVEnd = RT_ELEMENTS(SavedState.apUnorderedAccessView);
+    while (idxUAVEnd > NumRTVs && SavedState.apUnorderedAccessView[idxUAVEnd - 1] == NULL)
+        --idxUAVEnd;
+    UINT aUAVInitialCounts[SVGA3D_DX11_1_MAX_UAVIEWS];
+    memset(aUAVInitialCounts, 0xff, sizeof(aUAVInitialCounts)); /* -1 keeps the current value of the hidden counter. */
+    pImmediateContext->OMSetRenderTargetsAndUnorderedAccessViews(NumRTVs, SavedState.apRenderTargetView, SavedState.pDepthStencilView,
+                                                                 NumRTVs, idxUAVEnd - NumRTVs,
+                                                                 &SavedState.apUnorderedAccessView[NumRTVs], aUAVInitialCounts);
     D3D_RELEASE_ARRAY(RT_ELEMENTS(SavedState.apRenderTargetView), SavedState.apRenderTargetView);
     D3D_RELEASE(SavedState.pDepthStencilView);
+    D3D_RELEASE_ARRAY(RT_ELEMENTS(SavedState.apUnorderedAccessView), SavedState.apUnorderedAccessView);
     pImmediateContext->RSSetViewports(SavedState.NumViewports, &SavedState.aViewport[0]);
 }
 
@@ -4248,6 +4354,97 @@ static DECLCALLBACK(int) vmsvga3dBackSurfaceBlitToScreen(PVGASTATECC pThisCC, VM
 }
 
 
+/* Send results of the completed queries to the guest. */
+static void dxProcessPendingQueries(PVGASTATECC pThisCC, DXDEVICE *pDXDevice)
+{
+    DXQUERY *pDXQuery, *pNext;
+    RTListForEachSafe(&pDXDevice->listPendingQueries, pDXQuery, pNext, DXQUERY, nodePendingQuery)
+    {
+        Assert(pDXQuery->u32QueryFlags & DX_QUERY_F_PENDING);
+        if (dxCheckQueryCompletion(pThisCC, pDXQuery) == VINF_TRY_AGAIN)
+            continue;
+
+        RTListNodeRemove(&pDXQuery->nodePendingQuery);
+        pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PENDING;
+    }
+}
+
+
+/** @interface_method_impl{VMSVGA3DBACKENDFUNCS3D,pfnGpuFenceInsert} */
+static DECLCALLBACK(int) vmsvga3dBackGpuFenceInsert(PVGASTATECC pThisCC, uint32_t u32FenceId)
+{
+    PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
+    AssertReturn(pState && pState->pBackend, VERR_INVALID_STATE);
+
+    DXDEVICE *pDXDevice = &pState->pBackend->dxDevice;
+    if (!pDXDevice->pDevice)
+        return VERR_INVALID_STATE;
+
+    if (pDXDevice->cPendingFences >= DX_MAX_PENDING_FENCES)
+        return VERR_TOO_MUCH_DATA;
+
+    DXGPUFENCE *pFence = RTListRemoveFirst(&pDXDevice->listFreeFences, DXGPUFENCE, nodeFence);
+    if (!pFence)
+    {
+        pFence = (DXGPUFENCE *)RTMemAllocZ(sizeof(*pFence));
+        if (!pFence)
+            return VERR_NO_MEMORY;
+
+        D3D11_QUERY_DESC qd;
+        RT_ZERO(qd);
+        qd.Query = D3D11_QUERY_EVENT;
+        HRESULT hr = pDXDevice->pDevice->CreateQuery(&qd, &pFence->pQuery);
+        if (FAILED(hr))
+        {
+            RTMemFree(pFence);
+            return VERR_NO_MEMORY;
+        }
+    }
+
+    pFence->u32FenceId = u32FenceId;
+    pDXDevice->pImmediateContext->End(pFence->pQuery);
+    /* The guest might wait for the fence, so the GPU has to start working on the commands now. */
+    pDXDevice->pImmediateContext->Flush();
+
+    RTListAppend(&pDXDevice->listPendingFences, &pFence->nodeFence);
+    ++pDXDevice->cPendingFences;
+    return VINF_SUCCESS;
+}
+
+
+/** @interface_method_impl{VMSVGA3DBACKENDFUNCS3D,pfnGpuFencePoll} */
+static DECLCALLBACK(int) vmsvga3dBackGpuFencePoll(PVGASTATECC pThisCC, bool fForce, uint32_t *pu32FenceId)
+{
+    PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
+    if (!pState || !pState->pBackend || !pState->pBackend->dxDevice.pDevice)
+        return VERR_NOT_FOUND;
+
+    DXDEVICE *pDXDevice = &pState->pBackend->dxDevice;
+    DXGPUFENCE *pFence = RTListGetFirst(&pDXDevice->listPendingFences, DXGPUFENCE, nodeFence);
+    if (!pFence)
+        return VERR_NOT_FOUND;
+
+    if (!fForce)
+    {
+        /* A failure means that the device is lost, i.e. there is nothing to wait for. */
+        BOOL queryData = FALSE;
+        HRESULT hr = pDXDevice->pImmediateContext->GetData(pFence->pQuery, &queryData, sizeof(queryData),
+                                                           D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr == S_FALSE)
+            return VINF_TRY_AGAIN;
+
+        /* The guest expects that queries before the fence are completed when the fence is signalled. */
+        dxProcessPendingQueries(pThisCC, pDXDevice);
+    }
+
+    *pu32FenceId = pFence->u32FenceId;
+    RTListNodeRemove(&pFence->nodeFence);
+    --pDXDevice->cPendingFences;
+    RTListAppend(&pDXDevice->listFreeFences, &pFence->nodeFence);
+    return VINF_SUCCESS;
+}
+
+
 static DECLCALLBACK(void) vmsvga3dBackProcessPendingTasks(PVGASTATE pThis, PVGASTATECC pThisCC)
 {
     PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
@@ -4265,16 +4462,7 @@ static DECLCALLBACK(void) vmsvga3dBackProcessPendingTasks(PVGASTATE pThis, PVGAS
         dxProcessPendingUpdates(pThisCC, pScreen);
     }
 
-    DXQUERY *pDXQuery, *pNext;
-    RTListForEachSafe(&pDXDevice->listPendingQueries, pDXQuery, pNext, DXQUERY, nodePendingQuery)
-    {
-        Assert(pDXQuery->u32QueryFlags & DX_QUERY_F_PENDING);
-        if (dxCheckQueryCompletion(pThisCC, pDXQuery) == VINF_TRY_AGAIN)
-            continue;
-
-        RTListNodeRemove(&pDXQuery->nodePendingQuery);
-        pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PENDING;
-    }
+    dxProcessPendingQueries(pThisCC, pDXDevice);
 }
 
 
@@ -4835,6 +5023,65 @@ static DECLCALLBACK(int) vmsvga3dScreenTargetUpdate(PVGASTATECC pThisCC, VMSVGAS
  *
  */
 
+/**
+ * Returns the maximum D3D11_RASTERIZER_DESC1::ForcedSampleCount for rendering
+ * without render target and depth/stencil views (UAV-only rendering).
+ *
+ * The guest uses it for framebuffers without attachments (GL_ARB_framebuffer_no_attachments).
+ * Note that ForcedSampleCount together with bound render targets (target independent
+ * rasterization) is a different feature, see VBSVGA3D_CAP_RASTERIZER_STATE_V2.
+ *
+ * @returns 0 if not supported, otherwise 4 or 8.
+ * @param   pDXDevice   The device.
+ */
+static uint32_t dxMaxForcedSampleCount(DXDEVICE *pDXDevice)
+{
+    if (!pDXDevice->pDevice || pDXDevice->FeatureLevel < D3D_FEATURE_LEVEL_11_0)
+        return 0;
+
+    D3D11_FEATURE_DATA_D3D11_OPTIONS Options;
+    RT_ZERO(Options);
+    HRESULT hr = pDXDevice->pDevice->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &Options, sizeof(Options));
+    if (FAILED(hr) || !Options.UAVOnlyRenderingForcedSampleCount)
+        return 0;
+
+    /* Report at most 8, which is enough for the guest (OpenGL 4.3 requires 4). Use the sample counts
+     * which the device supports for render targets, this also honors the VMSVGA3dMSAA setting. */
+    if (pDXDevice->MultisampleCountMask & (1 << (8 - 1)))
+        return 8;
+    if (pDXDevice->MultisampleCountMask & (1 << (4 - 1)))
+        return 4;
+    return 0;
+}
+
+
+/**
+ * Checks whether the guest can use logic operations with all render target formats.
+ *
+ * The guest uses them to implement glLogicOp, i.e. mostly with UNORM render targets.
+ * D3D11 allows logic operations only for UINT render targets, the result is undefined for
+ * other formats. Vulkan does not have this restriction, therefore report them only for DXVK.
+ *
+ * @returns true if supported.
+ * @param   pDXDevice   The device.
+ */
+static bool dxIsLogicOpSupported(DXDEVICE *pDXDevice)
+{
+#ifdef VBOX_WITH_DXVK
+    if (!pDXDevice->pDevice)
+        return false;
+
+    D3D11_FEATURE_DATA_D3D11_OPTIONS Options;
+    RT_ZERO(Options);
+    HRESULT hr = pDXDevice->pDevice->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &Options, sizeof(Options));
+    return SUCCEEDED(hr) && Options.OutputMergerLogicOp;
+#else
+    RT_NOREF(pDXDevice);
+    return false;
+#endif
+}
+
+
 static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCapIndex idx3dCaps, uint32_t *pu32Val)
 {
     PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
@@ -5374,7 +5621,7 @@ static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCap
         break;
 
     case SVGA3D_DEVCAP_LOGIC_BLENDOPS:
-        *pu32Val = 0; /* boolean */
+        *pu32Val = dxIsLogicOpSupported(&pState->pBackend->dxDevice); /* boolean */
         break;
 
     case SVGA3D_DEVCAP_RESERVED_1:
@@ -5389,6 +5636,17 @@ static DECLCALLBACK(int) vmsvga3dBackQueryCaps(PVGASTATECC pThisCC, SVGA3dDevCap
 
     case SVGA3D_DEVCAP_MULTISAMPLE_8X:
         *pu32Val = RT_BOOL(pState->pBackend->dxDevice.MultisampleCountMask & (1 << (8 - 1))); /* boolean */
+        break;
+
+    case SVGA3D_DEVCAP_MAX_FORCED_SAMPLE_COUNT:
+        *pu32Val = dxMaxForcedSampleCount(&pState->pBackend->dxDevice);
+        break;
+
+    case SVGA3D_DEVCAP_GL43:
+        /* The guest (vmwgfx.ko and Mesa) enables OpenGL 4.3 only if SM5 is supported and
+         * SVGA3D_DEVCAP_MAX_FORCED_SAMPLE_COUNT is at least 4. Report it consistently. */
+        *pu32Val = FeatureLevel >= D3D_FEATURE_LEVEL_11_0
+                && dxMaxForcedSampleCount(&pState->pBackend->dxDevice) >= 4; /* boolean */
         break;
 
     case SVGA3D_DEVCAP_MAX:
@@ -6462,6 +6720,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetSingleConstantBuffer(PVGASTATECC pThis
     if (sid == SVGA3D_INVALID_ID)
     {
         /* Clear the constant buffer slot. */
+        dxUploadBufferBind(&pCb->apUploadBuffer[slot], NULL);
         pCb->apConstantBuffer[slot] = NULL;
         pCb->aFirstConstant[slot] = 0;
         pCb->aNumConstants[slot] = 0; /* <- this marks slot as empty. */
@@ -6485,33 +6744,47 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetSingleConstantBuffer(PVGASTATECC pThis
         rc = vmsvga3dMipmapLevel(pSurface, 0, 0, &pMipLevel);
         AssertRCReturn(rc, rc);
 
-        AssertReturn(pMipLevel->pSurfaceData, VERR_INVALID_STATE); /* No data to upload. */
-
         uint32_t const cbSurface = pMipLevel->cbSurface;
         ASSERT_GUEST_RETURN(   offsetInBytes < cbSurface
                             && sizeInBytes <= cbSurface - offsetInBytes, VERR_INVALID_PARAMETER);
+        RT_UNTRUSTED_VALIDATED_FENCE();
 
-        /* Constant buffers use upload buffers (DXUPLOADBUFFERMANAGER). */
-        Assert(pSurface->pBackendSurface == NULL);
+        /* Constant buffers use upload buffers (DXUPLOADBUFFERMANAGER) and usually keep their data in
+         * system memory. However the surface has no data yet if the guest did not write to it, and
+         * the data is in a hardware resource if the surface was also used in another way, for example
+         * as a shader resource or an unordered access view by a GL 4.3 guest. Mapping handles all cases.
+         */
+        SVGA3dSurfaceImageId image;
+        image.sid = sid;
+        image.face = 0;
+        image.mipmap = 0;
+        VMSVGA3D_MAPPED_SURFACE map;
+        rc = vmsvga3dSurfaceMap(pThisCC, &image, NULL, VMSVGA3D_SURFACE_MAP_READ, VMSVGA3D_MAP_F_NONE, &map);
+        AssertRCReturn(rc, rc);
 
         DXUPLOADBUFFERMANAGER *pMgr = &pDXContext->pBackendDXContext->constantBufferManager;
         DXUPLOADBUFFER *pUploadBuffer = dxUploadBufferManagerGetBuffer(pMgr, pDXDevice->pDevice,
                                                                        pDXDevice->pImmediateContext, cbConstantAligned);
-        AssertReturn(pUploadBuffer, VERR_NO_MEMORY);
-
         D3D11_MAPPED_SUBRESOURCE mappedResource;
-        HRESULT hr = pDXDevice->pImmediateContext->Map(pUploadBuffer->pUploadBuffer, 0,
+        HRESULT hr = pUploadBuffer
+                   ? pDXDevice->pImmediateContext->Map(pUploadBuffer->pUploadBuffer, 0,
                                                        D3D11_MAP_WRITE_NO_OVERWRITE, /* MapFlags = */ 0,
-                                                       &mappedResource);
+                                                       &mappedResource)
+                   : E_OUTOFMEMORY;
+        if (SUCCEEDED(hr))
+        {
+            uint8_t *pu8Dst = (uint8_t *)mappedResource.pData + pUploadBuffer->offFree;
+            uint8_t const *pu8Src = (uint8_t const *)map.pvData + offsetInBytes;
+            memcpy(pu8Dst, pu8Src, sizeInBytes);
+            memset(&pu8Dst[sizeInBytes], 0, cbConstantAligned - sizeInBytes);
+
+            pDXDevice->pImmediateContext->Unmap(pUploadBuffer->pUploadBuffer, 0);
+        }
+
+        vmsvga3dSurfaceUnmap(pThisCC, &image, &map, /* fWritten = */ false);
         AssertReturn(SUCCEEDED(hr), VERR_NO_MEMORY);
 
-        uint8_t *pu8Dst = (uint8_t *)mappedResource.pData + pUploadBuffer->offFree;
-        uint8_t const *pu8Src = (uint8_t *)pMipLevel->pSurfaceData + offsetInBytes;
-        memcpy(pu8Dst, pu8Src, sizeInBytes);
-        memset(&pu8Dst[sizeInBytes], 0, cbConstantAligned - sizeInBytes);
-
-        pDXDevice->pImmediateContext->Unmap(pUploadBuffer->pUploadBuffer, 0);
-
+        dxUploadBufferBind(&pCb->apUploadBuffer[slot], pUploadBuffer);
         pCb->apConstantBuffer[slot] = pUploadBuffer->pUploadBuffer;
         pCb->aFirstConstant[slot] = pUploadBuffer->offFree / 16;
         pCb->aNumConstants[slot] = cbConstantAligned / 16;
@@ -10113,6 +10386,12 @@ static DECLCALLBACK(int) vmsvga3dBackDXEndQuery(PVGASTATECC pThisCC, PVMSVGA3DDX
             pDXQuery->u32QueryFlags |= DX_QUERY_F_PENDING;
         }
     }
+    else if (pDXQuery->u32QueryFlags & DX_QUERY_F_PENDING)
+    {
+        /* The guest has restarted a pending timestamp query and it is already finished. */
+        RTListNodeRemove(&pDXQuery->nodePendingQuery);
+        pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PENDING;
+    }
     return rc;
 }
 
@@ -12002,13 +12281,86 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetCOTable(PVGASTATECC pThisCC, PVMSVGA3D
 }
 
 
-static DECLCALLBACK(int) vmsvga3dBackDXBufferCopy(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
+/**
+ * Copies a range of one buffer to another on the GPU.
+ *
+ * @returns VBox status code.
+ * @retval  VERR_NOT_SUPPORTED if the copy should not be done on the GPU. The caller copies the data
+ *          by mapping the buffers in this case.
+ * @param   pThisCC     The VGA/VMSVGA state for ring-3.
+ * @param   pDXContext  The guest context which issued the command.
+ * @param   dest        The destination surface.
+ * @param   destX       Offset of the first written byte in the destination.
+ * @param   src         The source surface.
+ * @param   srcX        Offset of the first copied byte in the source.
+ * @param   width       How many bytes to copy.
+ */
+static DECLCALLBACK(int) vmsvga3dBackDXBufferCopy(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext,
+                                                  SVGA3dSurfaceId dest, uint32_t destX, SVGA3dSurfaceId src, uint32_t srcX, uint32_t width)
 {
-    PVMSVGA3DBACKEND pBackend = pThisCC->svga.p3dState->pBackend;
+    RT_NOREF(pDXContext);
 
-    RT_NOREF(pBackend, pDXContext);
-    AssertFailed(); /** @todo Implement */
-    return VERR_NOT_IMPLEMENTED;
+    PVMSVGA3DSTATE const pState = pThisCC->svga.p3dState;
+    DXDEVICE *pDevice = dxDeviceGet(pState);
+    AssertReturn(pDevice->pDevice, VERR_INVALID_STATE);
+
+    PVMSVGA3DSURFACE pSrcSurface;
+    int rc = vmsvga3dSurfaceFromSid(pState, src, &pSrcSurface);
+    AssertRCReturn(rc, rc);
+    PVMSVGA3DSURFACE pDstSurface;
+    rc = vmsvga3dSurfaceFromSid(pState, dest, &pDstSurface);
+    AssertRCReturn(rc, rc);
+    ASSERT_GUEST_RETURN(pSrcSurface->format == SVGA3D_BUFFER && pDstSurface->format == SVGA3D_BUFFER, VERR_INVALID_PARAMETER);
+
+    uint32_t const cbSrc = pSrcSurface->paMipmapLevels[0].cbSurface;
+    uint32_t const cbDst = pDstSurface->paMipmapLevels[0].cbSurface;
+    ASSERT_GUEST_RETURN(   width > 0
+                        && width <= cbSrc
+                        && srcX  <= cbSrc - width
+                        && width <= cbDst
+                        && destX <= cbDst - width,
+                        VERR_INVALID_PARAMETER);
+    RT_UNTRUSTED_VALIDATED_FENCE();
+
+    /* The data of a buffer without a hardware resource is in system memory. */
+    if (pSrcSurface->pBackendSurface == NULL)
+        return VERR_NOT_SUPPORTED;
+
+    if (pDstSurface->pBackendSurface == NULL)
+    {
+        /* Create the destination only if it will be used by the GPU. Constant buffers must stay in system memory
+         * because the data is copied to an upload buffer each time when such a buffer is set. */
+        SVGA3dSurfaceAllFlags const fGpuBinds = SVGA3D_SURFACE_BIND_VERTEX_BUFFER
+                                              | SVGA3D_SURFACE_BIND_INDEX_BUFFER
+                                              | SVGA3D_SURFACE_BIND_SHADER_RESOURCE
+                                              | SVGA3D_SURFACE_BIND_STREAM_OUTPUT
+                                              | SVGA3D_SURFACE_BIND_UAVIEW;
+        if (   !(pDstSurface->f.surfaceFlags & fGpuBinds)
+            || (pDstSurface->f.surfaceFlags & SVGA3D_SURFACE_BIND_CONSTANT_BUFFER))
+            return VERR_NOT_SUPPORTED;
+    }
+
+    /* CopySubresourceRegion requires that the regions do not overlap. The guest drivers do not copy within one buffer. */
+    ASSERT_GUEST_RETURN(src != dest || srcX >= destX + width || destX >= srcX + width, VERR_INVALID_PARAMETER);
+
+    ID3D11Resource *pSrcResource;
+    rc = dxEnsureResource(pThisCC, src, &pSrcSurface, &pSrcResource);
+    AssertRCReturn(rc, rc);
+    ID3D11Resource *pDstResource;
+    rc = dxEnsureResource(pThisCC, dest, &pDstSurface, &pDstResource);
+    AssertRCReturn(rc, rc);
+
+    LogFunc(("src sid = %u @%u -> dst sid = %u @%u, %u bytes\n", src, srcX, dest, destX, width));
+
+    D3D11_BOX SrcBox;
+    SrcBox.left   = srcX;
+    SrcBox.top    = 0;
+    SrcBox.front  = 0;
+    SrcBox.right  = srcX + width;
+    SrcBox.bottom = 1;
+    SrcBox.back   = 1;
+    pDevice->pImmediateContext->CopySubresourceRegion(pDstResource, 0, destX, 0, 0, pSrcResource, 0, &SrcBox);
+    return VINF_SUCCESS;
 }
 
 
@@ -12452,13 +12804,58 @@ static DECLCALLBACK(int) vmsvga3dBackDXDispatch(PVGASTATECC pThisCC, PVMSVGA3DDX
 }
 
 
-static DECLCALLBACK(int) vmsvga3dBackDXDispatchIndirect(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
+static DECLCALLBACK(int) vmsvga3dBackDXDispatchIndirect(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3dSurfaceId argsBufferSid, uint32_t byteOffsetForArgs)
 {
-    PVMSVGA3DBACKEND pBackend = pThisCC->svga.p3dState->pBackend;
+    DXDEVICE *pDevice = dxDeviceGet(pThisCC->svga.p3dState);
+    AssertReturn(pDevice->pDevice, VERR_INVALID_STATE);
 
-    RT_NOREF(pBackend, pDXContext);
-    AssertFailed(); /** @todo Implement */
-    return VERR_NOT_IMPLEMENTED;
+    /* D3D11 requires a valid buffer created with D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS. */
+    ASSERT_GUEST_RETURN(argsBufferSid != SVGA_ID_INVALID, VERR_INVALID_PARAMETER);
+
+    /* Get corresponding resource. Create the buffer if does not yet exist. */
+    PVMSVGA3DSURFACE pSurface;
+    ID3D11Resource *pResource;
+    int rc = dxEnsureResource(pThisCC, argsBufferSid, &pSurface, &pResource);
+    AssertRCReturn(rc, rc);
+    ASSERT_GUEST_RETURN(pSurface->pBackendSurface->enmResType == VMSVGA3D_RESTYPE_BUFFER, VERR_INVALID_PARAMETER);
+    ASSERT_GUEST_RETURN(pSurface->f.surfaceFlags & SVGA3D_SURFACE_DRAWINDIRECT_ARGS, VERR_INVALID_PARAMETER);
+
+    ID3D11Buffer *pBufferForArgs = (ID3D11Buffer *)pResource;
+
+    /* The arguments are three UINTs (D3D11_DISPATCH_INDIRECT_ARGS) at a 4 byte aligned offset.
+     * Do not rely on the D3D11 implementation to check that the arguments fit into the buffer. */
+    D3D11_BUFFER_DESC bd;
+    pBufferForArgs->GetDesc(&bd);
+    ASSERT_GUEST_RETURN(   (byteOffsetForArgs & 3) == 0
+                        && (uint64_t)byteOffsetForArgs + 3 * sizeof(UINT) <= bd.ByteWidth,
+                        VERR_INVALID_PARAMETER);
+    RT_UNTRUSTED_VALIDATED_FENCE();
+
+#if !defined(VBOX_WITH_DXVK) && !defined(VBOX_WITH_DXMT)
+    if (pThisCC->svga.p3dState->pBackend->workarounds.fAlwaysSetShaderResourceViewsForCompute)
+    {
+        /* See comments for VMSVGA3DBACKEND::workarounds. */
+        pDXContext->u64ContextFlags |= DX_CTX_F_STATE_SRV_VS
+                                     | DX_CTX_F_STATE_SRV_PS
+                                     | DX_CTX_F_STATE_SRV_GS
+                                     | DX_CTX_F_STATE_SRV_HS
+                                     | DX_CTX_F_STATE_SRV_DS
+                                     | DX_CTX_F_STATE_SRV_CS
+                                     ;
+    }
+#endif
+
+    dxSetupPipeline(pThisCC, pDXContext);
+
+    pDevice->pImmediateContext->DispatchIndirect(pBufferForArgs, byteOffsetForArgs);
+
+    dxPostDraw(pDevice, pDXContext);
+
+#ifdef DX_FLUSH_AFTER_DRAW
+    dxDeviceFlush(pDevice);
+#endif
+
+    return VINF_SUCCESS;
 }
 
 
@@ -14706,6 +15103,8 @@ static DECLCALLBACK(int) vmsvga3dBackQueryInterface(PVGASTATECC pThisCC, char co
                 p->pfnProcessPendingTasks      = vmsvga3dBackProcessPendingTasks;
                 p->pfnCreateOutputTarget       = vmsvga3dBackCreateOutputTarget;
                 p->pfnDestroyOutputTarget      = vmsvga3dBackDestroyOutputTarget;
+                p->pfnGpuFenceInsert           = vmsvga3dBackGpuFenceInsert;
+                p->pfnGpuFencePoll             = vmsvga3dBackGpuFencePoll;
             }
         }
         else

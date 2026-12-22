@@ -139,6 +139,9 @@ public:
     void setCloudMachineItems(const QList<UIVirtualMachineItemCloud*> &cloudItems);
     QUuid itemUid(int iIndex);
     const QMap<int, int> dataLengths() const;
+    /** Returns whether column @a iColumnId exists in this build at all.
+      * VM exits are only shown in debug builds. */
+    static bool columnAvailable(int iColumnId);
 
 private slots:
 

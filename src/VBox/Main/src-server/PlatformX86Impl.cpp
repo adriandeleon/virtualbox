@@ -605,11 +605,13 @@ HRESULT PlatformX86::setCPUIDLeaf(ULONG aIdx, ULONG aSubIdx, ULONG aValEax, ULON
 
 HRESULT PlatformX86::removeCPUIDLeaf(ULONG aIdx, ULONG aSubIdx)
 {
-    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+    /* the machine needs to be mutable */
+    AutoMutableStateDependency adep(mMachine);
+    if (FAILED(adep.hrc())) return adep.hrc();
 
+    /* The machine must be locked first, both are modified below. */
     AutoWriteLock mlock(mMachine COMMA_LOCKVAL_SRC_POS);
-    HRESULT hrc = mMachine->i_checkStateDependency(Machine::MutableStateDep);
-    if (FAILED(hrc)) return hrc;
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
     /*
      * Do the removal.
@@ -645,11 +647,13 @@ HRESULT PlatformX86::removeCPUIDLeaf(ULONG aIdx, ULONG aSubIdx)
 
 HRESULT PlatformX86::removeAllCPUIDLeaves()
 {
-    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+    /* the machine needs to be mutable */
+    AutoMutableStateDependency adep(mMachine);
+    if (FAILED(adep.hrc())) return adep.hrc();
 
+    /* The machine must be locked first, both are modified below. */
     AutoWriteLock mlock(mMachine COMMA_LOCKVAL_SRC_POS);
-    HRESULT hrc = mMachine->i_checkStateDependency(Machine::MutableStateDep);
-    if (FAILED(hrc)) return hrc;
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
     if (m->bd->llCpuIdLeafs.size() > 0)
     {

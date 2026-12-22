@@ -498,7 +498,15 @@ public interface nsILocalFile extends nsIFile
           <xsl:with-param name="attrname" select="$attrname" />
         </xsl:call-template>
       </xsl:variable>
-      <xsl:value-of select="concat('  public void ',  $settername, '(', $backtype, ' arg1);&#10;&#10;')" />
+      <!-- The typelib setter of a safearray attribute takes (count, array), except for octet arrays. -->
+      <xsl:choose>
+        <xsl:when test="(@safearray='yes') and not(@type='octet')">
+          <xsl:value-of select="concat('  public void ',  $settername, '(long arg1Size, ', $backtype, ' arg1);&#10;&#10;')" />
+        </xsl:when>
+        <xsl:otherwise>
+          <xsl:value-of select="concat('  public void ',  $settername, '(', $backtype, ' arg1);&#10;&#10;')" />
+        </xsl:otherwise>
+      </xsl:choose>
     </xsl:if>
 
   </xsl:for-each>

@@ -887,8 +887,17 @@ static DECLCALLBACK(VBOXSTRICTRC) efiR3NvMmioRead(PPDMDEVINS pDevIns, void *pvUs
 
 static DECLCALLBACK(int) efiSaveExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM)
 {
-    PDEVEFI pThis = PDMDEVINS_2_DATA(pDevIns, PDEVEFI);
+    PDEVEFI   pThis   = PDMDEVINS_2_DATA(pDevIns, PDEVEFI);
+    PDEVEFIR3 pThisCC = PDMDEVINS_2_DATA_CC(pDevIns, PDEVEFIR3);
     LogFlow(("efiSaveExec:\n"));
+
+    /* Bring the NVRAM store up to date, a snapshot includes the NVRAM file as well. */
+    if (pThisCC->Lun0.pDrvVfs)
+    {
+        int rc = flashR3SaveToVfs(&pThis->Flash, pDevIns, pThisCC->Lun0.pDrvVfs, pDevIns->pReg->szName, "nvram");
+        if (RT_FAILURE(rc))
+            LogRel(("EFI: Failed to save flash file to NVRAM store: %Rrc\n", rc));
+    }
 
     return flashR3SaveExec(&pThis->Flash, pDevIns, pSSM);
 }

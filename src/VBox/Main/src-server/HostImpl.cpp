@@ -1668,9 +1668,15 @@ HRESULT Host::insertUSBDeviceFilter(ULONG aPosition,
         return setError(E_INVALIDARG,
                         tr("The given USB device filter is already in the list"));
 
-    /* iterate to the position... */
-    USBDeviceFilterList::iterator itPos = m->llUSBDeviceFilters.begin();
-    std::advance(itPos, aPosition);
+    /* iterate to the position (append if it is past the end of the list)... */
+    USBDeviceFilterList::iterator itPos;
+    if (aPosition < m->llUSBDeviceFilters.size())
+    {
+        itPos = m->llUSBDeviceFilters.begin();
+        std::advance(itPos, aPosition);
+    }
+    else
+        itPos = m->llUSBDeviceFilters.end();
     /* ...and insert */
     m->llUSBDeviceFilters.insert(itPos, pFilter);
     pFilter->mInList = true;
@@ -2224,7 +2230,16 @@ HRESULT Host::i_loadSettings(const settings::Host &data)
         pFilter.createObject();
         hrc = pFilter->init(this, f);
         if (FAILED(hrc))
-            break;
+        {
+            /* Skip a filter we cannot load (e.g. a hand-edited, malformed field)
+             * instead of dropping it and all the filters after it. A failure here
+             * must not keep VBoxSVC from starting either, so only log it. */
+            com::ErrorInfo info; /* fetches and clears the error info set by init() */
+            LogRel(("Host: Ignoring global USB device filter '%s' which failed to load: %Rhrc - %ls\n",
+                    f.strName.c_str(), hrc, info.getText().raw()));
+            i_removeChild(pFilter); /* init() registered it, uninit() does not unregister it */
+            continue;
+        }
 
         m->llUSBDeviceFilters.push_back(pFilter);
         pFilter->mInList = true;

@@ -6842,9 +6842,30 @@ void MachineConfigFile::readRecordingSettings(const xml::ElementNode &elmRecordi
                 RecordingScreen::audioCodecFromString(strTemp, screenSettings.Audio.enmCodec);
             (*itScreen)->getAttributeValue("audioDeadline", (uint32_t &)screenSettings.Audio.enmDeadline);
             (*itScreen)->getAttributeValue("audioRateCtlMode", (uint32_t &)screenSettings.Audio.enmRateCtlMode);
-            (*itScreen)->getAttributeValue("audioHz",       (uint32_t &)screenSettings.Audio.uHz);
-            (*itScreen)->getAttributeValue("audioBits",     (uint32_t &)screenSettings.Audio.cBits);
-            (*itScreen)->getAttributeValue("audioChannels", (uint32_t &)screenSettings.Audio.cChannels);
+            /* The audio fields are narrower than 32 bits, so read them via a temporary
+             * (a 32-bit store into them would clobber the neighbouring fields). */
+            uint32_t uTemp;
+            if ((*itScreen)->getAttributeValue("audioHz", uTemp))
+            {
+                if (uTemp > UINT16_MAX)
+                    throw ConfigFileError(this, (*itScreen),
+                                          N_("Invalid value '%RU32' in Recording/Screen/@audioHz"), uTemp);
+                screenSettings.Audio.uHz = (uint16_t)uTemp;
+            }
+            if ((*itScreen)->getAttributeValue("audioBits", uTemp))
+            {
+                if (uTemp > UINT8_MAX)
+                    throw ConfigFileError(this, (*itScreen),
+                                          N_("Invalid value '%RU32' in Recording/Screen/@audioBits"), uTemp);
+                screenSettings.Audio.cBits = (uint8_t)uTemp;
+            }
+            if ((*itScreen)->getAttributeValue("audioChannels", uTemp))
+            {
+                if (uTemp > UINT8_MAX)
+                    throw ConfigFileError(this, (*itScreen),
+                                          N_("Invalid value '%RU32' in Recording/Screen/@audioChannels"), uTemp);
+                screenSettings.Audio.cChannels = (uint8_t)uTemp;
+            }
         }
     }
     else if (   m->sv >= SettingsVersion_v1_14

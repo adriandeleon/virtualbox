@@ -38,6 +38,7 @@
 #include "QILineEdit.h"
 #include "QIRichTextLabel.h"
 #include "QIToolButton.h"
+#include "UIFieldMessageLabel.h"
 #include "UIIconPool.h"
 #include "UIHostnameDomainNameEditor.h"
 #include "UITranslationEventListener.h"
@@ -225,6 +226,13 @@ void UIHostnameDomainNameEditor::addLineEdit(int &iRow, QLabel *&pLabel, T *&pLi
     pLayout->addWidget(pLineEdit, iRow, 1, 1, 3);
     pLabel->setBuddy(pLineEdit);
     ++iRow;
+
+    /* A row for the error message under the line-edit, hidden until there is something to say: */
+    UIFieldMessageLabel *pMessageLabel = new UIFieldMessageLabel;
+    AssertReturnVoid(pMessageLabel);
+    pLayout->addWidget(pMessageLabel, iRow, 1, 1, 3);
+    pLineEdit->setFieldMessageLabel(pMessageLabel);
+    ++iRow;
 }
 
 void UIHostnameDomainNameEditor::prepare()
@@ -246,12 +254,14 @@ void UIHostnameDomainNameEditor::prepare()
     /*
       Domain names must be 1–63 characters per label, using only alphanumeric characters and hyphens,
       with labels not starting or ending with a hyphen. Separate labels with dots, and ensure the total
-      length does not exceed 253 characters:
+      length does not exceed 253 characters. No trailing dot: IUnattended::hostname rejects it, and while
+      the user is typing "example." the validator must report Intermediate, not Acceptable, or the
+      half-typed name gets pushed to the API and fails with an error popup:
     */
     m_pDomainNameLineEdit->setValidator(
                                         new QRegularExpressionValidator(QRegularExpression(
                                                                                            "^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
-                                                                                           ")(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\\.?$"),
+                                                                                           ")(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$"),
                                                                         this));
 
 

@@ -11,3 +11,6 @@
 /tbox_patches
 /tinderclient.log
 .vscode
+# Debug builds write timestamped process logs (and debugger state) to the cwd
+/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.log
+/*.VBoxDbg

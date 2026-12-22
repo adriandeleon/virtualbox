@@ -87,6 +87,9 @@ public:
     /** Defines whether the USB is enabled. */
     void setUSBEnabled(bool fEnabled);
 
+    /** Defines @a strGuestOSTypeId, used to check memory against what the guest OS recommends. */
+    void setGuestOSTypeId(const QString &strGuestOSTypeId);
+
 protected:
 
     /** Returns whether the page content was changed. */
@@ -154,6 +157,9 @@ private:
 
     /** Holds whether the USB is enabled. */
     bool m_fIsUSBEnabled;
+
+    /** Holds the guest OS type ID. */
+    QString  m_strGuestOSTypeId;
 
     /** Holds the page data cache instance. */
     UISettingsCacheMachineSystem *m_pCache;

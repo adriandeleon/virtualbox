@@ -1529,6 +1529,7 @@ UICommon_SOURCES = \
 	src/settings/machine/UIMachineSettingsUSB.cpp \
 	src/usb/UIUSBTools.cpp \
 	src/widgets/UIAddDiskEncryptionPasswordDialog.cpp \
+	src/widgets/UIFieldMessageLabel.cpp \
 	src/widgets/UIFilePathSelector.cpp \
 	src/widgets/UIFileTableNavigationWidget.cpp \
 	src/widgets/UIFilmContainer.cpp \

@@ -572,6 +572,19 @@ static DECLCALLBACK(int) drvACPIPoller(PPDMDRVINS pDrvIns, PPDMTHREAD pThread)
                     || strcmp(DirEntry.szName, "..") == 0)
                     continue;
 #define POWER_OPEN(s, n) RTStrmOpenF("r", s, "/sys/class/power_supply/%s/" n, DirEntry.szName)
+                /* Skip the power supplies of peripherals (mice, keyboards, game
+                   controllers, ...), they don't power the host.  The kernel marks
+                   them with the scope "Device"; drivers that predate the attribute
+                   don't have it, so a missing scope is not a reason to skip. */
+                rc = POWER_OPEN(&pStrmStatus, "scope");
+                if (RT_SUCCESS(rc))
+                {
+                    rc = RTStrmGetLine(pStrmStatus, szLine, sizeof(szLine));
+                    RTStrmClose(pStrmStatus);
+                    if (   RT_SUCCESS(rc)
+                        && strcmp(szLine, "Device") == 0)
+                        continue;
+                }
                 rc = POWER_OPEN(&pStrmType, "type");
                 if (RT_FAILURE(rc))
                     continue;

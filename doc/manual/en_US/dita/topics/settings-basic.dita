@@ -7,7 +7,7 @@
     <p>On the <b outputclass="bold">Identity</b> tab of the <b outputclass="bold">General</b> settings category, you can find these settings:</p>
     <ul>
       <li>
-        <p><uicontrol>VM Name</uicontrol>: The name of the the VM, as shown in the list of VMs in the main VirtualBox Manager window. Using this name, <ph conkeyref="vbox-conkeyref-phrases/product-name"/> also saves the VM's configuration files. If you change the name, <ph conkeyref="vbox-conkeyref-phrases/product-name"/> renames these files as well. As a result, you can only use characters which are allowed for file names on your host OS.</p>
+        <p><uicontrol>VM Name</uicontrol>: The name of the VM, as shown in the list of VMs in the main VirtualBox Manager window. Using this name, <ph conkeyref="vbox-conkeyref-phrases/product-name"/> also saves the VM's configuration files. If you change the name, <ph conkeyref="vbox-conkeyref-phrases/product-name"/> renames these files as well. As a result, you can only use characters which are allowed for file names on your host OS.</p>
         <p>Note that internally, <ph conkeyref="vbox-conkeyref-phrases/product-name"/> uses unique identifiers (UUIDs) to identify virtual machines. You can display these using the <userinput>VBoxManage</userinput> commands.</p>
       </li>
       <li>

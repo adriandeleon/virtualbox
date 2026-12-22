@@ -3899,12 +3899,44 @@ int pgmPhysGCPhys2CCPtrLockless(PVMCPUCC pVCpu, RTGCPHYS GCPhys, void **ppv)
             RT_NOREF(pVM);
 # endif
 #else /** @todo a safe lockless page TLB in ring-0 needs the to ensure it gets the right invalidations. later. */
-            PGM_LOCK(pVM);
-            PPGMPAGEMAPTLBE pTlbe;
-            rc = pgmPhysPageQueryTlbeWithPage(pVM, (PPGMPAGE)pPage, GCPhys, &pTlbe);
-            AssertLogRelRCReturnStmt(rc, PGM_UNLOCK(pVM), rc);
-            pb = (uint8_t *)pTlbe->pv;
-            PGM_UNLOCK(pVM);
+# ifdef VBOX_WITH_LINEAR_HOST_PHYS_MEM
+            /*
+             * With all host memory mapped, the address can be calculated from the
+             * PGMPAGE, so for regular RAM there is no need for a TLB (or the lock).
+             *
+             * The address, state and type are all in the first quad word, so one
+             * read gets us a set that belongs together.  However, the updaters set
+             * the members one by one with the address first, so a page that is being
+             * freed may briefly look like the zero page is allocated and writable.
+             * We must not return that, so leave it to the locked code path.
+             *
+             * As with the lock, the page can be replaced the moment we've got the
+             * address.  We then just beat the updater to it.
+             */
+            PGMPAGE PageCopy;
+            PageCopy.au64[0] = ASMAtomicUoReadU64(&pPage->au64[0]);
+            PageCopy.au64[1] = 0; /* not used */
+            RTHCPHYS const HCPhys = PGM_PAGE_GET_HCPHYS_NA(&PageCopy);
+            if (RT_LIKELY(   PGM_PAGE_GET_STATE_NA(&PageCopy) == PGM_PAGE_STATE_ALLOCATED
+                          && PGM_PAGE_GET_TYPE_NA(&PageCopy)  == PGMPAGETYPE_RAM
+                          && HCPhys != pVM->pgm.s.HCPhysZeroPg
+                          && !PGM_IS_IN_NEM_MODE(pVM)))
+            {
+                void *pv = NULL;
+                rc = SUPR0HCPhysToVirt(HCPhys, &pv);
+                AssertLogRelRCReturn(rc, rc);
+                pb = (uint8_t *)pv;
+            }
+            else
+# endif
+            {
+                PGM_LOCK(pVM);
+                PPGMPAGEMAPTLBE pTlbe;
+                rc = pgmPhysPageQueryTlbeWithPage(pVM, (PPGMPAGE)pPage, GCPhys, &pTlbe);
+                AssertLogRelRCReturnStmt(rc, PGM_UNLOCK(pVM), rc);
+                pb = (uint8_t *)pTlbe->pv;
+                PGM_UNLOCK(pVM);
+            }
             RT_NOREF(pVCpu);
 #endif
         }

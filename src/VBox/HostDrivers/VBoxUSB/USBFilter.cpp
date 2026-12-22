@@ -1337,9 +1337,9 @@ USBLIB_DECL(int) USBFilterSetNumExpression(PUSBFILTER pFilter, USBFILTERIDX enmF
             rc = usbfilterSetString(pFilter, enmFieldIdx, pszExpression, false /*fPurge*/);
             if (RT_SUCCESS(rc))
                 pFilter->aFields[enmFieldIdx].enmMatch = fMustBePresent ? USBFILTERMATCH_NUM_EXPRESSION : USBFILTERMATCH_NUM_EXPRESSION_NP;
-            else if (rc == VERR_NO_DIGITS)
-                rc = VERR_INVALID_PARAMETER;
         }
+        else if (rc == VERR_NO_DIGITS)
+            rc = VERR_INVALID_PARAMETER;
     }
     return rc;
 }

@@ -155,7 +155,9 @@ const char* USBDeviceFilter::i_describeUSBFilterIdx(USBFILTERIDX aIdx)
 
     if (RT_FAILURE(vrc))
     {
-        if (vrc == VERR_INVALID_PARAMETER)
+        /* VERR_NO_DIGITS: a numeric expression with a missing number, e.g. '0-ff' or 'zz'. */
+        if (   vrc == VERR_INVALID_PARAMETER
+            || vrc == VERR_NO_DIGITS)
         {
             aErrStr.printf(tr("The %s filter expression '%s' is not valid"), i_describeUSBFilterIdx(aIdx), aValue.c_str());
             return E_INVALIDARG;
@@ -909,7 +911,7 @@ HRESULT HostUSBDeviceFilter::init(Host *aParent,
     hrc = i_usbFilterFieldSetter(USBFILTERIDX_MANUFACTURER_STR, data.strManufacturer);
     if (FAILED(hrc)) return hrc;
 
-    hrc = i_usbFilterFieldSetter(USBFILTERIDX_PRODUCT_ID, data.strProduct);
+    hrc = i_usbFilterFieldSetter(USBFILTERIDX_PRODUCT_STR, data.strProduct);
     if (FAILED(hrc)) return hrc;
 
     hrc = i_usbFilterFieldSetter(USBFILTERIDX_SERIAL_NUMBER_STR, data.strSerialNumber);

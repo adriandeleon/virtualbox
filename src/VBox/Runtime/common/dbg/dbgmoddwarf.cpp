@@ -2311,6 +2311,10 @@ typedef struct RTDWARFCFEXEC
     /** The offset relative to uPcBegin for which we're searching for a row.
      * Needed for DW_CFA_set_loc.  */
     uint64_t            offInRange;
+    /** The register rules as the CIE initial instructions left them, for
+     * DW_CFA_restore and DW_CFA_restore_extended.  NULL while executing the
+     * CIE initial instructions. */
+    uint8_t const * const *papbCieRegInstrs;
 } RTDWARFCFEXEC;
 typedef RTDWARFCFEXEC *PRTDWARFCFEXEC;
 
@@ -2350,7 +2354,7 @@ typedef RTDWARFCFEXEC *PRTDWARFCFEXEC;
                 AssertReturn(offInstr < cbInstr, VERR_DBG_MALFORMED_UNWIND_INFO); \
                 AssertReturn(cShift < 63, VERR_DWARF_LEB_OVERFLOW); \
                 b = pbInstr[offInstr++]; \
-                (a_uDst) |= (uint16_t)(b & 0x7f) << cShift; \
+                (a_uDst) |= (uint64_t)(b & 0x7f) << cShift; \
                 cShift += 7; \
             } while (b & 0x80); \
         } \
@@ -2372,11 +2376,12 @@ typedef RTDWARFCFEXEC *PRTDWARFCFEXEC;
                 AssertReturn(offInstr < cbInstr, VERR_DBG_MALFORMED_UNWIND_INFO); \
                 AssertReturn(cShift < 63, VERR_DWARF_LEB_OVERFLOW); \
                 b = pbInstr[offInstr++]; \
-                uTmp |= (uint16_t)(b & 0x7f) << cShift; \
+                uTmp |= (uint64_t)(b & 0x7f) << cShift; \
                 cShift += 7; \
             } while (b & 0x80); \
-            /* Sign extend before setting the destination value: */ \
-            cShift -= 7 + 1; \
+            /* Sign extend from the top bit of the last byte (bit 6 of it) before \
+               setting the destination value: */ \
+            cShift -= 1; \
             if (uTmp & RT_BIT_64(cShift)) \
                 uTmp |= ~(RT_BIT_64(cShift) - 1); \
             (a_uDst) = (int64_t)uTmp; \
@@ -2460,11 +2465,12 @@ static int rtDwarfUnwind_Execute(PRTDWARFCFEXEC pExecState, uint8_t const *pbIns
 
                     case DW_CFA_restore_extended:
                     {
-                        uint8_t const * const pbCurInstr = &pbInstr[offInstr - 1];
-                        uint16_t              iReg;
+                        /* Back to the rule set by the CIE initial instructions. */
+                        uint16_t iReg;
                         GET_ULEB128_AS_U14(iReg);
                         if (iReg < RT_ELEMENTS(pRow->apbRegInstrs))
-                            pRow->apbRegInstrs[iReg] = pbCurInstr;
+                            pRow->apbRegInstrs[iReg] = pExecState->papbCieRegInstrs
+                                                     ? pExecState->papbCieRegInstrs[iReg] : NULL;
                         break;
                     }
 
@@ -2584,6 +2590,42 @@ static int rtDwarfUnwind_Execute(PRTDWARFCFEXEC pExecState, uint8_t const *pbIns
                     }
 
                     /*
+                     * GNU extensions.
+                     */
+                    case DW_CFA_GNU_args_size:
+                        /* Size of the outgoing arguments pushed on the stack.  Only matters
+                           to exception handling (landing pads), not to unwinding, so skip
+                           the ULEB128 operand. */
+                        SKIP_ULEB128_OR_LEB128();
+                        break;
+
+                    case DW_CFA_GNU_negative_offset_extended:
+                    {
+                        /* Obsolete variant of DW_CFA_offset_extended with a negated offset. */
+                        uint8_t const * const pbCurInstr = &pbInstr[offInstr - 1];
+                        uint16_t              iReg;
+                        GET_ULEB128_AS_U14(iReg);
+                        if (iReg < RT_ELEMENTS(pRow->apbRegInstrs))
+                            pRow->apbRegInstrs[iReg] = pbCurInstr;
+                        SKIP_ULEB128_OR_LEB128();
+                        break;
+                    }
+
+                    case DW_CFA_GNU_window_save: /* Also DW_CFA_AARCH64_negate_ra_state. */
+                        /* No operands.  SPARC register window save, or on ARM64 the toggling of
+                           return address signing state, neither of which we model. */
+                        break;
+
+                    /*
+                     * We cannot tell the operand size of an unknown instruction, so we
+                     * cannot continue decoding after it.  Do not assert here, as this
+                     * code runs while assertion handlers print the call stack.
+                     */
+                    default:
+                        Log(("rtDwarfUnwind_Execute: Unknown instruction %#x at %#x\n", bInstr, offInstr - 1));
+                        return VERR_DWARF_TODO;
+
+                    /*
                      * This bugger is really annoying and probably never used.
                      */
                     case DW_CFA_set_loc:
@@ -2654,7 +2696,10 @@ static int rtDwarfUnwind_Execute(PRTDWARFCFEXEC pExecState, uint8_t const *pbIns
                             case DW_EH_PE_sleb128:
                             case DW_EH_PE_uleb128:
                             default:
-                                AssertMsgFailedReturn(("%#x\n", pExecState->pCie->bAddressPtrEnc), VERR_DWARF_TODO);
+                                /* Not supported.  No assertion, see rtDwarfUnwind_Execute's default case. */
+                                Log(("rtDwarfUnwind_Execute: DW_CFA_set_loc with pointer encoding %#x\n",
+                                     pExecState->pCie->bAddressPtrEnc));
+                                return VERR_DWARF_TODO;
                         }
                         AssertReturn(uAddress >= pExecState->uPcBegin, VERR_DBG_MALFORMED_UNWIND_INFO);
 
@@ -2698,10 +2743,11 @@ static int rtDwarfUnwind_Execute(PRTDWARFCFEXEC pExecState, uint8_t const *pbIns
 
             case DW_CFA_restore:
             {
-                uint8_t const * const pbCurInstr = &pbInstr[offInstr - 1];
-                uint8_t const         iReg       = bInstr & ~DW_CFA_high_bit_mask;
+                /* Back to the rule set by the CIE initial instructions. */
+                uint8_t const iReg = bInstr & ~DW_CFA_high_bit_mask;
                 if (iReg < RT_ELEMENTS(pRow->apbRegInstrs))
-                    pRow->apbRegInstrs[iReg] = pbCurInstr;
+                    pRow->apbRegInstrs[iReg] = pExecState->papbCieRegInstrs
+                                             ? pExecState->papbCieRegInstrs[iReg] : NULL;
                 break;
             }
         }
@@ -2791,8 +2837,12 @@ typedef FNDWARFUNWINDGEREGFROMSTATE *PFNDWARFUNWINDGEREGFROMSTATE;
 /**
  * Does the heavy work for figuring out the return value of a register.
  *
+ * Rules we cannot evaluate fail without asserting, as this code runs while
+ * assertion handlers print the call stack.
+ *
  * @returns IPRT status code.
  * @retval  VERR_NOT_FOUND if register is undefined.
+ * @retval  VERR_DWARF_TODO if the rule is not supported.
  *
  * @param   pRow        The DWARF unwind table "row" to use.
  * @param   uReg        The DWARF register number.
@@ -2827,12 +2877,10 @@ static int rtDwarfUnwind_CalcRegisterValue(PRTDWARFCFROW pRow, unsigned uReg, PC
                 Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): DW_CFA_offset %#RX64: %Rrc, %#RX64\n", uReg, uCfa + (int64_t)offCfa * pCie->iDataAlignFactor, rc, *puValue));
                 return rc;
             }
-            AssertReturn((bInstr & DW_CFA_high_bit_mask) == DW_CFA_restore, VERR_INTERNAL_ERROR);
-            RT_FALL_THRU();
-        case DW_CFA_restore_extended:
-            /* Need to search the CIE for the rule. */
-            Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): DW_CFA_restore/extended:\n", uReg));
-            AssertFailedReturn(VERR_DWARF_TODO);
+            /* rtDwarfUnwind_Execute records no other rules (it resolves DW_CFA_restore
+               and DW_CFA_restore_extended to the CIE rule). */
+            Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): Unexpected rule %#x\n", uReg, bInstr));
+            return VERR_INTERNAL_ERROR;
 
         case DW_CFA_offset_extended:
         {
@@ -2851,6 +2899,17 @@ static int rtDwarfUnwind_CalcRegisterValue(PRTDWARFCFROW pRow, unsigned uReg, PC
             GET_LEB128_AS_I63(offCfa);
             int rc = pState->pfnReadStack(pState, uCfa + offCfa * pCie->iDataAlignFactor, cbValue, puValue);
             Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): DW_CFA_offset_extended_sf %#RX64: %Rrc, %#RX64\n", uReg, uCfa + offCfa * pCie->iDataAlignFactor, rc, *puValue));
+            return rc;
+        }
+
+        case DW_CFA_GNU_negative_offset_extended:
+        {
+            SKIP_ULEB128_OR_LEB128();
+            uint64_t offCfa;
+            GET_ULEB128_AS_U63(offCfa);
+            int rc = pState->pfnReadStack(pState, uCfa - (int64_t)offCfa * pCie->iDataAlignFactor, cbValue, puValue);
+            Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): DW_CFA_GNU_negative_offset_extended %#RX64: %Rrc, %#RX64\n",
+                  uReg, uCfa - (int64_t)offCfa * pCie->iDataAlignFactor, rc, *puValue));
             return rc;
         }
 
@@ -2890,11 +2949,11 @@ static int rtDwarfUnwind_CalcRegisterValue(PRTDWARFCFROW pRow, unsigned uReg, PC
 
         case DW_CFA_expression:
             Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): DW_CFA_expression: TODO\n", uReg));
-            AssertFailedReturn(VERR_DWARF_TODO);
+            return VERR_DWARF_TODO;
 
         case DW_CFA_val_expression:
             Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): DW_CFA_val_expression: TODO\n", uReg));
-            AssertFailedReturn(VERR_DWARF_TODO);
+            return VERR_DWARF_TODO;
 
         case DW_CFA_undefined:
             Log8(("rtDwarfUnwind_CalcRegisterValue(%#x): DW_CFA_undefined\n", uReg));
@@ -3014,7 +3073,8 @@ static int rtDwarfUnwind_UpdateStateFromRow(PRTDBGUNWINDSTATE pState, PRTDWARFCF
     }
     else
     {
-        AssertFailed();
+        /* DW_CFA_def_cfa_expression is not supported.  No assertion, see rtDwarfUnwind_CalcRegisterValue. */
+        Log8(("rtDwarfUnwind_UpdateStateFromRow: DW_CFA_def_cfa_expression: TODO\n"));
         return VERR_DWARF_TODO;
     }
     Log8(("rtDwarfUnwind_UpdateStateFromRow: uCfa=%RX64\n", uCfa));
@@ -3161,12 +3221,19 @@ static int rtDwarfUnwind_ProcessFde(PRTDWARFCURSOR pCursor, PCRTDWARFCIEINFO pCi
      * Now "execute" the programs till we've constructed the desired row.
      */
     RTDWARFCFROW            Row;
-    RTDWARFCFEXEC           ExecState = { &Row, offInRange, 0, true /** @todo byte-order*/, pCie, uPcBegin, offInRange };
+    RTDWARFCFEXEC           ExecState = { &Row, offInRange, 0, true /** @todo byte-order*/, pCie, uPcBegin, offInRange, NULL };
     RT_ZERO(Row);
 
     int rc = rtDwarfUnwind_Execute(&ExecState, pCie->pbInstructions, (uint32_t)pCie->cbInstructions);
     if (rc == VINF_TRY_AGAIN)
+    {
+        /* Keep the CIE rules for DW_CFA_restore and DW_CFA_restore_extended in the FDE instructions. */
+        uint8_t const *apbCieRegInstrs[RT_ELEMENTS(Row.apbRegInstrs)];
+        memcpy(apbCieRegInstrs, ExecState.pRow->apbRegInstrs, sizeof(apbCieRegInstrs));
+        ExecState.papbCieRegInstrs = apbCieRegInstrs;
+
         rc = rtDwarfUnwind_Execute(&ExecState, pCursor->pb, (uint32_t)pCursor->cbUnitLeft);
+    }
 
     /* On success, extract whatever state we've got. */
     if (RT_SUCCESS(rc))

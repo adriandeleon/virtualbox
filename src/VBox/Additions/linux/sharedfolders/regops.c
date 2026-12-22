@@ -3698,34 +3698,33 @@ static int vbsf_readpage(struct file *file, struct page *page)
 
 
 /**
- * Used to write out the content of a dirty page cache page to the host file.
+ * Writes the content of a page cache page to the host file.
  *
- * Needed for mmap and writes when the file is mmapped in a shared+writeable
- * fashion.
+ * Worker for vbsf_writepage() and vbsf_writepages(), the caller has the page
+ * locked and takes care of the page flags.
+ *
+ * @returns 0 on success, negative errno on failure.
+ * @param   mapping     The address space the page belongs to.
+ * @param   page        The page to write out.
+ * @param   idxPage     The index of the page within the file.
  */
-#if RTLNX_VER_MAX(6,16,0) && !RTLNX_RHEL_RANGE(10,3, 10,99)
-# if RTLNX_VER_MIN(2,5,52)
-static int vbsf_writepage(struct page *page, struct writeback_control *wbc)
-# else
-static int vbsf_writepage(struct page *page)
-# endif
+static int vbsf_writepage_worker(struct address_space *mapping, struct page *page, pgoff_t idxPage)
 {
-    struct address_space   *mapping = page->mapping;
     struct inode           *inode   = mapping->host;
     struct vbsf_inode_info *sf_i    = VBSF_GET_INODE_INFO(inode);
     struct vbsf_handle     *pHandle = vbsf_handle_find(sf_i, VBSF_HANDLE_F_WRITE, VBSF_HANDLE_F_APPEND);
     int                     err;
 
-    SFLOGFLOW(("vbsf_writepage: inode=%p page=%p off=%#llx pHandle=%p (%#llx)\n",
-               inode, page, (uint64_t)page->index << PAGE_SHIFT, pHandle, pHandle ? pHandle->hHost : 0));
+    SFLOGFLOW(("vbsf_writepage_worker: inode=%p page=%p off=%#llx pHandle=%p (%#llx)\n",
+               inode, page, (uint64_t)idxPage << PAGE_SHIFT, pHandle, pHandle ? pHandle->hHost : 0));
 
     if (pHandle) {
         struct vbsf_super_info *pSuperInfo = VBSF_GET_SUPER_INFO(inode->i_sb);
         VBOXSFWRITEPGLSTREQ    *pReq       = (VBOXSFWRITEPGLSTREQ *)VbglR0PhysHeapAlloc(sizeof(*pReq));
         if (pReq) {
             uint64_t const cbFile          = i_size_read(inode);
-            uint64_t const offInFile       = (uint64_t)page->index << PAGE_SHIFT;
-            uint32_t const cbToWrite       = page->index != (cbFile >> PAGE_SHIFT) ? PAGE_SIZE
+            uint64_t const offInFile       = (uint64_t)idxPage << PAGE_SHIFT;
+            uint32_t const cbToWrite       = idxPage != (cbFile >> PAGE_SHIFT) ? PAGE_SIZE
                                            : (uint32_t)cbFile & (uint32_t)PAGE_OFFSET_MASK;
             int            vrc;
 
@@ -3750,26 +3749,12 @@ static int vbsf_writepage(struct page *page)
                 if (   offEndOfWrite > cbFile
                     && offEndOfWrite > i_size_read(inode))
                     i_size_write(inode, offEndOfWrite);
-
-# if RTLNX_VER_MAX(6,12,0)
-                /* Update and unlock the page. */
-                if (PageError(page))
-                    ClearPageError(page);
-# endif
-                SetPageUptodate(page);
-                unlock_page(page);
-
-                vbsf_handle_release(pHandle, pSuperInfo, "vbsf_writepage");
-                return 0;
-            }
-
-            /*
-             * We failed.
-             */
-            err = -EIO;
+                err = 0;
+            } else
+                err = -EIO;
         } else
             err = -ENOMEM;
-        vbsf_handle_release(pHandle, pSuperInfo, "vbsf_writepage");
+        vbsf_handle_release(pHandle, pSuperInfo, "vbsf_writepage_worker");
     } else {
         /** @todo we could re-open the file here and deal with this... */
         static uint64_t volatile s_cCalls = 0;
@@ -3777,13 +3762,70 @@ static int vbsf_writepage(struct page *page)
             printk("vbsf_writepage: no writable handle for %s..\n", sf_i->path->String.ach);
         err = -EIO;
     }
+    return err;
+}
+
+
+#if RTLNX_VER_MAX(6,16,0) && !RTLNX_RHEL_RANGE(10,3, 10,99)
+/**
+ * Used to write out the content of a dirty page cache page to the host file.
+ *
+ * Needed for mmap and writes when the file is mmapped in a shared+writeable
+ * fashion.
+ */
+# if RTLNX_VER_MIN(2,5,52)
+static int vbsf_writepage(struct page *page, struct writeback_control *wbc)
+# else
+static int vbsf_writepage(struct page *page)
+# endif
+{
+    int err = vbsf_writepage_worker(page->mapping, page, page->index);
+    if (!err) {
 # if RTLNX_VER_MAX(6,12,0)
-    SetPageError(page);
+        /* Update and unlock the page. */
+        if (PageError(page))
+            ClearPageError(page);
+# endif
+        SetPageUptodate(page);
+    }
+# if RTLNX_VER_MAX(6,12,0)
+    else
+        SetPageError(page);
 # endif
     unlock_page(page);
     return err;
 }
-#endif /* < 6.16.0 */
+
+#else  /* >= 6.16.0 */
+
+/**
+ * Writes out the dirty page cache pages of a file to the host file.
+ *
+ * Needed for msync, fsync and writeback when the file is mmapped in a
+ * shared+writeable fashion.  The kernel no longer calls
+ * address_space_operations::writepage, and without this the dirty pages would
+ * never reach the host.
+ */
+static int vbsf_writepages(struct address_space *mapping, struct writeback_control *wbc)
+{
+    struct folio *folio = NULL;
+    int           err   = 0;
+
+    SFLOGFLOW(("vbsf_writepages: mapping=%p sync_mode=%d\n", mapping, wbc->sync_mode));
+
+    /* writeback_iter() hands us the dirty folios locked and cleared for I/O.  We
+       don't enable large folios on the mapping, so each folio is a single page. */
+    while ((folio = writeback_iter(mapping, wbc, folio, &err)) != NULL) {
+        folio_start_writeback(folio);
+        err = vbsf_writepage_worker(mapping, folio_page(folio, 0), folio->index);
+        if (err)
+            mapping_set_error(mapping, err);
+        folio_end_writeback(folio);
+        folio_unlock(folio);
+    }
+    return err;
+}
+#endif /* >= 6.16.0 */
 
 
 #if RTLNX_VER_MIN(2,6,24)
@@ -3929,8 +3971,10 @@ struct address_space_operations vbsf_reg_aops = {
 #endif
 #if RTLNX_VER_MAX(6,16,0) && !RTLNX_RHEL_RANGE(10,3, 10,99)
     .writepage      = vbsf_writepage,
-#endif
     /** @todo Need .writepages if we want msync performance...  */
+#else
+    .writepages     = vbsf_writepages,
+#endif
 #if RTLNX_VER_MIN(5,18,0) || RTLNX_RHEL_RANGE(9,2, 9,99)
     .dirty_folio = filemap_dirty_folio,
 #elif RTLNX_VER_MIN(2,5,12)

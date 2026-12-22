@@ -1216,12 +1216,36 @@ static DECLCALLBACK(VBOXSTRICTRC) vmR3Suspend(PVM pVM, PVMCPU pVCpu, void *pvUse
      */
     if (pVCpu->idCpu == pVM->cCpus - 1)
     {
-        int rc = vmR3TrySetState(pVM, "VMR3Suspend", 2,
+        /*
+         * A live save or teleportation may have suspended the VM for its
+         * final phase just before we got here, which the caller can't know.
+         * The VM may also still be suspended after such a save completed,
+         * until the caller of VMR3Save or VMR3Teleport resumes it (Suspended,
+         * coming from Saving).  That's no caller bug, so fail quietly instead
+         * of having vmR3TrySetState complain about it.  (The critical section
+         * nests.)
+         */
+        PUVM pUVM = pVM->pUVM;
+        RTCritSectEnter(&pUVM->vm.s.AtStateCritSect);
+        int           rc;
+        VMSTATE const enmVMStateCur = pVM->enmVMState;
+        if (   enmVMStateCur == VMSTATE_SUSPENDED_LS
+            || enmVMStateCur == VMSTATE_SAVING
+            || (   enmVMStateCur == VMSTATE_SUSPENDED
+                && pUVM->vm.s.enmPrevVMState == VMSTATE_SAVING))
+        {
+            LogRel(("VMR3Suspend: The VM is already suspended for saving its state (%s)\n",
+                    VMR3GetStateName(enmVMStateCur)));
+            rc = VERR_VM_INVALID_VM_STATE;
+        }
+        else
+            rc = vmR3TrySetState(pVM, "VMR3Suspend", 2,
                                  VMSTATE_SUSPENDING,        VMSTATE_RUNNING,
                                  VMSTATE_SUSPENDING_EXT_LS, VMSTATE_RUNNING_LS);
+        RTCritSectLeave(&pUVM->vm.s.AtStateCritSect);
         if (RT_FAILURE(rc))
             return rc;
-        pVM->pUVM->vm.s.enmSuspendReason = enmReason;
+        pUVM->vm.s.enmSuspendReason = enmReason;
     }
 
     VMSTATE enmVMState = VMR3GetState(pVM);
@@ -1467,7 +1491,22 @@ static DECLCALLBACK(VBOXSTRICTRC) vmR3LiveDoSuspend(PVM pVM, PVMCPU pVCpu, void 
         }
     }
 
+    /*
+     * If the VM is already suspended, there is nothing more to do here and
+     * vmR3LiveDoStep2 takes it on from the current state.  A VM suspended
+     * by VMR3Suspend (SuspendedExtLS) stays suspended afterwards, so
+     * *pfSuspended is left alone.  A reset during the live save suspends
+     * the VM on our behalf (SuspendedLS), so report that like
+     * vmR3LiveDoStep1Cleanup does.
+     */
     VMSTATE enmVMState = VMR3GetState(pVM);
+    if (   enmVMState == VMSTATE_SUSPENDED_EXT_LS
+        || enmVMState == VMSTATE_SUSPENDED_LS)
+    {
+        if (enmVMState == VMSTATE_SUSPENDED_LS && pVCpu->idCpu == 0)
+            *pfSuspended = true;
+        return VINF_EM_SUSPEND;
+    }
     AssertMsgReturn(enmVMState == VMSTATE_SUSPENDING_LS,
                     ("%s\n", VMR3GetStateName(enmVMState)),
                     VERR_VM_UNEXPECTED_UNSTABLE_STATE);

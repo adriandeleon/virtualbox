@@ -36,6 +36,7 @@
 #include "QILineEdit.h"
 #include "UIGlobalSession.h"
 #include "UIIconPool.h"
+#include "UIFieldMessageLabel.h"
 #include "UIFilePathSelector.h"
 #include "UIMediumTools.h"
 #include "UINameAndSystemEditor.h"
@@ -63,12 +64,14 @@ UINameAndSystemEditor::UINameAndSystemEditor(QWidget *pParent,
     // widgets: name
     , m_pLabelName(0)
     , m_pEditorName(0)
+    , m_pLabelNameMessage(0)
     // widgets: path
     , m_pLabelPath(0)
     , m_pSelectorPath(0)
     // widgets: image
     , m_pLabelImage(0)
     , m_pSelectorImage(0)
+    , m_pLabelImageMessage(0)
     // widgets: edition
     , m_pLabelEdition(0)
     , m_pComboEdition(0)
@@ -245,6 +248,9 @@ void UINameAndSystemEditor::markNameEditor(bool fError, const QString &strErrorM
 {
     if (m_pEditorName)
         m_pEditorName->mark(fError, strErrorMessage, strNoErrorMessage);
+    /* Say what is wrong under the field too, but do not greet an untouched empty name with an error: */
+    if (m_pLabelNameMessage)
+        m_pLabelNameMessage->setMessage(fError && !name().isEmpty() ? strErrorMessage : QString());
 }
 
 void UINameAndSystemEditor::markImageEditor(bool fError, const QString &strErrorMessage, const QString &strNoErrorMessage)
@@ -256,6 +262,9 @@ void UINameAndSystemEditor::markImageEditor(bool fError, const QString &strError
         m_pSelectorImage->setMarkable(false);
     else
         m_pSelectorImage->mark(fError, strErrorMessage, strNoErrorMessage);
+    /* Say what is wrong under the field too: */
+    if (m_pLabelImageMessage)
+        m_pLabelImageMessage->setMessage(fError && !ISOImagePath().isEmpty() ? strErrorMessage : QString());
 }
 
 void UINameAndSystemEditor::setEditionNameAndIndices(const QVector<QString> &names, const QVector<ulong> &ids)
@@ -451,6 +460,11 @@ void UINameAndSystemEditor::prepareWidgets()
                 m_pLayout->addWidget(m_pEditorName, iRow, 1, 1, 2);
             }
             ++iRow;
+            /* Prepare name message, hidden until there is something to say: */
+            m_pLabelNameMessage = new UIFieldMessageLabel(this);
+            if (m_pLabelNameMessage)
+                m_pLayout->addWidget(m_pLabelNameMessage, iRow, 1, 1, 2);
+            ++iRow;
         }
 
         if (m_fChoosePath)
@@ -498,6 +512,11 @@ void UINameAndSystemEditor::prepareWidgets()
                 m_pSelectorImage->setRecentMediaListType(UIMediumDeviceType_DVD);
                 m_pLayout->addWidget(m_pSelectorImage, iRow, 1, 1, 2);
             }
+            ++iRow;
+            /* Prepare image message, hidden until there is something to say: */
+            m_pLabelImageMessage = new UIFieldMessageLabel(this);
+            if (m_pLabelImageMessage)
+                m_pLayout->addWidget(m_pLabelImageMessage, iRow, 1, 1, 2);
             ++iRow;
         }
 

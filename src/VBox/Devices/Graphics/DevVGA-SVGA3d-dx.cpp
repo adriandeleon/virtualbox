@@ -1364,8 +1364,15 @@ static int dxEndQuery(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3d
 {
     PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
 
+    /* Timestamp query has no Begin, the guest just ends it again in order to get a new timestamp. */
+    bool const fTimestampRestart =    pEntry->type == SVGA3D_QUERYTYPE_TIMESTAMP
+                                   && (   pEntry->state == SVGADX_QDSTATE_PENDING
+                                       || pEntry->state == SVGADX_QDSTATE_FINISHED);
+
     int rc = VINF_SUCCESS;
-    if (pEntry->state == SVGADX_QDSTATE_ACTIVE || pEntry->state == SVGADX_QDSTATE_IDLE)
+    if (   pEntry->state == SVGADX_QDSTATE_ACTIVE
+        || pEntry->state == SVGADX_QDSTATE_IDLE
+        || fTimestampRestart)
     {
         uint32_t u32QueryState;
 
@@ -1374,7 +1381,7 @@ static int dxEndQuery(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3d
             /* Backend will write the result back when is it ready. */
             if (pEntry->type == SVGA3D_QUERYTYPE_TIMESTAMP)
             {
-                ASSERT_GUEST(pEntry->state == SVGADX_QDSTATE_IDLE); /* Timestamp query has no Begin. */
+                ASSERT_GUEST(pEntry->state != SVGADX_QDSTATE_ACTIVE); /* Timestamp query has no Begin. */
 
                 u32QueryState = SVGA3D_QUERYSTATE_PENDING;
                 dxMobWrite(pSvgaR3State, pEntry->mobid, pEntry->offset, &u32QueryState, sizeof(u32QueryState));
@@ -3119,19 +3126,33 @@ int vmsvga3dDXReadbackCOTable(PVGASTATECC pThisCC, SVGA3dCmdDXReadbackCOTable co
 }
 
 
-int vmsvga3dDXBufferCopy(PVGASTATECC pThisCC, uint32_t idDXContext)
+/**
+ * Copies a range of one buffer to another using the backend.
+ *
+ * @returns VBox status code.
+ * @retval  VERR_NOT_SUPPORTED if the backend can not do this copy. The caller should copy the data itself.
+ * @param   pThisCC     The VGA/VMSVGA state for ring-3.
+ * @param   idDXContext The guest context which issued the command.
+ * @param   pCmd        The command.
+ */
+int vmsvga3dDXBufferCopy(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXBufferCopy const *pCmd)
 {
     int rc;
     PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
-    AssertReturn(pSvgaR3State->pFuncsDX && pSvgaR3State->pFuncsDX->pfnDXBufferCopy, VERR_INVALID_STATE);
+    if (!pSvgaR3State->pFuncsDX || !pSvgaR3State->pFuncsDX->pfnDXBufferCopy)
+        return VERR_NOT_SUPPORTED;
     PVMSVGA3DSTATE p3dState = pThisCC->svga.p3dState;
     AssertReturn(p3dState, VERR_INVALID_STATE);
+
+    /* The copy does not use the context state, so the command is also valid without a context. */
+    if (idDXContext == SVGA3D_INVALID_ID)
+        return VERR_NOT_SUPPORTED;
 
     PVMSVGA3DDXCONTEXT pDXContext;
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
 
-    rc = pSvgaR3State->pFuncsDX->pfnDXBufferCopy(pThisCC, pDXContext);
+    rc = pSvgaR3State->pFuncsDX->pfnDXBufferCopy(pThisCC, pDXContext, pCmd->dest, pCmd->destX, pCmd->src, pCmd->srcX, pCmd->width);
     return rc;
 }
 
@@ -3691,7 +3712,7 @@ int vmsvga3dDXDispatch(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXDis
 }
 
 
-int vmsvga3dDXDispatchIndirect(PVGASTATECC pThisCC, uint32_t idDXContext)
+int vmsvga3dDXDispatchIndirect(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXDispatchIndirect const *pCmd)
 {
     int rc;
     PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
@@ -3703,7 +3724,7 @@ int vmsvga3dDXDispatchIndirect(PVGASTATECC pThisCC, uint32_t idDXContext)
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
 
-    rc = pSvgaR3State->pFuncsDX->pfnDXDispatchIndirect(pThisCC, pDXContext);
+    rc = pSvgaR3State->pFuncsDX->pfnDXDispatchIndirect(pThisCC, pDXContext, pCmd->argsBufferSid, pCmd->byteOffsetForArgs);
     dxPostDraw(pThisCC, pDXContext);
     return rc;
 }

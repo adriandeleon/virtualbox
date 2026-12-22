@@ -57,6 +57,14 @@
 #define BOOL PRBool
 #include <dlfcn.h>
 
+/* QNativeInterface::QWaylandApplication came with Qt 6.5 and is only there
+ * when Qt was built with Wayland support (it isn't on e.g. Gentoo with -wayland): */
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0) && defined(RT_OS_LINUX)
+# if QT_CONFIG(wayland)
+#  define VBOX_GUI_WITH_QT_WAYLAND_APPLICATION
+# endif
+#endif
+
 bool NativeWindowSubsystem::hasXdgDesktopPortal()
 {
     return QDBusConnection::sessionBus().interface()->isServiceRegistered("org.freedesktop.portal.Desktop");
@@ -69,7 +77,7 @@ VBGHDISPLAYSERVERTYPE NativeWindowSubsystem::displayServerType()
     QNativeInterface::QX11Application *pX11App = qApp->nativeInterface<QNativeInterface::QX11Application>();
     if (pX11App)
         return VBGHDISPLAYSERVERTYPE_X11;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0) && defined(RT_OS_LINUX)
+#ifdef VBOX_GUI_WITH_QT_WAYLAND_APPLICATION
     QNativeInterface::QWaylandApplication *pWaylandApp = qApp->nativeInterface<QNativeInterface::QWaylandApplication>();
     if (pWaylandApp)
         return VBGHDISPLAYSERVERTYPE_PURE_WAYLAND;
@@ -100,7 +108,7 @@ bool NativeWindowSubsystem::X11IsCompositingManagerRunning()
 
 bool NativeWindowSubsystem::WaylandIsCompositingManagerRunning()
 {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0) && defined(RT_OS_LINUX)
+#ifdef VBOX_GUI_WITH_QT_WAYLAND_APPLICATION
     QNativeInterface::QWaylandApplication *pWaylandApp = qApp->nativeInterface<QNativeInterface::QWaylandApplication>();
     if (pWaylandApp)
     {

@@ -994,7 +994,7 @@ void Display::i_handleDisplayUpdate(unsigned uScreenId, int x, int y, int w, int
                         if (image.resize(cbData)) /** @todo r=andy Improve this -- this is slow! */
                         {
                             uint8_t *pu8Dst = image.raw();
-                            const uint8_t *pu8Src = pbAddress + ulBytesPerLine * y + x * ulBitsPerPixel;
+                            const uint8_t *pu8Src = pbAddress + ulBytesPerLine * y + x * uDstBytesPerPixel;
 
                             for (int i = 0; i < h; ++i)
                             {
@@ -1006,9 +1006,8 @@ void Display::i_handleDisplayUpdate(unsigned uScreenId, int x, int y, int w, int
                             pFramebuffer->NotifyUpdateImage(x, y, w, h, ComSafeArrayAsInParam(image));
 
 #ifdef VBOX_WITH_RECORDING
-                            i_recordingScreenUpdate(uScreenId,
-                                                    image.raw(), uDstBytesPerLine * h,
-                                                    x, y, w, h, uDstBytesPerLine);
+                            /* Takes the source bitmap, as image only contains the updated area. */
+                            i_recordingScreenUpdate(uScreenId, x, y, w, h);
 #endif
                         }
                         else
@@ -1018,6 +1017,16 @@ void Display::i_handleDisplayUpdate(unsigned uScreenId, int x, int y, int w, int
             }
         }
     }
+#ifdef VBOX_WITH_RECORDING
+    else
+    {
+        /* Recording does not depend on a framebuffer being attached, e.g. when running headless. */
+        i_checkCoordBounds(&x, &y, &w, &h, pFBInfo->w, pFBInfo->h);
+
+        if (w != 0 && h != 0)
+            i_recordingScreenUpdate(uScreenId, x, y, w, h);
+    }
+#endif
 
 #ifndef VBOX_WITH_HGSMI
     if (!mVideoAccelLegacy.fVideoAccelEnabled)

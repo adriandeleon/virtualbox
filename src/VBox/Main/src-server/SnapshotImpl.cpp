@@ -378,7 +378,8 @@ HRESULT Snapshot::getName(com::Utf8Str &aName)
 }
 
 /**
- *  @note Locks this object for writing, then calls Machine::onSnapshotChange()
+ *  @note Locks the machine for reading, then this object for writing, then calls
+ *  Machine::onSnapshotChange()
  *  (see its lock requirements).
  */
 HRESULT Snapshot::setName(const com::Utf8Str &aName)
@@ -391,6 +392,14 @@ HRESULT Snapshot::setName(const com::Utf8Str &aName)
 
     if (!test.isZero() && test.isValid())
         return setError(E_INVALIDARG, tr("A machine cannot have a UUID as its name"));
+
+    /* The new settings file could end up without the change. */
+    {
+        AutoReadLock mlock(m->pMachine COMMA_LOCKVAL_SRC_POS);
+        hrc = m->pMachine->i_checkNotMoving();
+        if (FAILED(hrc))
+            return hrc;
+    }
 
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
@@ -414,6 +423,14 @@ HRESULT Snapshot::getDescription(com::Utf8Str &aDescription)
 HRESULT Snapshot::setDescription(const com::Utf8Str &aDescription)
 {
     HRESULT hrc = S_OK;
+
+    /* The new settings file could end up without the change. */
+    {
+        AutoReadLock mlock(m->pMachine COMMA_LOCKVAL_SRC_POS);
+        hrc = m->pMachine->i_checkNotMoving();
+        if (FAILED(hrc))
+            return hrc;
+    }
 
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
     if (m->strDescription != aDescription)
@@ -1617,6 +1634,115 @@ private:
 //
 ////////////////////////////////////////////////////////////////////////////////
 
+/**
+ * Sets the machine state for saving the state of a running or paused VM, or
+ * for an operation on its snapshots, and tells the VM process about it.
+ *
+ * The VM process must not be called while owning the machine lock.  When the
+ * guest powers itself off, Console::i_vmstateChangeCallback() waits for our lock
+ * while owning the console lock, which the VM process needs for updating its
+ * state.  So, the lock is released temporarily.  The new machine state keeps
+ * everybody else from starting another operation meanwhile, but the VM process
+ * may change the state.
+ *
+ * This must be called before creating the thread doing the work, as that expects
+ * the VM process to be in the new state.  If this method succeeds and the thread
+ * can't be created, i_endOnlineStateOperation() needs to be called and then
+ * the progress object completed.
+ *
+ * @returns COM status code.  On failure (error info set) everything is undone and
+ *          the operation must not be started.
+ * @param   aMachineState   The machine state to set.
+ * @param   aProgress       The progress object of the operation.  From now on
+ *                          uninit() waits for it, so that the session machine
+ *                          doesn't go away while the lock is released.
+ *                          Completed on failure.
+ * @param   alock           The machine lock, owned exactly once by the caller.
+ *                          Released temporarily.
+ *
+ * @note No other locks may be owned.
+ */
+HRESULT SessionMachine::i_beginOnlineStateOperation(MachineState_T aMachineState, const ComObjPtr<Progress> &aProgress,
+                                                    AutoWriteLock &alock)
+{
+    ComPtr<IInternalSessionControl> pDirectControl;
+    if (mData->mSession.mState == SessionState_Locked)
+        pDirectControl = mData->mSession.mDirectControl;
+    if (   pDirectControl.isNull()
+        || mfUninitPending)
+        return setError(VBOX_E_INVALID_VM_STATE, tr("The virtual machine is not running or is being shut down"));
+
+    mSaveSettingsTaskProgress = aProgress;
+    i_setMachineState(aMachineState);
+
+    alock.release();
+    pDirectControl->UpdateMachineState(aMachineState);
+    alock.acquire();
+
+    /* A live snapshot turns into an online one when the VM gets suspended, that's fine. */
+    MachineState_T enmCurState = mData->mMachineState;
+    if (   enmCurState == aMachineState
+        || (   aMachineState == MachineState_LiveSnapshotting
+            && enmCurState == MachineState_OnlineSnapshotting))
+        return S_OK;
+
+    /* The VM process was faster with changing the state.  It ignores our update if it
+     * is powering off, otherwise (e.g. paused by the user) it must be told to go back
+     * to the state it had. */
+    while (   Global::IsOnline(enmCurState)
+           && enmCurState != MachineState_Stopping)
+    {
+        alock.release();
+        pDirectControl->UpdateMachineState(enmCurState);
+        alock.acquire();
+
+        if (mData->mMachineState == enmCurState)
+            break;
+        enmCurState = mData->mMachineState;
+    }
+
+    Utf8StrFmt const strError(aMachineState == MachineState_Saving
+                              ? tr("The state of the virtual machine has changed while starting to save its state (machine state: %s)")
+                              : tr("The state of the virtual machine has changed while starting the snapshot operation (machine state: %s)"),
+                              Global::stringifyMachineState(enmCurState));
+    aProgress->i_notifyComplete(VBOX_E_INVALID_VM_STATE, COM_IIDOF(IMachine), getComponentName(), "%s", strError.c_str());
+    return setError(VBOX_E_INVALID_VM_STATE, "%s", strError.c_str());
+}
+
+/**
+ * Counterpart to i_beginOnlineStateOperation(), sets the machine state back
+ * unless the VM process has changed it, e.g. because the VM is powering off.
+ *
+ * @param   aMachineState   The machine state to go back to.
+ *
+ * @note The caller must not own any locks, see i_beginOnlineStateOperation().
+ *       Locks this object for writing.
+ */
+void SessionMachine::i_endOnlineStateOperation(MachineState_T aMachineState)
+{
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+    /* Update the client first, so that any later state change there finds it in
+     * the right state and makes it to us after this one. */
+    if (mData->mSession.mState == SessionState_Locked)
+    {
+        ComPtr<IInternalSessionControl> pDirectControl = mData->mSession.mDirectControl;
+        if (pDirectControl.isNotNull())
+        {
+            alock.release();
+            pDirectControl->UpdateMachineState(aMachineState);
+            alock.acquire();
+        }
+    }
+
+    if (   mData->mMachineState == MachineState_OnlineSnapshotting
+        || mData->mMachineState == MachineState_LiveSnapshotting
+        || mData->mMachineState == MachineState_DeletingSnapshotOnline
+        || mData->mMachineState == MachineState_DeletingSnapshotPaused
+        || mData->mMachineState == MachineState_Saving)
+        i_setMachineState(aMachineState);
+}
+
 HRESULT Machine::takeSnapshot(const com::Utf8Str &aName,
                               const com::Utf8Str &aDescription,
                               BOOL fPause,
@@ -1702,8 +1828,7 @@ HRESULT SessionMachine::takeSnapshot(const com::Utf8Str &aName,
     Guid snapshotId;
     snapshotId.create();
 
-    /* create and start the task on a separate thread (note that it will not
-     * start working until we release alock) */
+    /* create the task (note: before changing the machine state, as it remembers the old one) */
     TakeSnapshotTask *pTask = new TakeSnapshotTask(this,
                                                    pProgress,
                                                    "TakeSnap",
@@ -1715,21 +1840,39 @@ HRESULT SessionMachine::takeSnapshot(const com::Utf8Str &aName,
                                                    mHWData->mMemorySize,
                                                    fTakingSnapshotOnline);
     MachineState_T const machineStateBackup = pTask->m_machineStateBackup;
+
+    /* set the proper machine state, this releases the lock temporarily */
+    if (fTakingSnapshotOnline)
+    {
+        hrc = i_beginOnlineStateOperation(machineStateBackup != MachineState_Paused && !fPause
+                                          ? MachineState_LiveSnapshotting : MachineState_OnlineSnapshotting,
+                                          pProgress, alock);
+        if (FAILED(hrc))
+        {
+            delete pTask;
+            return hrc;
+        }
+    }
+
+    /* start the task on a separate thread (note that it will not start working
+     * until we release alock) */
     hrc = pTask->createThread();
     pTask = NULL;
     if (FAILED(hrc))
-        return hrc;
-
-    /* set the proper machine state (note: after creating a Task instance) */
-    if (fTakingSnapshotOnline)
     {
-        if (machineStateBackup != MachineState_Paused && !fPause)
-            i_setMachineState(MachineState_LiveSnapshotting);
-        else
-            i_setMachineState(MachineState_OnlineSnapshotting);
-        i_updateMachineStateOnClient();
+        if (fTakingSnapshotOnline)
+        {
+            alock.release();
+            i_endOnlineStateOperation(machineStateBackup);
+            pProgress->i_notifyComplete(hrc, COM_IIDOF(IMachine), getComponentName(), tr("Failed to create a worker thread"));
+        }
+        return hrc;
     }
-    else
+
+    /* from now on uninit() has to wait for the task */
+    mSaveSettingsTaskProgress = pProgress;
+
+    if (!fTakingSnapshotOnline)
         i_setMachineState(MachineState_Snapshotting);
 
     aId = snapshotId;
@@ -2024,7 +2167,6 @@ void SessionMachine::i_takeSnapshotHandler(TakeSnapshotTask &task)
          * variants do the entire work. This ensures that the state is in sync
          * with the VM process (in particular the VM execution state).
          */
-        bool fNeedClientMachineStateUpdate = false;
         if (   mData->mMachineState == MachineState_LiveSnapshotting
             || mData->mMachineState == MachineState_OnlineSnapshotting
             || mData->mMachineState == MachineState_Snapshotting)
@@ -2033,49 +2175,66 @@ void SessionMachine::i_takeSnapshotHandler(TakeSnapshotTask &task)
                 i_setMachineState(task.m_machineStateBackup); /**************** 4 Machine::i_saveStateSettings*/
             else
             {
+                /* The VM process must not be called while owning the lock.  When the guest
+                 * powers itself off, Console::i_vmstateChangeCallback() waits for our lock
+                 * while owning the console lock, which the calls below need. */
+                alock.release();
+
                 MachineState_T enmMachineState = MachineState_Null;
                 HRESULT hrc2 = task.m_pDirectControl->COMGETTER(NominalState)(&enmMachineState);
-                if (FAILED(hrc2) || enmMachineState == MachineState_Null)
+                if (SUCCEEDED(hrc2))
                 {
-                    AssertMsgFailed(("state=%s\n", ::stringifyMachineState(enmMachineState)));
-                    // pure nonsense, try to continue somehow
-                    enmMachineState = MachineState_Aborted;
-                }
-                if (enmMachineState == MachineState_Paused)
-                {
-                    if (fSuspendedBySave)
+                    if (enmMachineState == MachineState_Paused)
                     {
-                        alock.release();
-                        hrc2 = task.m_pDirectControl->ResumeWithReason(Reason_Snapshot);
-                        alock.acquire();
-                        if (SUCCEEDED(hrc2))
+                        /* If the VM wasn't suspended by us, the user paused it before or while
+                         * taking the snapshot, and it has to stay that way. */
+                        if (   fSuspendedBySave
+                            && SUCCEEDED(task.m_pDirectControl->ResumeWithReason(Reason_Snapshot)))
                             enmMachineState = task.m_machineStateBackup;
                     }
-                    else
+                    /* The VM process does the state change itself when the VM is powering off. */
+                    else if (   enmMachineState == MachineState_Stopping
+                             || enmMachineState == MachineState_PoweredOff)
                         enmMachineState = task.m_machineStateBackup;
+
+                    /* Update the client first, so that any later state change there finds it in
+                     * the right state and makes it to us after this one. */
+                    if (enmMachineState != MachineState_Null)
+                        task.m_pDirectControl->UpdateMachineState(enmMachineState);
                 }
-                if (enmMachineState != mData->mMachineState)
+
+                alock.acquire();
+
+                /* Don't overwrite what the VM process did in the meantime, like Stopping. */
+                if (   mData->mMachineState == MachineState_LiveSnapshotting
+                    || mData->mMachineState == MachineState_OnlineSnapshotting)
                 {
-                    fNeedClientMachineStateUpdate = true;
+                    if (FAILED(hrc2) || enmMachineState == MachineState_Null)
+                    {
+                        AssertMsgFailed(("hrc2=%Rhrc state=%s\n", hrc2, ::stringifyMachineState(enmMachineState)));
+                        // pure nonsense, try to continue somehow
+                        enmMachineState = MachineState_Aborted;
+                    }
                     i_setMachineState(enmMachineState);
                 }
             }
         }
 
-        /* check the remote state to see that we got it right. */
+        /* check the remote state to see that we got it right.  Must be done without
+         * owning the lock, as the VM process updates our state while owning the
+         * console lock (e.g. powering off after canceling the snapshot). */
         MachineState_T enmMachineState = MachineState_Null;
         if (!task.m_pDirectControl.isNull())
         {
+            alock.release();
             ComPtr<IConsole> pConsole;
             task.m_pDirectControl->COMGETTER(RemoteConsole)(pConsole.asOutParam());
             if (!pConsole.isNull())
                 pConsole->COMGETTER(State)(&enmMachineState);
+            alock.acquire();
         }
         LogFlowThisFunc(("local mMachineState=%s remote mMachineState=%s\n",
                          ::stringifyMachineState(mData->mMachineState), ::stringifyMachineState(enmMachineState)));
-
-        if (fNeedClientMachineStateUpdate)
-            i_updateMachineStateOnClient();
     }
 
     task.m_pProgress->i_notifyComplete(hrc);
@@ -2310,6 +2469,9 @@ HRESULT SessionMachine::restoreSnapshot(const ComPtr<ISnapshot> &aSnapshot,
     pTask = NULL;
     if (FAILED(hrc))
         return hrc;
+
+    /* from now on uninit() has to wait for the task */
+    mSaveSettingsTaskProgress = pProgress;
 
     /* set the proper machine state (note: after creating a Task instance) */
     i_setMachineState(MachineState_RestoringSnapshot);
@@ -2860,30 +3022,47 @@ HRESULT SessionMachine::i_deleteSnapshot(const com::Guid &aStartId,
                     Bstr(tr("Setting up")).raw(),
                     1);
 
-    /* create and start the task on a separate thread */
+    /* create the task (note: before changing the machine state, as it remembers the old one) */
     DeleteSnapshotTask *pTask = new DeleteSnapshotTask(this, pProgress,
                                                        "DeleteSnap",
                                                        fDeleteOnline,
                                                        pSnapshot);
+    MachineState_T const machineStateBackup = pTask->m_machineStateBackup;
+
+    // set the proper machine state, this releases the lock temporarily
+    if (fDeleteOnline)
+    {
+        snapshotLock.release();
+        hrc = i_beginOnlineStateOperation(machineStateBackup == MachineState_Running
+                                          ? MachineState_DeletingSnapshotOnline : MachineState_DeletingSnapshotPaused,
+                                          pProgress, alock);
+        if (FAILED(hrc))
+        {
+            delete pTask;
+            return hrc;
+        }
+    }
+
+    /* start the task on a separate thread */
     hrc = pTask->createThread();
     pTask = NULL;
     if (FAILED(hrc))
+    {
+        if (fDeleteOnline)
+        {
+            alock.release();
+            i_endOnlineStateOperation(machineStateBackup);
+            pProgress->i_notifyComplete(hrc, COM_IIDOF(IMachine), getComponentName(), tr("Failed to create a worker thread"));
+        }
         return hrc;
+    }
+
+    /* from now on uninit() has to wait for the task */
+    mSaveSettingsTaskProgress = pProgress;
 
     // the task might start running but will block on acquiring the machine's write lock
-    // which we acquired above; once this function leaves, the task will be unblocked;
-    // set the proper machine state here now (note: after creating a Task instance)
-    if (mData->mMachineState == MachineState_Running)
-    {
-        i_setMachineState(MachineState_DeletingSnapshotOnline);
-        i_updateMachineStateOnClient();
-    }
-    else if (mData->mMachineState == MachineState_Paused)
-    {
-        i_setMachineState(MachineState_DeletingSnapshotPaused);
-        i_updateMachineStateOnClient();
-    }
-    else
+    // which we acquired above; once this function leaves, the task will be unblocked
+    if (!fDeleteOnline)
         i_setMachineState(MachineState_DeletingSnapshot);
 
     /* return the progress to the caller */
@@ -3622,10 +3801,11 @@ void SessionMachine::i_deleteSnapshotHandler(DeleteSnapshotTask &task)
         ErrorInfoKeeper eik;
 
         // restore the machine state that was saved when the
-        // task was started
-        i_setMachineState(task.m_machineStateBackup);
-        if (Global::IsOnline(mData->mMachineState))
-            i_updateMachineStateOnClient();
+        // task was started (unless the VM is powering off or already off)
+        if (task.m_fDeleteOnline)
+            i_endOnlineStateOperation(task.m_machineStateBackup);
+        else
+            i_setMachineState(task.m_machineStateBackup);
 
         mParent->i_saveModifiedRegistries();
     }

@@ -30,6 +30,8 @@
 #include <QAbstractItemModel>
 #include <QAbstractItemView>
 #include <QLabel>
+#include <QBoxLayout>
+#include <QGridLayout>
 #include <QLayout>
 #include <QRegularExpression>
 #include <QTabWidget>
@@ -37,12 +39,17 @@
 
 /* GUI includes: */
 #include "UIEditor.h"
+#include "UIFieldMessageLabel.h"
 #include "UITranslationEventListener.h"
+
+/* Other VBox includes: */
+#include <iprt/assert.h>
 
 UIEditor::UIEditor(QTabWidget *pTabWidget)
     : m_fShowInBasicMode(false)
     , m_fInExpertMode(false)
     , m_pTabWidget(pTabWidget)
+    , m_pLabelFieldMessage(0)
 {
     connect(&translationEventListener(), &UITranslationEventListener::sigRetranslateUI,
             this, &UIEditor::sltRetranslateUI);
@@ -53,6 +60,7 @@ UIEditor::UIEditor(QWidget *pParent /* = 0 */, bool fShowInBasicMode /* = false 
     , m_fShowInBasicMode(fShowInBasicMode)
     , m_fInExpertMode(true)
     , m_pTabWidget(0)
+    , m_pLabelFieldMessage(0)
 {
     connect(&translationEventListener(), &UITranslationEventListener::sigRetranslateUI,
             this, &UIEditor::sltRetranslateUI);
@@ -135,6 +143,36 @@ bool UIEditor::hasExpertOnlyEditors() const
             : pEditor->hasExpertOnlyEditors())
             return true;
     return false;
+}
+
+void UIEditor::setFieldMessage(const QString &strMessage)
+{
+    /* Create the label on first use, nothing to hide before that: */
+    if (!m_pLabelFieldMessage)
+    {
+        if (strMessage.isEmpty())
+            return;
+        m_pLabelFieldMessage = new UIFieldMessageLabel(this);
+        AssertPtrReturnVoid(m_pLabelFieldMessage);
+
+        /* Put it below everything else, under the fields rather than under their labels: */
+        if (QGridLayout *pGridLayout = qobject_cast<QGridLayout*>(layout()))
+        {
+            const int iColumn = pGridLayout->columnCount() > 1 ? 1 : 0;
+            pGridLayout->addWidget(m_pLabelFieldMessage, pGridLayout->rowCount(), iColumn,
+                                   1, pGridLayout->columnCount() - iColumn);
+        }
+        else if (QBoxLayout *pBoxLayout = qobject_cast<QBoxLayout*>(layout()))
+            pBoxLayout->addWidget(m_pLabelFieldMessage);
+        else
+        {
+            /* No known layout to put it in: */
+            delete m_pLabelFieldMessage;
+            m_pLabelFieldMessage = 0;
+            return;
+        }
+    }
+    m_pLabelFieldMessage->setMessage(strMessage);
 }
 
 QStringList UIEditor::description() const

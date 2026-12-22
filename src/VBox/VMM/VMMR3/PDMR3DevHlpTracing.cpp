@@ -495,7 +495,7 @@ DECL_HIDDEN_CALLBACK(void) pdmR3DevHlpTracing_PCISetIrq(PPDMDEVINS pDevIns, PPDM
     /*
      * Validate input.
      */
-    Assert(iIrq == 0);
+    Assert(iIrq >= 0); /* The vector number when the device uses MSI or MSI-X, 0 otherwise. */
     Assert((uint32_t)iLevel <= PDM_IRQ_LEVEL_FLIP_FLOP);
 
     /*

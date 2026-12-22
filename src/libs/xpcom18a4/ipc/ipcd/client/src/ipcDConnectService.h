@@ -277,6 +277,10 @@ private:
   RTSEMFASTMUTEX mStubQILock;
   /** Request pool. */
   RTREQPOOL mhReqPool;
+  /** Number of OnMessageAvailable() calls in progress plus the number of
+   * requests submitted to mhReqPool that haven't been completed yet.
+   * Shutdown() waits for this to reach zero before releasing the pool. */
+  uint32_t volatile mcPendingMessages;
 
   // global ipcDConnectService instance for internal usage
   static ipcDConnectService *mInstance;

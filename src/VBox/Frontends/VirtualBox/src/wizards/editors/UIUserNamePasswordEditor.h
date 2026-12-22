@@ -45,6 +45,7 @@ class QLabel;
 class QILineEdit;
 class QIToolButton;
 class UIPasswordLineEdit;
+class UIFieldMessageLabel;
 
 class SHARED_LIBRARY_STUFF UIPasswordLineEdit : public QLineEdit
 {
@@ -118,7 +119,8 @@ private:
 
     void prepare();
     template <class T>
-    void addLineEdit(int &iRow, QLabel *&pLabel, T *&pLineEdit, QGridLayout *pLayout);
+    void addLineEdit(int &iRow, QLabel *&pLabel, T *&pLineEdit, QGridLayout *pLayout,
+                     UIFieldMessageLabel **ppMessageLabel = 0);
 
     bool isUserNameComplete(const QString &strGuestOSFamilyId);
     bool isPasswordComplete();
@@ -130,6 +132,9 @@ private:
     QLabel *m_pUserNameLabel;
     QLabel *m_pPasswordLabel;
     QLabel *m_pPasswordRepeatLabel;
+
+    /** Holds the message shown under the password fields. */
+    UIFieldMessageLabel *m_pPasswordMessageLabel;
 
     bool m_fShowPlaceholderText;
     bool m_fLabelsVisible;

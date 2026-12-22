@@ -1284,6 +1284,15 @@ void UIPortForwardingTable::prepareToolbar()
             m_pToolBar->addAction(m_pActionRemove);
         }
 
+        /* Toolbar buttons get no keyboard focus by default, so Tab skipped
+         * them and keyboard and screen reader users could not reach them: */
+        foreach (QAction *pAction, m_pToolBar->actions())
+        {
+            QWidget *pButton = m_pToolBar->widgetForAction(pAction);
+            if (pButton)
+                pButton->setFocusPolicy(Qt::TabFocus);
+        }
+
         /* Add into layout: */
         m_pLayout->addWidget(m_pToolBar);
     }

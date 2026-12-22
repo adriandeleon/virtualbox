@@ -36,6 +36,7 @@
 
 /* GUI includes: */
 #include "QILineEdit.h"
+#include "UIFieldMessageLabel.h"
 #include "UIDesktopWidgetWatchdog.h"
 #include "UIIconPool.h"
 
@@ -89,6 +90,8 @@ void QILineEdit::setMarkable(bool fMarkable)
     m_fMarkable = fMarkable;
     if (m_pLabelIcon)
         m_pLabelIcon->setVisible(fMarkable);
+    if (!fMarkable && m_pFieldMessageLabel)
+        m_pFieldMessageLabel->setMessage(QString());
 
     /* Update label position on visibility changes: */
     moveIconLabel();
@@ -101,6 +104,9 @@ void QILineEdit::mark(bool fError, const QString &strErrorMessage, const QString
         || !m_fMarkable)
         return;
     m_fMarkedForError = fError;
+    /* Say what is wrong under the line-edit too: */
+    if (m_pFieldMessageLabel)
+        m_pFieldMessageLabel->setMessage(fError ? strErrorMessage : QString());
     /* Assign corresponding icon: */
     const QIcon icon = fError ? UIIconPool::iconSet(":/status_error_16px.png") : UIIconPool::iconSet(":/status_check_16px.png");
     const int iIconMetric = qMin((int)(QApplication::style()->pixelMetric(QStyle::PM_SmallIconSize) * .625), height());
@@ -114,6 +120,11 @@ void QILineEdit::mark(bool fError, const QString &strErrorMessage, const QString
 
     /* Update label position on icon changes: */
     moveIconLabel();
+}
+
+void QILineEdit::setFieldMessageLabel(UIFieldMessageLabel *pLabel)
+{
+    m_pFieldMessageLabel = pLabel;
 }
 
 bool QILineEdit::event(QEvent *pEvent)

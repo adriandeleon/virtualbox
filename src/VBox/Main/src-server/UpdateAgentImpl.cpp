@@ -29,6 +29,7 @@
 #define LOG_GROUP LOG_GROUP_MAIN_UPDATEAGENT
 
 #include <iprt/cpp/utils.h>
+#include <iprt/ctype.h>
 #include <iprt/param.h>
 #include <iprt/path.h>
 #include <iprt/http.h>
@@ -1038,6 +1039,46 @@ HRESULT HostUpdateAgent::checkFor(ComPtr<IProgress> &aProgress)
 *********************************************************************************************************************************/
 
 /**
+ * Checks that the version and download URL in an update server reply look sane.
+ *
+ * Both end up in the GUI's update notification (the URL as a link), so anything
+ * other than a version number and a plain http(s) URL is rejected.
+ *
+ * @returns true if both look valid, false if not.
+ * @param   pchVer              The version, not necessarily zero terminated.
+ * @param   cchVer              Length of the version.
+ * @param   pchUrl              The download URL, not necessarily zero terminated.
+ * @param   cchUrl              Length of the download URL.
+ */
+static bool updateAgentIsReplyValid(const char *pchVer, size_t cchVer, const char *pchUrl, size_t cchUrl)
+{
+    /* The version must start with a digit and consist of [0-9A-Za-z._-] only (e.g. "7.1.4" or "7.2.0_BETA1"): */
+    if (cchVer == 0 || cchVer > 64 || !RT_C_IS_DIGIT(pchVer[0]))
+        return false;
+    for (size_t off = 0; off < cchVer; off++)
+    {
+        char const ch = pchVer[off];
+        if (!RT_C_IS_ALNUM(ch) && ch != '.' && ch != '_' && ch != '-')
+            return false;
+    }
+
+    /* The URL must use http(s) and consist of printable ASCII without quotes or angle brackets: */
+    static char const s_szHttps[] = "https://";
+    static char const s_szHttp[]  = "http://";
+    if (   !(cchUrl > sizeof(s_szHttps) - 1 && RTStrNICmp(pchUrl, s_szHttps, sizeof(s_szHttps) - 1) == 0)
+        && !(cchUrl > sizeof(s_szHttp)  - 1 && RTStrNICmp(pchUrl, s_szHttp,  sizeof(s_szHttp)  - 1) == 0))
+        return false;
+    for (size_t off = 0; off < cchUrl; off++)
+    {
+        char const ch = pchUrl[off];
+        if (!RT_C_IS_GRAPH(ch) || ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '`')
+            return false;
+    }
+
+    return true;
+}
+
+/**
  * Task callback to perform an update check for the VirtualBox host (core).
  *
  * @returns HRESULT
@@ -1194,21 +1235,22 @@ HRESULT HostUpdateAgent::i_checkForUpdateInner(RTHTTP hHttp, Utf8Str const &strU
      *      6.0.14<SPACE>https://download.virtualbox.org/virtualbox/6.0.14/VirtualBox-6.0.14-133895-OSX.dmg
      * If no update required, 'UPTODATE' is returned.
      */
-    /* Parse out the two first words of the response, ignoring whatever follows: */
+    /* Parse out the two first words of the response, ignoring whatever follows.
+       Any whitespace (including line endings) separates the words: */
     const char *pchResponse = (const char *)pvResponse;
-    while (cbResponse > 0 && *pchResponse == ' ')
+    while (cbResponse > 0 && RT_C_IS_SPACE(*pchResponse))
         cbResponse--, pchResponse++;
 
     char ch;
     const char *pchWord0 = pchResponse;
-    while (cbResponse > 0 && (ch = *pchResponse) != ' ' && ch != '\0')
+    while (cbResponse > 0 && !RT_C_IS_SPACE(ch = *pchResponse) && ch != '\0')
         cbResponse--, pchResponse++;
     size_t const cchWord0 = (size_t)(pchResponse - pchWord0);
 
-    while (cbResponse > 0 && *pchResponse == ' ')
+    while (cbResponse > 0 && RT_C_IS_SPACE(*pchResponse))
         cbResponse--, pchResponse++;
     const char *pchWord1 = pchResponse;
-    while (cbResponse > 0 && (ch = *pchResponse) != ' ' && ch != '\0')
+    while (cbResponse > 0 && !RT_C_IS_SPACE(ch = *pchResponse) && ch != '\0')
         cbResponse--, pchResponse++;
     size_t const cchWord1 = (size_t)(pchResponse - pchWord1);
 
@@ -1233,9 +1275,11 @@ HRESULT HostUpdateAgent::i_checkForUpdateInner(RTHTTP hHttp, Utf8Str const &strU
         vrc = RTStrValidateEncodingEx(pchWord0, cchWord0, 0 /*fFlags*/);
         if (RT_SUCCESS(vrc))
             vrc = RTStrValidateEncodingEx(pchWord1, cchWord1, 0 /*fFlags*/);
-        if (RT_SUCCESS(vrc))
+        if (RT_SUCCESS(vrc) && !updateAgentIsReplyValid(pchWord0, cchWord0, pchWord1, cchWord1))
+            hrc = i_reportError(VERR_PARSE_ERROR, tr("Invalid server response [3]: not a version and download URL (%.*Rhxs -- %.*Rhxs)"),
+                                (int)RT_MIN(cchWord0, 64), pchWord0, (int)RT_MIN(cchWord1, 64), pchWord1);
+        else if (RT_SUCCESS(vrc))
         {
-            /** @todo Any additional sanity checks we could perform here? */
             hrc = mData.m_lastResult.strVer.assignEx(pchWord0, cchWord0);
             if (SUCCEEDED(hrc))
                 hrc = mData.m_lastResult.strDownloadUrl.assignEx(pchWord1, cchWord1);

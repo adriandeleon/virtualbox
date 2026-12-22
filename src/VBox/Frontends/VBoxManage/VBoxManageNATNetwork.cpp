@@ -571,8 +571,8 @@ static RTEXITCODE handleOp(HandlerArg *a, OPCODE enmCode)
             {
                 /* we're expecting stings 127.0.0.1 */
                 LOOPBACK2DELETEADDITERATOR it;
-                for (it = vLoopback2Add.begin();
-                     it != vLoopback2Add.end();
+                for (it = vLoopback2Delete.begin();
+                     it != vLoopback2Delete.end();
                      ++it)
                 {
                     Bstr bstrAddress;

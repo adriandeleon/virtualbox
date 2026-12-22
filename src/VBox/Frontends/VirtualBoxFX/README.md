@@ -163,7 +163,7 @@ launches the existing Qt `VirtualBoxVM` window via
     the network reach at the network's address plus an offset
     (`addLocalMapping`, VBoxManage's `--loopback-4`; Qt has no page for
     them). Offsets 1 (the gateway) and 3 (the DNS proxy) and offsets outside
-    the network are refused in words. Main cannot remove a mapping yet (see
+    the network are refused in words. A Main before fork PR #120 cannot remove a mapping (see
     Open questions); FX says which it kept.
     Phase 31: the Qt *Network Manager* shortcuts (Ctrl+Shift+C, R, P and F,
     and F5) work in this tab, on the NAT or the host-only section, whichever
@@ -864,6 +864,23 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Fork `main` merged in (2026-12-22, up to PR #122), checked against a debug
+build of `main` as of PR #120, in a sandbox of its own without vboxdrv; then
+again with the Java bridge of PR #121 in it and `--finalization=disabled`,
+with the same results:
+
+| Check | Result |
+|---|---|
+| `mvn package` against that build's Java bridge | 189 tests pass |
+| A NAT network's two loopback mappings removed one by one (PR #120) | Both gone, no complaint |
+| A recording's 8000 Hz, 16 bits, 1 channel, read after VBoxSVC restarts (PR #118) | Kept; the build before the merge reads 0 bits. Settings shows *Low (8 kHz mono)* |
+| The bindings' own `IMachine.setGroups(List)` (PR #22), and FX's workaround | Both set the groups |
+| A USB filter with vendor `0-ff` (PR #61) | Refused; the debug VBoxSVC goes on |
+| `vboxfx.snapshot` on the package | All 44 captures, no errors |
+
+Not tested: the fixes that need a running machine (PR #79's recordings, PR
+#82's saved states, the 3D graphics of PRs #116 and #122).
 
 Phase 33 (2026-12-22), in the Phase 29 sandbox (its own VBoxSVC, debug build,
 no vboxdrv), on the package:
@@ -1769,9 +1786,8 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - The bridge released the XPCOM object behind each Java proxy from the
   proxy's `finalize()`. With finalization turned off
   (`--finalization=disabled`, and once the JDK removes it) none was released.
-  Phase 30 changes `XPCOMJavaProxy` to release them through
-  `java.lang.ref.Cleaner` on Java 9 and later (fork PR #121, against
-  `main`, not yet in this branch); the manager needs no change for it.
+  Fixed in this branch (fork PR #121): `XPCOMJavaProxy` releases them through
+  `java.lang.ref.Cleaner` on Java 9 and later; the manager needed no change.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
 - Settings not yet: per-screen recording options (Qt has none either),
   encryption of the whole machine (its settings
@@ -1786,23 +1802,24 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   "decrypt" and refuses because a password is given ("The password and
   password identifier must be empty if the output should be unencrypted").
   FX passes the disk's own cipher.
-- Main: `MachineConfigFile` reads a recording screen's `audioHz` (16-bit),
-  `audioBits` and `audioChannels` (8-bit) through 32-bit stores, so a rate
-  other than the default zeroes the bits and channels next to it when the
-  machine loads. A Low or High profile then reads back as Medium in Qt
-  after VBoxSVC restarts; FX goes by the rate when the channels read 0. To
-  fix in Main itself (its own change).
+- Main, fixed in this branch (fork PR #118): `MachineConfigFile` read a
+  recording screen's `audioHz` (16-bit), `audioBits` and `audioChannels`
+  (8-bit) through 32-bit stores, so a rate
+  other than the default zeroed the bits and channels next to it when the
+  machine loaded. A Low or High profile then read back as Medium in Qt
+  after VBoxSVC restarted; with a VirtualBox without the fix, FX goes by the
+  rate when the channels read 0.
 - Main: `WebMWriter::writeSeekHeader` asserts that a recording is longer
   than 0 ms. One with a single video packet is not, unless its time stamp
   is 0, so in a debug build stopping it can end the machine's process.
-  Release builds leave the assertion out. Fixed in fork PR #79 (merged into
-  `main`, not yet into this branch).
+  Release builds leave the assertion out. Fixed in this branch
+  (fork PR #79).
 - Main: saving the state of a machine can fail with `E_ACCESSDENIED`, also
   with VBoxManage alone (1 of 12 times with a tiny headless machine). The VM
   process ends while VBoxSVC's SaveState thread still writes the settings
   (`SessionMachine::i_saveStateHandler`), so the settings can miss the saved
-  state. A debug VBoxSVC stops on an assertion then. Fixed in fork PR #82
-  (merged into `main`, not yet into this branch).
+  state. A debug VBoxSVC stops on an assertion then. Fixed in this
+  branch (fork PR #82).
 - Machine actions not yet: closing only the window of a detachable machine
   from the manager (Qt has the item but not the code), a desktop shortcut on
   Windows and macOS (Qt makes a `.lnk` and an alias there), and raising a VM
@@ -1824,8 +1841,8 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   through a session instead.
 - Main: a USB filter field with no digits where a number is expected
   (`0-ff`, `zz`) made a debug VBoxSVC stop on an assertion; fixed in
-  fork PR #61 (merged into `main`, not yet into this branch). The Qt
-  GUI's field pattern still lets such values through.
+  this branch (fork PR #61). The Qt GUI's field pattern still lets such
+  values through.
 - Tools not yet: host-only networks on macOS (`IHostOnlyNetwork`) and cloud
   profiles. A NAT network's `localhostReachable`,
   `forwardBroadcast`, MTU and MRU are `E_NOTIMPL` in Main, and the IPv6
@@ -1834,8 +1851,8 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Main: a NAT network's loopback mapping could not be removed:
   `NATNetwork::addLocalMapping` with offset 0 erased an empty range, and
   VBoxManage's `natnetwork modify --loopback-4 delete` went through the list
-  of mappings to add. Fixed in fork PR #120 (merged into `main`, not yet into
-  this branch); until then FX says which mappings Main kept.
+  of mappings to add. Fixed in this branch (fork PR #120); with a
+  VirtualBox without the fix, FX says which mappings Main kept.
 - Main: a NAT network's IPv6 prefix is derived from its IPv4 prefix only
   when the network is made (`NATNetwork::init`, from the default
   10.0.2.0/24), and not when the IPv4 prefix changes; so a network made
@@ -1876,8 +1893,8 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   that is neither bold nor italic (Light, say), stored by Qt, is kept but
   drawn as the regular one.
 - The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and
-  `glue-java.xsl` (fork PR #22, merged into `main`, not yet into this branch); the
-  workaround here stays correct with or without it.
+  `glue-java.xsl` in this branch (fork PR #22); the workaround here stays, as
+  it is correct with or without the fix.
 - Unattended installation not yet: the Validation Kit. Main's country goes only
   into Ubuntu's answer file, and FreeBSD's takes the full name unquoted, so
   by reading the template a name with a space would break it; those are

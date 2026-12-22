@@ -283,6 +283,11 @@ HRESULT ClipboardSettings::setFileTransfersEnabled(BOOL aEnabled)
 
     if (pParent)
     {
+        /* Keep the machine from being uninitialized while we use it. This must be
+         * done before locking it, as it waits for us with the lock held. */
+        AutoCaller parentCaller(pParent);
+        if (FAILED(parentCaller.hrc())) return parentCaller.hrc();
+
         HRESULT hrc = pParent->i_checkClipboardSettingsChangeAllowed();
         if (FAILED(hrc))
             return hrc;
@@ -518,6 +523,11 @@ HRESULT ClipboardSettings::setMode(ClipboardMode_T aMode)
 
     if (pParent)
     {
+        /* Keep the machine from being uninitialized while we use it. This must be
+         * done before locking it, as it waits for us with the lock held. */
+        AutoCaller parentCaller(pParent);
+        if (FAILED(parentCaller.hrc())) return parentCaller.hrc();
+
         HRESULT hrc = pParent->i_checkClipboardSettingsChangeAllowed();
         if (FAILED(hrc))
             return hrc;

@@ -70,6 +70,11 @@
       location. The &product-name; configuration is updated
       automatically.
     </para>
+    <para>
+      While a VM is being moved, &product-name; refuses to change its settings,
+      to take, restore, or delete its snapshots, to clone or export it, to move
+      it again, and to move, clone, compact, resize, or merge its disk images.
+    </para>
     <variablelist>
       <varlistentry>
         <term><option><replaceable>uuid</replaceable> | <replaceable>vmname</replaceable></option></term>

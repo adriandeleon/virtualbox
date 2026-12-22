@@ -226,7 +226,18 @@ void RecordingSettings::uninit()
     if (autoUninitSpan.uninitDone())
         return;
 
+    /* Clients may still hold references to the screen objects, which use us and the machine.
+     * So uninitialize the ones which aren't shared with other recording settings anymore.
+     * Note: This waits for callers of the screen objects, so don't hold the lock of this object. */
+    RecordingScreenSettingsObjMap const mapScreenObj = m->mapScreenObj;
+
     i_reset();
+
+    for (RecordingScreenSettingsObjMap::const_iterator itScreen  = mapScreenObj.begin();
+                                                       itScreen != mapScreenObj.end();
+                                                     ++itScreen)
+        if (itScreen->second->i_getReferences() == 0)
+            itScreen->second->uninit();
 
     m->bd.free();
 
@@ -889,6 +900,11 @@ bool RecordingSettings::i_canChangeSettings(void)
 void RecordingSettings::i_onSettingsChanged(void)
 {
     LogFlowThisFuncEnter();
+
+    /* Keep the machine from being uninitialized while we use it. This must be done before locking it, as it waits for
+     * the caller of the screen object with the lock held. If it is too late the modified settings are discarded anyway. */
+    AutoCaller machineCaller(m->pMachine);
+    if (FAILED(machineCaller.hrc())) return;
 
     AutoWriteLock mlock(m->pMachine COMMA_LOCKVAL_SRC_POS);
     m->pMachine->i_setModified(Machine::IsModified_Recording);

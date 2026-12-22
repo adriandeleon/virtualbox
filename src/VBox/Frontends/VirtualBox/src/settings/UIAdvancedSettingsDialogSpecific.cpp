@@ -498,11 +498,15 @@ void UIAdvancedSettingsDialogMachine::recorrelate(UISettingsPage *pSettingsPage)
         /* General page correlations: */
         case MachineSettingsPageType_General:
         {
-            /* Make changes on 'general' page influent 'display' page: */
+            /* Make changes on 'general' page influent 'display' and 'system' pages: */
             UIMachineSettingsGeneral *pGeneralPage = qobject_cast<UIMachineSettingsGeneral*>(pSettingsPage);
             UIMachineSettingsDisplay *pDisplayPage = qobject_cast<UIMachineSettingsDisplay*>(m_pSelector->idToPage(MachineSettingsPageType_Display));
             if (pGeneralPage && pDisplayPage)
                 pDisplayPage->setGuestOSTypeId(pGeneralPage->guestOSTypeId());
+            /* And 'system' page too, for the memory check: */
+            UIMachineSettingsSystem *pSystemPage = qobject_cast<UIMachineSettingsSystem*>(m_pSelector->idToPage(MachineSettingsPageType_System));
+            if (pGeneralPage && pSystemPage)
+                pSystemPage->setGuestOSTypeId(pGeneralPage->guestOSTypeId());
             break;
         }
         /* System page correlations: */

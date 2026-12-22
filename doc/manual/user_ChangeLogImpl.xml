@@ -87,6 +87,12 @@ Rules for adding a changelog entry to make them look more uniform:
           will be removed in a future version of VirtualBox.</para>
       </listitem>
 
+      <listitem>
+        <para>3D: Linux guests using the VMSVGA graphics controller can now use
+          OpenGL 4.3, including compute shaders and shader storage buffers, if
+          the guest kernel and Mesa support it</para>
+      </listitem>
+
     </itemizedlist>
 
     <para>In addition, the following items were fixed or added:</para>
@@ -94,13 +100,224 @@ Rules for adding a changelog entry to make them look more uniform:
     <itemizedlist>
 
       <listitem>
+        <para>Java XPCOM bindings: Release the objects behind Java proxies through
+          java.lang.ref.Cleaner instead of finalization with Java 9 and later, so
+          they are no longer leaked when finalization is disabled</para>
+      </listitem>
+
+      <listitem>
+        <para>NVMe: Fixed the controller getting stuck or failing when the guest
+          resets it during disk I/O, and a VM reset hanging afterwards</para>
+      </listitem>
+
+      <listitem>
+        <para>VMM: Improved the performance of virtual machines with a lot of disk
+          or device I/O, for example NVMe disks under heavy load, on Linux, Solaris
+          and FreeBSD hosts</para>
+      </listitem>
+
+      <listitem>
+        <para>3D: Fixed copying a part of a buffer overwriting the rest of the
+          destination buffer in guests using the VMSVGA graphics controller, and
+          the copy is now done on the host GPU when possible</para>
+      </listitem>
+
+      <listitem>
+        <para>3D: Fixed missing or wrong graphics caused by reusing memory which
+          still contained shader constants in guests using the VMSVGA graphics
+          controller</para>
+      </listitem>
+
+      <listitem>
+        <para>3D: Fixed pixel shaders losing their writes to buffers and images
+          (unordered access views) after a guest screen update in guests using
+          the VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
+        <para>3D: Fixed guests using the VMSVGA graphics controller being told that
+          the graphics commands were completed before the host GPU had finished
+          them, which could make the VM hang and caused wrong results of timer
+          queries</para>
+      </listitem>
+
+      <listitem>
+        <para>3D: Fixed compute shaders started with indirect arguments
+          (DispatchIndirect) doing nothing in guests using the VMSVGA graphics
+          controller</para>
+      </listitem>
+
+      <listitem>
+        <para>Linux hosts: 3D: Fixed wrong colors with OpenGL logic operations
+          (glLogicOp) in Linux guests using the VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
+        <para>GUI: Fixed wrong screen contents, and wrong or aborted recordings,
+          when only a part of the guest screen changes in VMs using a detachable
+          GUI</para>
+      </listitem>
+
+      <listitem>
+        <para>3D: Fixed textures in the R11G11B10 floating-point format not
+          working in Linux guests using the VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
+        <para>3D: Fixed rendering to or reading from multisampled array
+          textures in guests using the VMSVGA graphics controller, which could
+          hang the virtual machine</para>
+      </listitem>
+
+      <listitem>
         <para>NAT: Fixed ICMP traceroute missing intermediate hops when using
           NAT networking</para>
       </listitem>
 
       <listitem>
+        <para>Main: Fixed saving the state of a virtual machine sometimes
+          failing with "The object is not ready", and the saved state then
+          being lost when VirtualBox was restarted</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed virtual machines becoming inaccessible or losing their
+          disk attachments when the VM process terminated, or a client closed
+          its session, while taking or restoring a snapshot</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed virtual machines being moved only partly, and losing
+          their saved state, when a client closed its session or terminated
+          while moving a virtual machine</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed virtual machines losing disks or becoming inaccessible
+          when a snapshot was taken, restored or deleted, or another move was
+          started, while a virtual machine was being moved. These operations,
+          cloning or exporting the virtual machine, changing its settings and
+          moving, cloning or otherwise changing its disk images are now refused
+          until the move has finished</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed the VM process and VBoxSVC hanging when a virtual machine
+          is powered off while a snapshot of the running machine is being
+          taken</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed virtual machines being left partly moved when moving a
+          virtual machine was canceled or failed</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed the VM process and VBoxSVC hanging when the guest shuts
+          itself down just as a snapshot of the running machine is being
+          completed</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed the VM process and VBoxSVC hanging when the guest shuts
+          itself down, or the virtual machine is paused or powered off, just as
+          taking or deleting a snapshot of the running machine is started</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed a virtual machine being shown as running although it is
+          powered off when the guest shuts itself down while a snapshot is being
+          deleted</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed the VM process and VBoxSVC hanging, or the virtual
+          machine being shown as running although it is powered off, when the
+          guest shuts itself down, or the virtual machine is paused or powered
+          off, just as saving its state is started or has failed</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed the guest being left frozen, with the VM still shown
+          as running, when canceling a live snapshot in its final phase</para>
+      </listitem>
+
+      <listitem>
+        <para>VMM: Fixed a virtual machine getting stuck when it was paused or
+          reset while a live snapshot was being taken</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed global USB device filters losing their Product ID, or
+          failing to load, when VirtualBox starts if a Product name is set</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Creating or renaming a NAT network now fails if another NAT
+          network already has that name</para>
+      </listitem>
+
+      <listitem>
+        <para>NAT Network: Fixed IPv4 loopback mappings not being removed by
+          VBoxManage natnetwork modify --loopback-4 delete or through the API</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: A global USB device filter that fails to load no longer makes
+          the global USB device filters after it disappear</para>
+      </listitem>
+
+      <listitem>
+        <para>Recording: Fixed the number of audio bits and channels, and the
+          video codec, being reset to invalid values when VirtualBox was
+          restarted if a low or high audio profile was set</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed VBoxSVC hanging when an API client unlocks a VM or
+          terminates while the VM's settings are being accessed</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed VBoxSVC hanging when an API client unlocks a VM or
+          terminates while CPUID leaves are being removed or the shared clipboard
+          settings are being changed</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed VBoxSVC crashing when an API client changes the recording
+          settings of a screen after the VM has been unlocked</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: Fixed an unexpected error, or an assertion in debug builds, when
+          a numeric USB device filter field is set to an expression without digits
+          where a number is expected, such as '0-ff'</para>
+      </listitem>
+
+      <listitem>
+        <para>Recording: Fixed recordings of headless VMs only containing the
+          first picture</para>
+      </listitem>
+
+      <listitem>
         <para>VBoxManage: Added natnetwork log and dhcpserver log commands
           to display NAT network and DHCP server log files</para>
+      </listitem>
+
+      <listitem>
+        <para>Main: A global USB device filter inserted at a position past the end
+          of the list is now added at the end, as documented</para>
+      </listitem>
+
+      <listitem>
+        <para>VBoxManage: Added the --json option to the list and showvminfo
+          commands for output that is easy to process by scripts</para>
+      </listitem>
+
+      <listitem>
+        <para>VBoxManage: Fixed crashes, errors and incomplete output when running
+          several showvminfo commands for the same powered-off VM in parallel</para>
       </listitem>
 
       <listitem>

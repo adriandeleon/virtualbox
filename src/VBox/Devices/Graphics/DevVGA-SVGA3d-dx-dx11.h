@@ -61,6 +61,7 @@ int dxHwOutputTargetReadback(VMSVGAOUTPUTTARGET *pOutputTarget,
 
 /* A buffer which accumulates data. If the buffer is full (offFree == cbBuffer),
  * then a query is issued. The buffer can be reused when the query finishes.
+ * The query is not issued while the buffer is bound, because next draws still read the data.
  */
 typedef struct DXUPLOADBUFFER
 {
@@ -68,11 +69,13 @@ typedef struct DXUPLOADBUFFER
     ID3D11Buffer *pUploadBuffer;
     uint32_t      offFree;
     uint32_t      cbBuffer;
+    uint32_t      cBound;           /* How many binding slots refer to data in this buffer. See dxUploadBufferBind. */
     ID3D11Query  *pUploadQuery;
 } DXUPLOADBUFFER;
 
 int dxUploadBufferCreate(ID3D11Device1 *pDevice, UINT cbBuffer, UINT BindFlags, DXUPLOADBUFFER **ppUploadBuffer);
 void dxUploadBufferDestroy(DXUPLOADBUFFER *pUploadBuffer);
+void dxUploadBufferBind(DXUPLOADBUFFER **ppSlot, DXUPLOADBUFFER *pUploadBuffer);
 void dxUploadBufferEndQuery(DXUPLOADBUFFER *pUploadBuffer, ID3D11DeviceContext1 *pImmediateContext);
 bool dxUploadBufferIsFinished(DXUPLOADBUFFER *pUploadBuffer, ID3D11DeviceContext1 *pImmediateContext);
 

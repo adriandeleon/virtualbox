@@ -62,6 +62,9 @@ ifndef VBOX_ONLY_DOCS
  ifdef VBOX_WITH_INTNET_PCAP
   include $(PATH_SUB_CURRENT)/VBoxIntnetPcap/Makefile.kmk
  endif
+ if defined(VBOX_WITH_VBOXMCP) && defined(VBOX_WITH_PYTHON)
+  include $(PATH_SUB_CURRENT)/VBoxMCP/Makefile.kmk
+ endif
  include $(PATH_SUB_CURRENT)/Common/Makefile.kmk
 endif # !VBOX_ONLY_DOCS
 
