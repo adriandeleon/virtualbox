@@ -41,6 +41,7 @@
 
 /* Forward declarations: */
 class QTabWidget;
+class UIFieldMessageLabel;
 
 /** QWidget sub-class used as editor interface. */
 class SHARED_LIBRARY_STUFF UIEditor : public QWidget
@@ -77,6 +78,10 @@ public:
     /** Returns whether any sub-editor, at any depth, is shown in expert mode only. */
     bool hasExpertOnlyEditors() const;
 
+    /** Shows @a strMessage under this editor's fields, an empty message hides it.
+      * Settings pages use it to put a validation message under the field it is about. */
+    void setFieldMessage(const QString &strMessage);
+
 protected slots:
 
     /** Handles translation event. */
@@ -105,6 +110,9 @@ protected:
 
     /** Holds the list of sub-editors. */
     QList<UIEditor*> m_editors;
+
+    /** Holds the field message label, created on first use. */
+    UIFieldMessageLabel *m_pLabelFieldMessage;
 };
 
 #endif /* !FEQT_INCLUDED_SRC_settings_editors_UIEditor_h */

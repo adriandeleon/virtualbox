@@ -1546,6 +1546,7 @@ DECLINLINE(uint32_t) vmsvga3dClampedUMul32(uint32_t a, uint32_t b)
 }
 
 int vmsvga3dSurfaceAllocMipLevels(PVMSVGA3DSURFACE pSurface); /* For saved state. */
+int vmsvga3dSurfaceInitBufferFromMob(PVGASTATECC pThisCC, PVMSVGA3DSURFACE pSurface); /* For backend. */
 void vmsvga3dSurfaceFreeMipLevels(PVMSVGA3DSURFACE pSurface); /* For backend. */
 
 void vmsvga3dSurfaceOnResourceCreated(PVMSVGA3DSTATE p3dState, PVMSVGA3DSURFACE pSurface); /* For accounting. */

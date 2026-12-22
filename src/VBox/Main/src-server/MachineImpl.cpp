@@ -207,6 +207,9 @@ Machine::Data::Data()
     mMachineStateDepsSem       = NIL_RTSEMEVENTMULTI;
     mMachineStateChangePending = 0;
 
+    mfMoving                   = false;
+    mcCopyTasks                = 0;
+
     mCurrentStateModified      = TRUE;
     mGuestPropertiesModified   = FALSE;
 
@@ -4573,6 +4576,9 @@ HRESULT Machine::setExtraData(const com::Utf8Str &aKey, const com::Utf8Str &aVal
         // data is changing and change not vetoed: then write it out under the lock
         AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
+        HRESULT hrc = i_checkNotMoving();
+        if (FAILED(hrc)) return hrc;
+
         if (aValue.isEmpty())
             mData->pMachineConfigFile->mapExtraDataItems.erase(aKey);
         else
@@ -4610,9 +4616,23 @@ HRESULT Machine::setSettingsFilePath(const com::Utf8Str &aSettingsFilePath, ComP
 
 HRESULT Machine::saveSettings()
 {
+    return i_saveAllSettings(false /* fMoveTask */);
+}
+
+/**
+ * Saves the machine settings and, if necessary, the global settings.
+ *
+ * @returns COM status code, error info set on failure.
+ * @param   fMoveTask   Set if called for moving the machine, which is the only
+ *                      one allowed to save the settings while that is going on.
+ *
+ * @note Locks this object for writing, then the VirtualBox object for writing.
+ */
+HRESULT Machine::i_saveAllSettings(bool fMoveTask)
+{
     AutoWriteLock mlock(this COMMA_LOCKVAL_SRC_POS);
 
-    HRESULT hrc = i_checkStateDependency(MutableOrSavedOrRunningStateDep);
+    HRESULT hrc = i_checkStateDependency(MutableOrSavedOrRunningStateDep, fMoveTask);
     if (FAILED(hrc)) return hrc;
 
     /* the settings file path may never be null */
@@ -6895,41 +6915,71 @@ HRESULT Machine::moveTo(const com::Utf8Str &aTargetPath,
 
     ComObjPtr<Progress> ptrProgress;
     HRESULT hrc = ptrProgress.createObject();
-    if (SUCCEEDED(hrc))
+    if (FAILED(hrc))
+        return hrc;
+
+    /* Refuse all conflicting operations from now on, as the task depends on the
+     * files and settings which its init() method finds. */
+    {
+        AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+        if (Global::IsTransient(mData->mMachineState))
+            return setError(VBOX_E_INVALID_VM_STATE,
+                            tr("Cannot move the virtual machine while it is changing state (machine state: %s)"),
+                            Global::stringifyMachineState(mData->mMachineState));
+
+        hrc = i_checkStateDependency(MutableOrSavedOrRunningStateDep);
+        if (FAILED(hrc))
+            return hrc;
+
+        if (mData->mcCopyTasks != 0)
+            return setError(VBOX_E_INVALID_VM_STATE,
+                            tr("Cannot move the machine '%s' while it is being cloned or exported"),
+                            mUserData->s.strName.c_str());
+
+        mData->mfMoving = true;
+    }
+
+    /* Initialize our worker task */
+    MachineMoveVM *pTask = NULL;
+    try
     {
         com::Utf8Str strDefaultPath;
         if (aTargetPath.isEmpty())
             i_calculateFullPath(".", strDefaultPath);
 
-        /* Initialize our worker task */
-        MachineMoveVM *pTask = NULL;
-        try
-        {
-            pTask = new MachineMoveVM(this, aTargetPath.isEmpty() ? strDefaultPath : aTargetPath, aType, ptrProgress);
-        }
-        catch (std::bad_alloc &)
-        {
-            return E_OUTOFMEMORY;
-        }
+        pTask = new MachineMoveVM(this, aTargetPath.isEmpty() ? strDefaultPath : aTargetPath, aType, ptrProgress);
+        hrc = pTask->init();
+    }
+    catch (std::bad_alloc &)
+    {
+        hrc = E_OUTOFMEMORY;
+    }
 
-        hrc = pTask->init();//no exceptions are thrown
-
-        if (SUCCEEDED(hrc))
+    if (SUCCEEDED(hrc))
+    {
+        if (i_isSessionMachine())
+            hrc = static_cast<SessionMachine *>(this)->i_startMoveTask(pTask, ptrProgress);
+        else
         {
+            /* Not registered yet, so there is no session which could go away. */
             hrc = pTask->createThread();
-            pTask = NULL; /* Consumed by createThread(). */
-            if (SUCCEEDED(hrc))
-                ptrProgress.queryInterfaceTo(aProgress.asOutParam());
-            else
+            if (FAILED(hrc))
                 setError(hrc, tr("Failed to create a worker thread for the MachineMoveVM task"));
         }
-        else
-            delete pTask;
+        pTask = NULL; /* Always consumed. */
+    }
+
+    if (SUCCEEDED(hrc))
+        ptrProgress.queryInterfaceTo(aProgress.asOutParam()); /* The task calls i_moveDone(). */
+    else
+    {
+        delete pTask;
+        i_moveDone();
     }
 
     LogFlowThisFuncLeave();
     return hrc;
-
 }
 
 HRESULT Machine::saveState(ComPtr<IProgress> &aProgress)
@@ -7855,6 +7905,13 @@ HRESULT Machine::i_prepareRegister()
  * is not allowed to rely on any particular machine state or registration state
  * value and may return the failed result code to the upper level.
  *
+ * A successfully added dependency also counts as a caller of this object until
+ * it is released. This makes uninit() wait for the dependents before doing
+ * anything else. Otherwise a SessionMachine could be uninitialized while another
+ * client still holds a dependency, which then could not be released any more.
+ * As the counter is shared with the peer machine, the next
+ * #i_ensureNoStateDependencies() call would wait forever.
+ *
  * @param aDepType      Dependency type to add.
  * @param aState        Current machine state (NULL if not interested).
  * @param aRegistered   Current registered state (NULL if not interested).
@@ -7865,16 +7922,29 @@ HRESULT Machine::i_addStateDependency(StateDependency aDepType /* = AnyStateDep 
                                       MachineState_T *aState /* = NULL */,
                                       BOOL *aRegistered /* = NULL */)
 {
-    AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* Not using AutoCaller since the caller is kept on success, see
+     * i_releaseStateDependency(). Not asserting either, as a session machine
+     * can go away at any time when the client owning the write lock unlocks it
+     * or terminates. */
+    HRESULT hrc = getObjectState().addCaller();
+    if (FAILED(hrc)) return hrc;
 
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
-    HRESULT hrc = i_checkStateDependency(aDepType);
-    if (FAILED(hrc)) return hrc;
-
+    hrc = i_checkStateDependency(aDepType);
+    if (SUCCEEDED(hrc))
     {
-        if (mData->mMachineStateChangePending != 0)
+        if (mData->mMachineStateChangePending == 0)
+        {
+            ++mData->mMachineStateDeps;
+            Assert(mData->mMachineStateDeps != 0 /* overflow */);
+
+            if (aState)
+                *aState = mData->mMachineState;
+            if (aRegistered)
+                *aRegistered = mData->mRegistered;
+        }
+        else
         {
             /* i_ensureNoStateDependencies() is waiting for state dependencies to
              * drop to zero so don't add more. It may make sense to wait a bit
@@ -7884,20 +7954,16 @@ HRESULT Machine::i_addStateDependency(StateDependency aDepType /* = AnyStateDep 
 
             AssertFailed();
 
-            return setError(E_ACCESSDENIED,
-                            tr("Machine state change is in progress. Please retry the operation later."));
+            hrc = setError(E_ACCESSDENIED,
+                           tr("Machine state change is in progress. Please retry the operation later."));
         }
-
-        ++mData->mMachineStateDeps;
-        Assert(mData->mMachineStateDeps != 0 /* overflow */);
     }
 
-    if (aState)
-        *aState = mData->mMachineState;
-    if (aRegistered)
-        *aRegistered = mData->mRegistered;
+    alock.release();
 
-    return S_OK;
+    if (FAILED(hrc))
+        getObjectState().releaseCaller();
+    return hrc;
 }
 
 /**
@@ -7907,9 +7973,8 @@ HRESULT Machine::i_addStateDependency(StateDependency aDepType /* = AnyStateDep 
  */
 void Machine::i_releaseStateDependency()
 {
-    AutoCaller autoCaller(this);
-    AssertComRCReturnVoid(autoCaller.hrc());
-
+    /* No AutoCaller here: i_addStateDependency() left us a caller, and adding
+     * another one fails if uninit() is already waiting for us to finish. */
     AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
 
     /* releaseStateDependency() w/o addStateDependency()? */
@@ -7925,6 +7990,11 @@ void Machine::i_releaseStateDependency()
             RTSemEventMultiSignal (mData->mMachineStateDepsSem);
         }
     }
+
+    alock.release();
+
+    /* Must come last, uninit() may proceed from here on. */
+    getObjectState().releaseCaller();
 }
 
 Utf8Str Machine::i_getExtraData(const Utf8Str &strKey)
@@ -7981,7 +8051,13 @@ FirmwareType_T Machine::i_getFirmwareType() const
  *  saved, S_OK is also returned. This is useful in setters which allow
  *  changing runtime and saved state changeable machine properties.
  *
+ *  All types except AnyStateDep also require that the machine isn't being moved,
+ *  because the task doing that works with the files and settings it found when it
+ *  was started, see #i_checkNotMoving().
+ *
  *  @param aDepType     Dependency type to check.
+ *  @param fMoveTask    Set if called for moving the machine, to skip the check
+ *                      for exactly that.
  *
  *  @note Non Machine based classes should use #i_addStateDependency() and
  *  #i_releaseStateDependency() methods or the smart AutoStateDependency
@@ -7990,8 +8066,14 @@ FirmwareType_T Machine::i_getFirmwareType() const
  *  @note This method must be called from under this object's read or write
  *        lock.
  */
-HRESULT Machine::i_checkStateDependency(StateDependency aDepType)
+HRESULT Machine::i_checkStateDependency(StateDependency aDepType, bool fMoveTask /* = false */)
 {
+    if (aDepType != AnyStateDep && !fMoveTask)
+    {
+        HRESULT hrc = i_checkNotMoving();
+        if (FAILED(hrc)) return hrc;
+    }
+
     switch (aDepType)
     {
         case AnyStateDep:
@@ -8067,6 +8149,117 @@ HRESULT Machine::i_checkStateDependency(StateDependency aDepType)
     }
 
     return S_OK;
+}
+
+/**
+ * Checks that the machine isn't being moved.
+ *
+ * Needed by everything which changes or copies the files or the settings of the
+ * machine and doesn't call #i_checkStateDependency().
+ *
+ * @returns S_OK or VBOX_E_INVALID_VM_STATE with error info set.
+ *
+ * @note This method must be called from under this object's read or write lock.
+ */
+HRESULT Machine::i_checkNotMoving()
+{
+    if (mData->mfMoving)
+        return setError(VBOX_E_INVALID_VM_STATE,
+                        tr("The machine '%s' is being moved to another folder. Please retry the operation when this has finished"),
+                        mUserData->s.strName.c_str());
+    return S_OK;
+}
+
+/**
+ * Allows the operations again which are refused while the machine is moved.
+ *
+ * Called when a move has finished, right before signalling that to the client,
+ * or when it couldn't be started.
+ *
+ * @note Locks this object for writing.
+ */
+void Machine::i_moveDone()
+{
+    AutoCaller autoCaller(this);
+    if (FAILED(autoCaller.hrc())) return;
+
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+    Assert(mData->mfMoving);
+    mData->mfMoving = false;
+}
+
+/**
+ * Returns whether #moveTo() or the task started by it is moving the machine.
+ *
+ * @note Locks this object for reading.
+ */
+bool Machine::i_isBeingMoved()
+{
+    AutoCaller autoCaller(this);
+    if (FAILED(autoCaller.hrc()))
+        return false;
+
+    AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
+    return mData->mfMoving;
+}
+
+/**
+ * Keeps the machine from being moved while a task copies its files, i.e.
+ * clones the machine or a snapshot of it, or exports it.
+ *
+ * The task must call #i_endCopyTask() on @a rpMachine when it has finished.
+ *
+ * @returns S_OK or VBOX_E_INVALID_VM_STATE with error info set, if the machine
+ *          is being moved already.
+ * @param   rpMachine   Where to return the primary machine. Session and snapshot
+ *                      machines share their data with it, but can go away
+ *                      before the task has finished.
+ *
+ * @note Locks this object for writing. The caller must not hold any machine
+ *       locks.
+ */
+HRESULT Machine::i_beginCopyTask(ComObjPtr<Machine> &rpMachine)
+{
+    AutoCaller autoCaller(this);
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
+
+    ComObjPtr<Machine> pMachine = this;
+    if (i_isSessionMachine())
+        pMachine = mPeer;
+    else if (i_isSnapshotMachine())
+    {
+        HRESULT hrc = mParent->i_findMachine(i_getId(), true /* fPermitInaccessible */, true /* aSetError */, &pMachine);
+        if (FAILED(hrc))
+            return hrc;
+    }
+
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+    HRESULT hrc = i_checkNotMoving();
+    if (FAILED(hrc))
+        return hrc;
+
+    ++mData->mcCopyTasks;
+    rpMachine = pMachine;
+    return S_OK;
+}
+
+/**
+ * Counterpart of #i_beginCopyTask(), to be called on the machine it returned.
+ *
+ * Called when the task has finished, right before signalling that to the
+ * client, or when it couldn't be started.
+ *
+ * @note Locks this object for writing.
+ */
+void Machine::i_endCopyTask()
+{
+    /* The machine could have been unregistered meanwhile. */
+    AutoCaller autoCaller(this);
+    if (FAILED(autoCaller.hrc())) return;
+
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+    AssertReturnVoid(mData->mcCopyTasks != 0);
+    --mData->mcCopyTasks;
 }
 
 /**
@@ -12673,6 +12866,7 @@ HRESULT SessionMachine::init(Machine *aMachine)
 
     /* default is to delete saved state on Saved -> PoweredOff transition */
     mRemoveSavedState = true;
+    mfUninitPending = false;
 
     /* Confirm a successful initialization when it's the case */
     autoInitSpan.setSucceeded();
@@ -12707,6 +12901,61 @@ void SessionMachine::uninit(Uninit::Reason aReason)
     ComObjPtr<SessionMachine> selfRef;
     if (aReason != Uninit::Unexpected)
         selfRef = this;
+
+    /*
+     *  Let pending save state, snapshot or move tasks finish first. The VM
+     *  process closes its session as soon as the VM has been saved, while the
+     *  task still has to store the path of the saved state file in the settings.
+     *  Likewise a client can close its session or die while a snapshot is being
+     *  taken, restored or deleted, or while the machine is being moved. The
+     *  caller held by the task doesn't prevent trouble, because AutoUninitSpan
+     *  makes all new (nested) callers fail while it waits for the existing ones,
+     *  and both saving the settings and rolling back the changes need new ones.
+     *  The task also finishes if the client process has died, as then its calls
+     *  to the client fail.
+     *
+     *  The state check avoids replacing the error info if init() has failed.
+     */
+    if (getObjectState().getState() == ObjectState::Ready)
+    {
+        for (;;)
+        {
+            ComObjPtr<Progress> pTaskProgress;
+            {
+                AutoCaller autoCaller(this);
+                if (!autoCaller.isOk())
+                    break;
+                AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+                if (mSaveSettingsTaskProgress.isNotNull())
+                    pTaskProgress = mSaveSettingsTaskProgress;
+                else if (!mMoveTaskProgresses.empty())
+                    pTaskProgress = mMoveTaskProgresses.front();
+                else
+                {
+                    mfUninitPending = true;
+                    break;
+                }
+            }
+
+            LogFlowThisFunc(("Waiting for a save state, snapshot or move task...\n"));
+            pTaskProgress->WaitForCompletion(-1);
+            LogFlowThisFunc(("The save state, snapshot or move task is done\n"));
+
+            /* Forget the task only now, so that a concurrent uninit() call waits
+             * for it too. */
+            {
+                AutoCaller autoCaller(this);
+                if (!autoCaller.isOk())
+                    break;
+                AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+                Progress * const pDone = pTaskProgress;
+                if (mSaveSettingsTaskProgress == pDone)
+                    mSaveSettingsTaskProgress.setNull();
+                else if (!mMoveTaskProgresses.empty() && mMoveTaskProgresses.front() == pDone)
+                    mMoveTaskProgresses.pop_front();
+            }
+        }
+    }
 
     /* Enclose the state transition Ready->InUninit->NotReady */
     AutoUninitSpan autoUninitSpan(this);
@@ -12941,6 +13190,10 @@ void SessionMachine::uninit(Uninit::Reason aReason)
         mConsoleTaskData.mProgress.setNull();
     }
 
+    /* the progress objects reference us as their initiator, so break the cycle */
+    mSaveSettingsTaskProgress.setNull();
+    mMoveTaskProgresses.clear();
+
     /* remove the association between the peer machine and this session machine */
     Assert(   (SessionMachine*)mData->mSession.mMachine == this
             || aReason == Uninit::Abnormal
@@ -13108,13 +13361,18 @@ void SessionMachine::i_saveStateHandler(SaveStateTask &task)
             throw setError(VBOX_E_INVALID_VM_STATE,
                            tr("Trying to save state without a running VM"));
         alock.release();
-        BOOL fSuspendedBySave;
+        BOOL fSuspendedBySave = FALSE;
         hrc = directControl->SaveStateWithReason(task.m_enmReason, task.m_pProgress, NULL, Bstr(task.m_strStateFilePath).raw(), task.m_machineStateBackup != MachineState_Paused, &fSuspendedBySave);
         Assert(!fSuspendedBySave);
         alock.acquire();
 
+        /* On failure, the VM may be powering off (or be off already) when the
+         * guest powered itself off before it was suspended for saving. */
         AssertStmt(   (SUCCEEDED(hrc) && mData->mMachineState == MachineState_Saved)
-                   || (FAILED(hrc) && mData->mMachineState == MachineState_Saving),
+                   || (   FAILED(hrc)
+                       && (   mData->mMachineState == MachineState_Saving
+                           || mData->mMachineState == MachineState_Stopping
+                           || mData->mMachineState == MachineState_PoweredOff)),
                    throw E_FAIL);
 
         if (SUCCEEDED(hrc))
@@ -13128,9 +13386,12 @@ void SessionMachine::i_saveStateHandler(SaveStateTask &task)
         }
         else
         {
-            // On failure, set the state to the state we had at the beginning.
-            i_setMachineState(task.m_machineStateBackup);
-            i_updateMachineStateOnClient();
+            // On failure, set the state to the state we had at the beginning
+            // (unless the VM is powering off meanwhile, see
+            // i_endOnlineStateOperation() which needs the lock to be released).
+            alock.release();
+            i_endOnlineStateOperation(task.m_machineStateBackup);
+            alock.acquire();
 
             // Delete the saved state file (might have been already created).
             // No need to check whether this is shared with a snapshot here
@@ -13146,6 +13407,50 @@ void SessionMachine::i_saveStateHandler(SaveStateTask &task)
     task.m_pProgress->i_notifyComplete(hrc);
 
     LogFlowThisFuncLeave();
+}
+
+/**
+ * Starts a task moving the machine and makes #uninit() wait for it.
+ *
+ * @returns COM status code, error info set on failure.
+ * @param   aTask       The initialized task. Always consumed.
+ * @param   aProgress   The initialized progress object of the task.
+ *
+ * @note Locks this object for writing.
+ */
+HRESULT SessionMachine::i_startMoveTask(MachineMoveVM *aTask, const ComObjPtr<Progress> &aProgress)
+{
+    /* the task can't complete before it is in the list, as it needs the lock too */
+    AutoWriteLock alock(this COMMA_LOCKVAL_SRC_POS);
+
+    if (mfUninitPending)
+    {
+        delete aTask;
+        return setError(VBOX_E_INVALID_OBJECT_STATE,
+                        tr("Cannot move the virtual machine because its session is being closed"));
+    }
+
+    /* drop the tasks which are done */
+    for (std::list<ComObjPtr<Progress> >::iterator it = mMoveTaskProgresses.begin();
+         it != mMoveTaskProgresses.end();)
+    {
+        BOOL fCompleted = TRUE;
+        (*it)->COMGETTER(Completed)(&fCompleted);
+        if (fCompleted)
+            it = mMoveTaskProgresses.erase(it);
+        else
+            ++it;
+    }
+
+    /* add it before starting the thread, as this may throw */
+    mMoveTaskProgresses.push_back(aProgress);
+    HRESULT hrc = aTask->createThread(); /* always consumes the task */
+    if (FAILED(hrc))
+    {
+        mMoveTaskProgresses.pop_back();
+        return setError(hrc, tr("Failed to create a worker thread for the MachineMoveVM task"));
+    }
+    return S_OK;
 }
 
 /**
@@ -13182,16 +13487,27 @@ HRESULT SessionMachine::i_saveStateWithReason(Reason_T aReason, ComPtr<IProgress
     Utf8Str strStateFilePath;
     i_composeSavedStateFilename(strStateFilePath);
 
-    /* create and start the task on a separate thread (note that it will not
-     * start working until we release alock) */
+    /* create the task before changing the machine state, as it remembers the old one */
+    MachineState_T const machineStateBackup = mData->mMachineState;
     SaveStateTask *pTask = new SaveStateTask(this, pProgress, "SaveState", aReason, strStateFilePath);
-    hrc = pTask->createThread();
-    if (FAILED(hrc))
-        return hrc;
 
-    /* set the state to Saving (expected by Session::SaveStateWithReason()) */
-    i_setMachineState(MachineState_Saving);
-    i_updateMachineStateOnClient();
+    /* set the state to Saving (expected by Session::SaveStateWithReason()) before
+     * starting the task, this also makes uninit() wait for the task */
+    hrc = i_beginOnlineStateOperation(MachineState_Saving, pProgress, alock);
+    if (FAILED(hrc))
+    {
+        delete pTask;
+        return hrc;
+    }
+
+    hrc = pTask->createThread(); /* always consumes the task */
+    if (FAILED(hrc))
+    {
+        alock.release();
+        i_endOnlineStateOperation(machineStateBackup);
+        pProgress->i_notifyComplete(hrc, COM_IIDOF(IMachine), getComponentName(), tr("Failed to create a worker thread"));
+        return hrc;
+    }
 
     pProgress.queryInterfaceTo(aProgress.asOutParam());
 
@@ -14056,7 +14372,9 @@ HRESULT SessionMachine::i_onNetworkAdapterChange(INetworkAdapter *networkAdapter
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14082,7 +14400,9 @@ HRESULT SessionMachine::i_onNATRedirectRuleChanged(ULONG ulSlot, BOOL aNatRuleRe
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14111,7 +14431,9 @@ HRESULT SessionMachine::i_onAudioAdapterChange(IAudioAdapter *audioAdapter)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14135,7 +14457,9 @@ HRESULT SessionMachine::i_onHostAudioDeviceChange(IHostAudioDevice *aDevice, BOO
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14159,7 +14483,9 @@ HRESULT SessionMachine::i_onSerialPortChange(ISerialPort *serialPort)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14183,7 +14509,9 @@ HRESULT SessionMachine::i_onParallelPortChange(IParallelPort *parallelPort)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14207,7 +14535,9 @@ HRESULT SessionMachine::i_onStorageControllerChange(const Guid &aMachineId, cons
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14233,7 +14563,9 @@ HRESULT SessionMachine::i_onMediumChange(IMediumAttachment *aAttachment, BOOL aF
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14256,7 +14588,9 @@ HRESULT SessionMachine::i_onVMProcessPriorityChange(VMProcPriority_T aPriority)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14280,7 +14614,9 @@ HRESULT SessionMachine::i_onCPUChange(ULONG aCPU, BOOL aRemove)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14301,7 +14637,9 @@ HRESULT SessionMachine::i_onCPUExecutionCapChange(ULONG aExecutionCap)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14325,7 +14663,9 @@ HRESULT SessionMachine::i_onVRDEServerChange(BOOL aRestart)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14349,7 +14689,9 @@ HRESULT SessionMachine::i_onRecordingStateChange(RecordingState_T aState, IProgr
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14372,7 +14714,9 @@ HRESULT SessionMachine::i_onRecordingScreenStateChange(RecordingState_T aState, 
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14396,7 +14740,9 @@ HRESULT SessionMachine::i_onUSBControllerChange()
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14420,7 +14766,9 @@ HRESULT SessionMachine::i_onSharedFolderChange(BOOL aGlobal)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14444,7 +14792,9 @@ HRESULT SessionMachine::i_onClipboardModeChange(ClipboardMode_T aClipboardMode)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14468,7 +14818,9 @@ HRESULT SessionMachine::i_onClipboardFileTransferModeChange(BOOL aEnable)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14703,7 +15055,9 @@ HRESULT SessionMachine::i_onDnDModeChange(DnDMode_T aDnDMode)
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturnRC(autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14727,7 +15081,9 @@ HRESULT SessionMachine::i_onBandwidthGroupChange(IBandwidthGroup *aBandwidthGrou
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14751,7 +15107,9 @@ HRESULT SessionMachine::i_onStorageDeviceChange(IMediumAttachment *aAttachment, 
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -14775,7 +15133,9 @@ HRESULT SessionMachine::i_onGuestDebugControlChange(IGuestDebugControl *guestDeb
     LogFlowThisFunc(("\n"));
 
     AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
+    /* This notification may happen while the machine object is being
+     * uninitialized (the session is being closed), so don't assert. */
+    if (FAILED(autoCaller.hrc())) return autoCaller.hrc();
 
     ComPtr<IInternalSessionControl> directControl;
     {
@@ -15292,43 +15652,6 @@ HRESULT SessionMachine::i_setMachineState(MachineState_T aMachineState)
     LogFlowThisFunc(("hrc=%Rhrc [%s]\n", hrc, ::stringifyMachineState(mData->mMachineState) ));
     LogFlowThisFuncLeave();
     return hrc;
-}
-
-/**
- *  Sends the current machine state value to the VM process.
- *
- *  @note Locks this object for reading, then calls a client process.
- */
-HRESULT SessionMachine::i_updateMachineStateOnClient()
-{
-    AutoCaller autoCaller(this);
-    AssertComRCReturn(autoCaller.hrc(), autoCaller.hrc());
-
-    ComPtr<IInternalSessionControl> directControl;
-    {
-        AutoReadLock alock(this COMMA_LOCKVAL_SRC_POS);
-        AssertReturn(!!mData, E_FAIL);
-        if (mData->mSession.mLockType == LockType_VM)
-            directControl = mData->mSession.mDirectControl;
-
-        /* directControl may be already set to NULL here in #OnSessionEnd()
-         * called too early by the direct session process while there is still
-         * some operation (like deleting the snapshot) in progress. The client
-         * process in this case is waiting inside Session::close() for the
-         * "end session" process object to complete, while #uninit() called by
-         * #i_checkForDeath() on the Watcher thread is waiting for the pending
-         * operation to complete. For now, we accept this inconsistent behavior
-         * and simply do nothing here. */
-
-        if (mData->mSession.mState == SessionState_Unlocking)
-            return S_OK;
-    }
-
-    /* ignore notifications sent after #OnSessionEnd() is called */
-    if (!directControl)
-        return S_OK;
-
-    return directControl->UpdateMachineState(mData->mMachineState);
 }
 
 

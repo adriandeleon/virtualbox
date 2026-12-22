@@ -33,12 +33,14 @@
 
 /* Qt includes */
 #include <QLineEdit>
+#include <QPointer>
 
 /* GUI includes: */
 #include "UILibraryDefs.h"
 
 /* Forward declarations: */
 class QLabel;
+class UIFieldMessageLabel;
 
 /** QLineEdit extension with advanced functionality. */
 class SHARED_LIBRARY_STUFF QILineEdit : public QLineEdit
@@ -65,6 +67,8 @@ public:
     void setMarkable(bool fMarkable);
     /** Puts an icon to mark some error on the right hand side of the line edit. @p is used as tooltip of the icon. */
     void mark(bool fError, const QString &strErrorMessage, const QString &strNoErrorMessage);
+    /** Defines @a pLabel to show the error message of mark() under the line-edit as well. */
+    void setFieldMessageLabel(UIFieldMessageLabel *pLabel);
 
 protected:
 
@@ -103,6 +107,8 @@ private:
     QString  m_strErrorMessage;
     /** Holds cached icon margin. */
     int      m_iIconMargin;
+    /** Holds the label showing the error message under the line-edit, if any. */
+    QPointer<UIFieldMessageLabel>  m_pFieldMessageLabel;
 };
 
 #endif /* !FEQT_INCLUDED_SRC_extensions_QILineEdit_h */

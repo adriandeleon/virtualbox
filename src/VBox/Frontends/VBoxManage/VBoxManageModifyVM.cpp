@@ -918,6 +918,10 @@ RTEXITCODE handleModifyVM(HandlerArg *a)
     ComPtr<IGraphicsAdapter> pGraphicsAdapter;
     sessionMachine->COMGETTER(GraphicsAdapter)(pGraphicsAdapter.asOutParam());
 
+    /* --accelerate-3d is applied after all other options, see below. */
+    bool fSetAccelerate3D = false;
+    bool fAccelerate3D    = false;
+
     RTGETOPTSTATE GetOptState;
     RTGetOptInit(&GetOptState, a->argc, a->argv, g_aModifyVMOptions,
                  RT_ELEMENTS(g_aModifyVMOptions), 1, RTGETOPTINIT_FLAGS_NO_STD_OPTS);
@@ -1162,7 +1166,8 @@ RTEXITCODE handleModifyVM(HandlerArg *a)
 
             case MODIFYVM_ACCELERATE3D:
             {
-                CHECK_ERROR(pGraphicsAdapter, SetFeature(GraphicsFeature_Acceleration3D, ValueUnion.f));
+                fSetAccelerate3D = true;
+                fAccelerate3D    = ValueUnion.f;
                 break;
             }
 
@@ -3902,6 +3907,11 @@ RTEXITCODE handleModifyVM(HandlerArg *a)
             }
         }
     }
+
+    /* Whether 3D acceleration is supported depends on the graphics controller,
+     * so set it only after --graphicscontroller, wherever that is given. */
+    if (SUCCEEDED(hrc) && fSetAccelerate3D)
+        CHECK_ERROR(pGraphicsAdapter, SetFeature(GraphicsFeature_Acceleration3D, fAccelerate3D));
 
     /* commit changes */
     if (SUCCEEDED(hrc))

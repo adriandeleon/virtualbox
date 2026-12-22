@@ -545,7 +545,8 @@ bool UIMachineSettingsDisplay::validate(QList<UIValidationMessage> &messages)
         UIValidationMessage message;
         message.first = UITranslator::removeAccelMark(m_pTabWidget->tabText(0));
 
-        /* Video RAM amount test: */
+        /* Video RAM amount test, its message also goes under the video memory field: */
+        QStringList vramMessages;
         if (shouldWeWarnAboutLowVRAM() && !m_strGuestOSTypeId.isEmpty())
         {
             quint64 uNeedBytes = UIGuestOSTypeHelpers::requiredVideoMemory(m_strGuestOSTypeId, m_pEditorMonitorCount->value());
@@ -553,9 +554,9 @@ bool UIMachineSettingsDisplay::validate(QList<UIValidationMessage> &messages)
             /* Basic video RAM amount test: */
             if ((quint64)m_pEditorVideoMemorySize->value() * _1M < uNeedBytes)
             {
-                message.second << tr("The virtual machine is currently assigned less than <b>%1</b> of video memory "
-                                     "which is the minimum amount required to switch to full-screen or seamless mode.")
-                                     .arg(UITranslator::formatSize(uNeedBytes, 0, UITranslator::FormatSize_RoundUp));
+                vramMessages << tr("The virtual machine is currently assigned less than <b>%1</b> of video memory "
+                                   "which is the minimum amount required to switch to full-screen or seamless mode.")
+                                   .arg(UITranslator::formatSize(uNeedBytes, 0, UITranslator::FormatSize_RoundUp));
             }
 #ifdef VBOX_WITH_3D_ACCELERATION
             /* 3D acceleration video RAM amount test: */
@@ -564,35 +565,43 @@ bool UIMachineSettingsDisplay::validate(QList<UIValidationMessage> &messages)
                 uNeedBytes = qMax(uNeedBytes, (quint64) 128 * _1M);
                 if ((quint64)m_pEditorVideoMemorySize->value() * _1M < uNeedBytes)
                 {
-                    message.second << tr("The virtual machine is set up to use hardware graphics acceleration "
-                                         "and the operating system hint is set to Windows Vista or later. "
-                                         "For best performance you should set the machine's video memory to at least <b>%1</b>.")
-                                         .arg(UITranslator::formatSize(uNeedBytes, 0, UITranslator::FormatSize_RoundUp));
+                    vramMessages << tr("The virtual machine is set up to use hardware graphics acceleration "
+                                       "and the operating system hint is set to Windows Vista or later. "
+                                       "For best performance you should set the machine's video memory to at least <b>%1</b>.")
+                                       .arg(UITranslator::formatSize(uNeedBytes, 0, UITranslator::FormatSize_RoundUp));
                 }
             }
 #endif /* VBOX_WITH_3D_ACCELERATION */
         }
 
-        /* Graphics controller type test: */
+        message.second << vramMessages;
+        m_pEditorVideoMemorySize->setFieldMessage(vramMessages.join("<br>"));
+
+        /* Graphics controller type test, its message also goes under the graphics controller field: */
+        QString strControllerMessage;
         if (!m_strGuestOSTypeId.isEmpty())
         {
             if (graphicsControllerTypeCurrent() != graphicsControllerTypeRecommended())
             {
 #ifdef VBOX_WITH_3D_ACCELERATION
                 if (m_f3DAccelerationSupported && m_pEditorDisplayScreenFeatures->isEnabled3DAcceleration())
-                    message.second << tr("The virtual machine is configured to use 3D acceleration. This will work only if you "
-                                         "pick a different graphics controller (%1). Either disable 3D acceleration or switch "
-                                         "to required graphics controller type. The latter will be done automatically if you "
-                                         "confirm your changes.")
-                                         .arg(gpConverter->toString(m_enmGraphicsControllerTypeRecommended));
+                    strControllerMessage = tr("The virtual machine is configured to use 3D acceleration. This will work only if you "
+                                              "pick a different graphics controller (%1). Either disable 3D acceleration or switch "
+                                              "to required graphics controller type. The latter will be done automatically if you "
+                                              "confirm your changes.")
+                                              .arg(gpConverter->toString(m_enmGraphicsControllerTypeRecommended));
                 else
 #endif /* VBOX_WITH_3D_ACCELERATION */
-                    message.second << tr("The virtual machine is configured to use a graphics controller other than the "
-                                         "recommended one (%1). Please consider switching unless you have a reason to keep the "
-                                         "currently selected graphics controller.")
-                                         .arg(gpConverter->toString(m_enmGraphicsControllerTypeRecommended));
+                    strControllerMessage = tr("The virtual machine is configured to use a graphics controller other than the "
+                                              "recommended one (%1). Please consider switching unless you have a reason to keep the "
+                                              "currently selected graphics controller.")
+                                              .arg(gpConverter->toString(m_enmGraphicsControllerTypeRecommended));
             }
         }
+
+        if (!strControllerMessage.isEmpty())
+            message.second << strControllerMessage;
+        m_pEditorGraphicsController->setFieldMessage(strControllerMessage);
 
         /* Serialize message: */
         if (!message.second.isEmpty())

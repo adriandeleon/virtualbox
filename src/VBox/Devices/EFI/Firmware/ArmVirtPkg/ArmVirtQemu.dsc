@@ -256,6 +256,16 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwSpareSize   | 0x40000
   gEfiMdeModulePkgTokenSpaceGuid.PcdFlashNvStorageFtwWorkingSize | 0x40000
 
+!ifdef $(VBOX)
+!if $(TPM2_ENABLE) == TRUE
+  # The SecurityPkg defaults (64 KiB event log, 32 KiB final events log) are
+  # easily exhausted when shim and GRUB measure every command and file they
+  # use, after which Tcg2Dxe returns EFI_VOLUME_FULL for every further event.
+  gEfiSecurityPkgTokenSpaceGuid.PcdTcgLogAreaMinLen|0x40000
+  gEfiSecurityPkgTokenSpaceGuid.PcdTcg2FinalLogAreaLen|0x10000
+!endif
+!endif
+
 [PcdsFixedAtBuild.AARCH64]
   # Clearing BIT0 in this PCD prevents installing a 32-bit SMBIOS entry point,
   # if the entry point version is >= 3.0. AARCH64 OSes cannot assume the

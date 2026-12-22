@@ -361,8 +361,8 @@ void vbsf_init_inode(struct inode *inode, struct vbsf_inode_info *sf_i, PSHFLFSO
     }
 
 #if RTLNX_VER_MIN(3,5,0)
-    inode->i_uid = make_kuid(current_user_ns(), pSuperInfo->uid);
-    inode->i_gid = make_kgid(current_user_ns(), pSuperInfo->gid);
+    inode->i_uid = pSuperInfo->kuid;
+    inode->i_gid = pSuperInfo->kgid;
 #else
     inode->i_uid = pSuperInfo->uid;
     inode->i_gid = pSuperInfo->gid;

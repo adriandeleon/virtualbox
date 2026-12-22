@@ -161,7 +161,7 @@ E1kNetTransmit (
   Dev->TxRing[Dev->TxLastUsed].Status         = 0;
   Dev->TxRing[Dev->TxLastUsed].Command        = E1K_TX_CMD_EOP | E1K_TX_CMD_FCS | E1K_TX_CMD_RS;
 
-  Dev->TxLastUsed = (Dev->TxLastUsed + 1) % E1K_NET_MAX_PENDING;
+  Dev->TxLastUsed = (Dev->TxLastUsed + 1) % E1K_NET_MAX_TX_PENDING;
   E1kNetRegWrite32(Dev, E1K_REG_TDT, Dev->TxLastUsed);
 
 Exit:

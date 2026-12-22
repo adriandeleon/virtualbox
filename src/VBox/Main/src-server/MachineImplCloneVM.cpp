@@ -105,6 +105,9 @@ struct MachineCloneVMPrivate
 
         HRESULT hrc = pTask->q_ptr->run();
 
+        /* Before completing the progress object, as clients may go on at once then. */
+        pTask->pCopyTaskMachine->i_endCopyTask();
+
         pTask->pProgress->i_notifyComplete(hrc);
 
         pTask->q_ptr->destroy();
@@ -148,6 +151,8 @@ struct MachineCloneVMPrivate
     /* Private helper members */
     ComObjPtr<Machine>          pSrcMachine;
     ComObjPtr<Machine>          pTrgMachine;
+    /** Keeps the source machine from being moved, see Machine::i_beginCopyTask(). */
+    ComObjPtr<Machine>          pCopyTaskMachine;
     ComPtr<IMachine>            pOldMachineState;
     ComObjPtr<Progress>         pProgress;
     Guid                        snapshotId;
@@ -883,6 +888,10 @@ HRESULT MachineCloneVM::start(IProgress **pProgress)
         if (d->pSrcMachine->i_isSessionMachine())
             throw p->setError(E_INVALIDARG, tr("The source machine is mutable"));
 
+        /* Moving and cloning the machine at the same time doesn't work. */
+        hrc = p->i_beginCopyTask(d->pCopyTaskMachine);
+        if (FAILED(hrc)) throw hrc;
+
         /* Handle the special case that someone is requesting a _full_ clone
          * with all snapshots (and the current state), but uses a snapshot
          * machine (and not the current one) as source machine. In this case we
@@ -1056,11 +1065,16 @@ HRESULT MachineCloneVM::start(IProgress **pProgress)
         int vrc = d->startWorker();
 
         if (RT_FAILURE(vrc))
-            p->setErrorBoth(VBOX_E_IPRT_ERROR, vrc, tr("Could not create machine clone thread (%Rrc)"), vrc);
+            throw p->setErrorBoth(VBOX_E_IPRT_ERROR, vrc, tr("Could not create machine clone thread (%Rrc)"), vrc);
     }
     catch (HRESULT hrcXcpt)
     {
         hrc = hrcXcpt;
+        if (!d->pCopyTaskMachine.isNull()) /* Otherwise the task calls it. */
+        {
+            d->pCopyTaskMachine->i_endCopyTask();
+            d->pCopyTaskMachine.setNull();
+        }
     }
 
     if (SUCCEEDED(hrc))

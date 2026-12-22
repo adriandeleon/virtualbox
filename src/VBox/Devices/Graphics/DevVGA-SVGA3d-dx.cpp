@@ -3119,19 +3119,33 @@ int vmsvga3dDXReadbackCOTable(PVGASTATECC pThisCC, SVGA3dCmdDXReadbackCOTable co
 }
 
 
-int vmsvga3dDXBufferCopy(PVGASTATECC pThisCC, uint32_t idDXContext)
+/**
+ * Copies a range of one buffer to another using the backend.
+ *
+ * @returns VBox status code.
+ * @retval  VERR_NOT_SUPPORTED if the backend can not do this copy. The caller should copy the data itself.
+ * @param   pThisCC     The VGA/VMSVGA state for ring-3.
+ * @param   idDXContext The guest context which issued the command.
+ * @param   pCmd        The command.
+ */
+int vmsvga3dDXBufferCopy(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXBufferCopy const *pCmd)
 {
     int rc;
     PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
-    AssertReturn(pSvgaR3State->pFuncsDX && pSvgaR3State->pFuncsDX->pfnDXBufferCopy, VERR_INVALID_STATE);
+    if (!pSvgaR3State->pFuncsDX || !pSvgaR3State->pFuncsDX->pfnDXBufferCopy)
+        return VERR_NOT_SUPPORTED;
     PVMSVGA3DSTATE p3dState = pThisCC->svga.p3dState;
     AssertReturn(p3dState, VERR_INVALID_STATE);
+
+    /* The copy does not use the context state, so the command is also valid without a context. */
+    if (idDXContext == SVGA3D_INVALID_ID)
+        return VERR_NOT_SUPPORTED;
 
     PVMSVGA3DDXCONTEXT pDXContext;
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
 
-    rc = pSvgaR3State->pFuncsDX->pfnDXBufferCopy(pThisCC, pDXContext);
+    rc = pSvgaR3State->pFuncsDX->pfnDXBufferCopy(pThisCC, pDXContext, pCmd->dest, pCmd->destX, pCmd->src, pCmd->srcX, pCmd->width);
     return rc;
 }
 
@@ -3691,7 +3705,7 @@ int vmsvga3dDXDispatch(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXDis
 }
 
 
-int vmsvga3dDXDispatchIndirect(PVGASTATECC pThisCC, uint32_t idDXContext)
+int vmsvga3dDXDispatchIndirect(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXDispatchIndirect const *pCmd)
 {
     int rc;
     PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
@@ -3703,7 +3717,7 @@ int vmsvga3dDXDispatchIndirect(PVGASTATECC pThisCC, uint32_t idDXContext)
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
 
-    rc = pSvgaR3State->pFuncsDX->pfnDXDispatchIndirect(pThisCC, pDXContext);
+    rc = pSvgaR3State->pFuncsDX->pfnDXDispatchIndirect(pThisCC, pDXContext, pCmd->argsBufferSid, pCmd->byteOffsetForArgs);
     dxPostDraw(pThisCC, pDXContext);
     return rc;
 }

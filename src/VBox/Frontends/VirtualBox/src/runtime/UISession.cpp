@@ -2327,6 +2327,16 @@ void UISession::dbgAdjustRelativePos()
 
 bool UISession::acquireWhetherGuestEnteredACPIMode(bool &fEntered)
 {
+    /* The console answers only while the VM is running and fails with
+     * VBOX_E_INVALID_VM_STATE otherwise (e.g. when paused).  Don't ask then,
+     * the guest can't act on an ACPI event anyway, and asking would show an
+     * error notification each time the window of a paused VM is closed: */
+    if (!isRunning())
+    {
+        fEntered = false;
+        return true;
+    }
+
     CConsole comConsole = console();
     const BOOL fGuestEntered = comConsole.GetGuestEnteredACPIMode();
     const bool fSuccess = comConsole.isOk();

@@ -1264,6 +1264,17 @@ private:
      * operation before starting. */
     ComPtr<IProgress> mptrCancelableProgress;
 
+    /** Protects mfSaveStateCancelable.
+     *
+     * Leaf lock, do not acquire any other Main lock while owning it.  It exists
+     * because Console::i_cancelSaveState() must not wait for the console lock,
+     * see there. */
+    WriteLockHandle mSaveStateCancelLock;
+    /** Set while Console::i_saveState() has a save operation going which can be
+     * canceled.  Console::i_saveState() is a VM caller, so mpUVM and mpVMM are
+     * valid and do not change while this is set. */
+    bool mfSaveStateCancelable;
+
     ComPtr<IEventListener> mVmListener;
 
 #ifdef VBOX_WITH_RECORDING

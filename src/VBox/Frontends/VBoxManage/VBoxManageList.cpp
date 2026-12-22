@@ -43,12 +43,14 @@
 #include <iprt/string.h>
 #include <iprt/time.h>
 #include <iprt/getopt.h>
+#include <iprt/message.h>
 #include <iprt/ctype.h>
 
 #include <vector>
 #include <algorithm>
 
 #include "VBoxManage.h"
+#include "VBoxManageJson.h"
 using namespace com;
 
 DECLARE_TRANSLATION_CONTEXT(List);
@@ -2721,6 +2723,73 @@ static HRESULT produceList(enum ListType_T enmCommand, bool fOptLong, bool fOptS
 }
 
 /**
+ * Produces the specified listing in JSON format.
+ *
+ * @returns S_OK or some COM error code that has been reported in full.
+ * @param   rJson               The JSON writer.
+ * @param   enmCommand          The list to produce.
+ * @param   fOptLong            Long (@c true) or short list format.
+ * @param   fOptSorted          Whether the output shall be sorted or not (depends on the actual command).
+ * @param   enmPlatformArch     Filters the list by the given platform architecture,
+ *                              or processes all platforms if PlatformArchitecture_None is specified.
+ * @param   pVirtualBox         Reference to the IVirtualBox smart pointer.
+ */
+static HRESULT produceListJson(JsonWriter &rJson, enum ListType_T enmCommand, bool fOptLong, bool fOptSorted,
+                               PlatformArchitecture_T enmPlatformArch, const ComPtr<IVirtualBox> &pVirtualBox)
+{
+    switch (enmCommand)
+    {
+        case kListNotSpecified:         break;
+        case kListVMs:                  return jsonListVMs(rJson, pVirtualBox, false /*fRunningOnly*/, fOptLong, fOptSorted);
+        case kListRunningVMs:           return jsonListVMs(rJson, pVirtualBox, true /*fRunningOnly*/, fOptLong, fOptSorted);
+        case kListOsTypes:              return jsonListGuestOSTypes(rJson, pVirtualBox, fOptSorted, enmPlatformArch);
+        case kListOsSubtypes:           return jsonListGuestOSSubtypes(rJson, pVirtualBox);
+        case kListHostDvds:             return jsonListHostOpticalAndFloppyDrives(rJson, pVirtualBox, DeviceType_DVD);
+        case kListHostFloppies:         return jsonListHostOpticalAndFloppyDrives(rJson, pVirtualBox, DeviceType_Floppy);
+        case kListInternalNetworks:     return jsonListInternalNetworks(rJson, pVirtualBox);
+        case kListBridgedInterfaces:    return jsonListNetworkInterfaces(rJson, pVirtualBox, true /*fBridged*/);
+#if defined(VBOX_WITH_NETFLT)
+        case kListHostOnlyInterfaces:   return jsonListNetworkInterfaces(rJson, pVirtualBox, false /*fBridged*/);
+#endif
+#if defined(VBOX_WITH_VMNET)
+        case kListHostOnlyNetworks:     return jsonListHostOnlyNetworks(rJson, pVirtualBox);
+#endif
+#if defined(VBOX_WITH_CLOUD_NET)
+        case kListCloudNetworks:        return jsonListCloudNetworks(rJson, pVirtualBox);
+#endif
+        case kListHostCpuIDs:           return jsonListHostCpuIDs(rJson, pVirtualBox);
+        case kListHostInfo:             return jsonListHostInfo(rJson, pVirtualBox);
+        case kListHddBackends:          return jsonListHddBackends(rJson, pVirtualBox);
+        case kListHdds:                 return jsonListMedia(rJson, pVirtualBox, DeviceType_HardDisk);
+        case kListDvds:                 return jsonListMedia(rJson, pVirtualBox, DeviceType_DVD);
+        case kListFloppies:             return jsonListMedia(rJson, pVirtualBox, DeviceType_Floppy);
+        case kListUsbHost:              return jsonListUsbHost(rJson, pVirtualBox);
+        case kListUsbFilters:           return jsonListUsbFilters(rJson, pVirtualBox);
+        case kListSystemProperties:     return jsonListSystemProperties(rJson, pVirtualBox);
+#if defined(VBOX_WITH_UPDATE_AGENT)
+        case kListUpdateAgents:         return jsonListUpdateAgents(rJson, pVirtualBox);
+#endif
+        case kListDhcpServers:          return jsonListDhcpServers(rJson, pVirtualBox);
+        case kListExtPacks:             return jsonListExtensionPacks(rJson, pVirtualBox);
+        case kListGroups:               return jsonListGroups(rJson, pVirtualBox);
+        case kListNatNetworks:          return jsonListNATNetworks(rJson, pVirtualBox, fOptSorted);
+        case kListVideoInputDevices:    return jsonListVideoInputDevices(rJson, pVirtualBox);
+        case kListScreenShotFormats:    return jsonListScreenShotFormats(rJson, pVirtualBox);
+        case kListCloudProviders:       return jsonListCloudProviders(rJson, pVirtualBox);
+        case kListCloudProfiles:        return jsonListCloudProfiles(rJson, pVirtualBox, fOptLong);
+        case kListCPUProfiles:          return jsonListCPUProfiles(rJson, pVirtualBox, fOptSorted);
+        case kListHostDrives:           return jsonListHostDrives(rJson, pVirtualBox);
+        case kListExecutionEngines:     return jsonListExecutionEngines(rJson, pVirtualBox);
+        case kListHostPciDevices:       return jsonListHostPciDevices(rJson, pVirtualBox, fOptLong);
+
+        /* No default here, want gcc warnings. */
+    }
+
+    AssertFailed();
+    return E_FAIL;
+}
+
+/**
  * Handles the 'list' command.
  *
  * @returns Appropriate exit code.
@@ -2731,6 +2800,9 @@ RTEXITCODE handleList(HandlerArg *a)
     bool                   fOptLong        = false;
     bool                   fOptMultiple    = false;
     bool                   fOptSorted      = false;
+    bool                   fOptJson        = false;
+    JsonWriter             Json;
+    uint64_t               fJsonListsDone  = 0;
     PlatformArchitecture_T enmPlatformArch = PlatformArchitecture_None;
     bool                   fFirst          = true;
     enum ListType_T        enmOptCommand   = kListNotSpecified;
@@ -2738,6 +2810,7 @@ RTEXITCODE handleList(HandlerArg *a)
 
     static const RTGETOPTDEF s_aListOptions[] =
     {
+        { "--json",             'j',                     RTGETOPT_REQ_NOTHING },
         { "--long",             'l',                     RTGETOPT_REQ_NOTHING },
         { "--multiple",         'm',                     RTGETOPT_REQ_NOTHING }, /* not offical yet */
         { "--platform-arch",    'p',                     RTGETOPT_REQ_STRING  },
@@ -2797,6 +2870,12 @@ RTEXITCODE handleList(HandlerArg *a)
     {
         switch (ch)
         {
+            case 'j':  /* --json */
+                if (fOptMultiple && !fFirst && !fOptJson)
+                    return errorSyntax(List::tr("The --json option must be given before the first list when using --multiple"));
+                fOptJson = true;
+                break;
+
             case 'l':  /* --long */
                 fOptLong = true;
                 break;
@@ -2859,7 +2938,24 @@ RTEXITCODE handleList(HandlerArg *a)
             case kListExecutionEngines:
             case kListHostPciDevices:
                 enmOptCommand = (enum ListType_T)ch;
-                if (fOptMultiple)
+                if (fOptMultiple && fOptJson)
+                {
+                    /* The lists are object members, so they must be unique. */
+                    unsigned const iListBit = (unsigned)enmOptCommand - (unsigned)kListNotSpecified;
+                    AssertReturn(iListBit < 64, RTEXITCODE_FAILURE);
+                    if (fJsonListsDone & RT_BIT_64(iListBit))
+                        return errorSyntax(List::tr("The \"%s\" list can only be specified once when using --json"),
+                                           ValueUnion.pDef->pszLong);
+                    fJsonListsDone |= RT_BIT_64(iListBit);
+                    if (fFirst)
+                        Json.beginObject();
+                    fFirst = false;
+                    Json.setNextKey(ValueUnion.pDef->pszLong);
+                    HRESULT hrc = produceListJson(Json, enmOptCommand, fOptLong, fOptSorted, enmPlatformArch, a->virtualBox);
+                    if (FAILED(hrc))
+                        return RTEXITCODE_FAILURE;
+                }
+                else if (fOptMultiple)
                 {
                     if (fFirst)
                         fFirst = false;
@@ -2885,7 +2981,22 @@ RTEXITCODE handleList(HandlerArg *a)
      */
     if (enmOptCommand == kListNotSpecified)
         return errorSyntax(List::tr("Missing subcommand for \"list\" command.\n"));
-    if (!fOptMultiple)
+    if (fOptJson)
+    {
+        /* Don't output anything on failure, as it would be incomplete. */
+        if (!fOptMultiple)
+        {
+            HRESULT hrc = produceListJson(Json, enmOptCommand, fOptLong, fOptSorted, enmPlatformArch, a->virtualBox);
+            if (FAILED(hrc))
+                return RTEXITCODE_FAILURE;
+        }
+        else if (!fFirst)
+            Json.endObject();
+        int vrc = Json.writeToStdOut();
+        if (RT_FAILURE(vrc))
+            rcExit = RTMsgErrorExit(RTEXITCODE_FAILURE, List::tr("Failed to write to standard output: %Rrc"), vrc);
+    }
+    else if (!fOptMultiple)
     {
         HRESULT hrc = produceList(enmOptCommand, fOptLong, fOptSorted, enmPlatformArch, a->virtualBox);
         if (FAILED(hrc))

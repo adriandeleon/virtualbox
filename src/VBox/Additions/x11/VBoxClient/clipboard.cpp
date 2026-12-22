@@ -64,6 +64,26 @@ static bool g_fVBClWayland = false;
  *
  * This is shared with the --session-detect2 command.
  */
+#if defined(VBOX_WITH_WAYLAND_ADDITIONS) && defined(VBOX_WITH_SHARED_CLIPBOARD_X11_LAZY_LOAD)
+/**
+ * Checks whether libXt, which the X11 clipboard backend needs, can be loaded.
+ *
+ * Wayland desktops run XWayland, but the X toolkit libraries need not be
+ * installed (e.g. RHEL 10 GNOME), and without them the X11 backend fails.
+ */
+static bool vbclClipboardX11LibsAvailable(void)
+{
+    RTERRINFOSTATIC ErrInfo;
+    int rc = ExplicitlyLoadlibXt(false /*fResolveAllImports*/, RTErrInfoInitStatic(&ErrInfo));
+    if (RT_SUCCESS(rc))
+        return true;
+    /* Log only: --session-detect2 prints our verdict on stdout. */
+    VBClLogVerbose(1, "Cannot load libXt (%Rrc%#RTeim), using the Wayland clipboard instead of the X11 one\n",
+                   rc, &ErrInfo.Core);
+    return false;
+}
+#endif
+
 bool VBClClipboardShouldUseWayland(VBGHDISPLAYSERVERTYPE enmType)
 {
     /* This is mainly about deciding whether we should use X11 service mode
@@ -79,6 +99,11 @@ bool VBClClipboardShouldUseWayland(VBGHDISPLAYSERVERTYPE enmType)
         fWayland = RT_VALID_PTR(pszDesktopSession)
                 && (   RTStrIStr(pszDesktopSession, "plasmawayland") != NULL
                     || RTStrIStr(pszDesktopSession, "plasma")        != NULL);
+#if defined(VBOX_WITH_WAYLAND_ADDITIONS) && defined(VBOX_WITH_SHARED_CLIPBOARD_X11_LAZY_LOAD)
+        /* The X11 backend cannot work without the X toolkit libraries. */
+        if (!fWayland && !vbclClipboardX11LibsAvailable())
+            fWayland = true;
+#endif
     }
     return fWayland;
 }

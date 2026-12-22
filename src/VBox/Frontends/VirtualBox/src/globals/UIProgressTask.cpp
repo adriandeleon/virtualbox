@@ -108,7 +108,12 @@ void UIProgressTask::cancel()
 {
     if (m_pProgressObject)
     {
+        /* Guard ourself for the case we are destroyed in the event-loop
+         * UIProgressObject::cancel() spins while waiting for the progress: */
+        QPointer<UIProgressTask> guardThis = this;
         m_pProgressObject->cancel();
+        if (guardThis.isNull())
+            return;
         /* Notify external listeners: */
         emit sigProgressCanceled();
     }

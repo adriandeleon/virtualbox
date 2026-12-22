@@ -433,9 +433,9 @@
 
 #define DW_CFA_lo_user              UINT8_C(0x1c) /**< User defined operands. */
 #define DW_CFA_MIPS_advance_loc8    UINT8_C(0x1d) /**< op1: 8-byte delta? */
-#define DW_CFA_GNU_window_save      UINT8_C(0x2d) /**< op1: ??; op2: ?? */
-#define DW_CFA_GNU_args_size        UINT8_C(0x2e) /**< op1: ??; op2: ?? */
-#define DW_CFA_GNU_negative_offset_extended UINT8_C(0x2f) /**< op1: ??; op2: ?? */
+#define DW_CFA_GNU_window_save      UINT8_C(0x2d) /**< No operands.  Same value as DW_CFA_AARCH64_negate_ra_state. */
+#define DW_CFA_GNU_args_size        UINT8_C(0x2e) /**< op1: ULEB128 size. */
+#define DW_CFA_GNU_negative_offset_extended UINT8_C(0x2f) /**< op1: ULEB128 register; op2: ULEB128 offset (negated). */
 #define DW_CFA_hi_user              UINT8_C(0x3f) /**< User defined operands. */
 /** @} */
 

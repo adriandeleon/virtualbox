@@ -5292,7 +5292,7 @@ AuthResult AUTHCALL AuthEntry(
       <itemizedlist>
 
         <listitem><para>The machine's audio adapter has been moved into the new IAudioSettings interface, which in turn
-          takes care of of all audio settings of a virtual machine.
+          takes care of all audio settings of a virtual machine.
           See <link linkend="IMachine__audioSettings">IMachine::audioSettings</link> and
           <link linkend="IAudioSettings">IAudioSettings</link> for more information.</para>
         </listitem>

@@ -72,7 +72,7 @@ bool g_fLnxIsCetSupported = false;
 /** Whether CET is enabled. */
 bool g_fLnxIsCetEnabled  = false;
 
-#if RTLNX_VER_MIN(6,19,0) && (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86))
+#ifdef IPRT_LINUX_RESOLVE_FLUSH_TLB_ALL
 /** Pointer to __flush_tlb_all kernel symbol. */
 __typeof__(__flush_tlb_all) *g_pfnLinuxFlushTlbAll;
 #endif
@@ -179,7 +179,7 @@ DECLHIDDEN(int) rtR0InitNative(void)
             g_pLnxInitMm = (struct mm_struct *)RTR0DbgKrnlInfoGetSymbol(hKrnlInfo, NULL,  "init_mm");
             //printk("rtR0InitNative: g_pLnxInitMm=%#lx\n", (unsigned long)g_pLnxInitMm);
             printk(KERN_INFO "rtR0InitNative: g_pLnxInitMm=%p\n", g_pLnxInitMm);
-# if RTLNX_VER_MIN(6,19,0) && (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86))
+# ifdef IPRT_LINUX_RESOLVE_FLUSH_TLB_ALL
             g_pfnLinuxFlushTlbAll = (__typeof__(g_pfnLinuxFlushTlbAll))RTR0DbgKrnlInfoGetFunction(hKrnlInfo, NULL,
                                                                                                    "__flush_tlb_all");
 # endif
@@ -188,7 +188,7 @@ DECLHIDDEN(int) rtR0InitNative(void)
         else
             printk(KERN_WARNING "rtR0InitNative: RTR0DbgKrnlInfoOpen failed: %d\n", rc2);
 
-# if RTLNX_VER_MIN(6,19,0) && (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86))
+# ifdef IPRT_LINUX_RESOLVE_FLUSH_TLB_ALL
         if (!RT_VALID_PTR(g_pfnLinuxFlushTlbAll))
             g_pfnLinuxFlushTlbAll = (__typeof__(g_pfnLinuxFlushTlbAll))__symbol_get("__flush_tlb_all");
         if (!RT_VALID_PTR(g_pfnLinuxFlushTlbAll))
@@ -215,7 +215,7 @@ DECLHIDDEN(void) rtR0TermNative(void)
     g_prtR0LnxWorkQueue = NULL;
 #endif
 
-#if RTLNX_VER_MIN(6,19,0) && (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86))
+#ifdef IPRT_LINUX_RESOLVE_FLUSH_TLB_ALL
     /* Don't bother putting __flush_tlb_all, it's in kernel text and we
        probably got it via kallsyms anyway. */
     g_pfnLinuxFlushTlbAll = NULL;

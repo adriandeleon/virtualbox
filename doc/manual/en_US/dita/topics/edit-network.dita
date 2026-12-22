@@ -22,7 +22,7 @@
           </li>
         </ul><p><uicontrol>Host-only Networks</uicontrol> have the following properties.</p><ul>
           <li>
-            <p><uicontrol>Adapter</uicontrol>. The the network adapter for the host-only network.</p>
+            <p><uicontrol>Adapter</uicontrol>. The network adapter for the host-only network.</p>
           </li>
           <li>
             <p><uicontrol>DHCP Server</uicontrol>. Settings for the DHCP server used by the host-only network. The DHCP server is built into <ph conkeyref="vbox-conkeyref-phrases/product-name"/> and manages IP addresses for the network automatically.</p>

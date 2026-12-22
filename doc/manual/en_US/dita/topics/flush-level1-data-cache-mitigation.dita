@@ -9,7 +9,7 @@
     <p>We recommend disabling hyper threading on the host. This is traditionally done from the firmware setup, but some OSes also offers ways disable HT. In some cases it may be disabled by default, but please verify as the effectiveness of the mitigation depends on it.</p>
     <p>The default action taken by VirtualBox is to flush the level 1 data cache when a thread is scheduled to execute guest code, rather than on each VM entry. This reduces the performance impact, while making the assumption that the host OS will not handle security sensitive data from interrupt handlers and similar without taking precautions.</p>
     <p>A more aggressive flushing option is provided using the <userinput>VBoxManage modifyvm</userinput>
-      <codeph>--l1d-flush-on-vm-entry</codeph> option. When enabled the level 1 data cache will be flushed on every VM entry. The performance impact is greater than with the default option, though this of course depends on the workload. Workloads producing a lot of VM exits (like networking, VGA access, and similiar) will probably be most impacted.</p>
+      <codeph>--l1d-flush-on-vm-entry</codeph> option. When enabled the level 1 data cache will be flushed on every VM entry. The performance impact is greater than with the default option, though this of course depends on the workload. Workloads producing a lot of VM exits (like networking, VGA access, and similar) will probably be most impacted.</p>
     <p>For users not concerned by this security issue, the default mitigation can be disabled using the <userinput>VBoxManage modifyvm <varname>name</varname> --l1d-flush-on-sched off</userinput> command.</p>
   </body>
   

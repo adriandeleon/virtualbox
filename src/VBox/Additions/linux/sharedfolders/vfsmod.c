@@ -105,6 +105,10 @@ static void vbsf_super_info_copy_remount_options(struct vbsf_super_info *pSuperI
 {
     pSuperInfo->uid = info->uid;
     pSuperInfo->gid = info->gid;
+#if RTLNX_VER_MIN(3,5,0)
+    pSuperInfo->kuid = make_kuid(current_user_ns(), info->uid);
+    pSuperInfo->kgid = make_kgid(current_user_ns(), info->gid);
+#endif
 
     if ((unsigned)info->length >= RT_UOFFSETOF(struct vbsf_mount_info_new, szTag)) {
         /* new fields */

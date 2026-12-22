@@ -3973,64 +3973,74 @@ static int vmsvga3dCmdDXBufferCopy(PVGASTATECC pThisCC, uint32_t idDXContext, SV
 {
 #ifdef VMSVGA3D_DX
     //DEBUG_BREAKPOINT_TEST();
-    RT_NOREF(idDXContext, cbCmd);
+    RT_NOREF(cbCmd);
 
-    int rc;
+    if (pCmd->width == 0)
+        return VINF_SUCCESS;
 
-    /** @todo Backend should o the copy is both buffers have a hardware resource. */
+    /* Let the backend copy the data on the GPU if possible. */
+    int rc = vmsvga3dDXBufferCopy(pThisCC, idDXContext, pCmd);
+    if (rc != VERR_NOT_SUPPORTED)
+        return rc;
+
+    /*
+     * Otherwise map the buffers and copy on the CPU. Map only the copied ranges: unmapping
+     * writes the entire mapped range of the destination, but the content of a range which is
+     * mapped for writing is undefined.
+     */
     SVGA3dSurfaceImageId imageBufferSrc;
     imageBufferSrc.sid = pCmd->src;
     imageBufferSrc.face = 0;
     imageBufferSrc.mipmap = 0;
+
+    SVGA3dBox boxSrc;
+    boxSrc.x = pCmd->srcX;
+    boxSrc.y = 0;
+    boxSrc.z = 0;
+    boxSrc.w = pCmd->width;
+    boxSrc.h = 1;
+    boxSrc.d = 1;
 
     SVGA3dSurfaceImageId imageBufferDest;
     imageBufferDest.sid = pCmd->dest;
     imageBufferDest.face = 0;
     imageBufferDest.mipmap = 0;
 
+    SVGA3dBox boxDest = boxSrc;
+    boxDest.x = pCmd->destX;
+
     /*
      * Map the source buffer.
      */
     VMSVGA3D_MAPPED_SURFACE mapBufferSrc;
-    rc = vmsvga3dSurfaceMap(pThisCC, &imageBufferSrc, NULL, VMSVGA3D_SURFACE_MAP_READ, VMSVGA3D_MAP_F_NONE, &mapBufferSrc);
+    rc = vmsvga3dSurfaceMap(pThisCC, &imageBufferSrc, &boxSrc, VMSVGA3D_SURFACE_MAP_READ, VMSVGA3D_MAP_F_NONE, &mapBufferSrc);
     if (RT_SUCCESS(rc))
     {
         /*
          * Map the destination buffer.
          */
+        bool fWritten = false;
         VMSVGA3D_MAPPED_SURFACE mapBufferDest;
-        rc = vmsvga3dSurfaceMap(pThisCC, &imageBufferDest, NULL, VMSVGA3D_SURFACE_MAP_WRITE, VMSVGA3D_MAP_F_NONE, &mapBufferDest);
+        rc = vmsvga3dSurfaceMap(pThisCC, &imageBufferDest, &boxDest, VMSVGA3D_SURFACE_MAP_WRITE, VMSVGA3D_MAP_F_NONE, &mapBufferDest);
         if (RT_SUCCESS(rc))
         {
-            /* Check that the source and destination are buffers. */
-            if (   mapBufferSrc.format == SVGA3D_BUFFER && mapBufferSrc.box.h == 1 && mapBufferSrc.box.d == 1
-                && mapBufferDest.format == SVGA3D_BUFFER && mapBufferDest.box.h == 1 && mapBufferDest.box.d == 1)
+            /* Check that the source and destination are buffers and that the ranges are
+             * within the buffers, i.e. that mapping did not clip them. */
+            if (   mapBufferSrc.format == SVGA3D_BUFFER
+                && mapBufferDest.format == SVGA3D_BUFFER
+                && mapBufferSrc.cbRow == pCmd->width
+                && mapBufferDest.cbRow == pCmd->width)
             {
-                /*
-                 * Copy the source buffer to the destination.
-                 */
-                uint8_t const *pu8BufferSrc = (uint8_t *)mapBufferSrc.pvData;
-                uint32_t const cbBufferSrc = mapBufferSrc.cbRow;
+                RT_UNTRUSTED_VALIDATED_FENCE();
 
-                uint8_t *pu8BufferDest = (uint8_t *)mapBufferDest.pvData;
-                uint32_t const cbBufferDest = mapBufferDest.cbRow;
-
-                if (   pCmd->srcX < cbBufferSrc
-                    && pCmd->width <= cbBufferSrc- pCmd->srcX
-                    && pCmd->destX < cbBufferDest
-                    && pCmd->width <= cbBufferDest - pCmd->destX)
-                {
-                    RT_UNTRUSTED_VALIDATED_FENCE();
-
-                    memcpy(&pu8BufferDest[pCmd->destX], &pu8BufferSrc[pCmd->srcX], pCmd->width);
-                }
-                else
-                    ASSERT_GUEST_FAILED_STMT(rc = VERR_INVALID_PARAMETER);
+                /* The source and the destination can be the same buffer. */
+                memmove(mapBufferDest.pvData, mapBufferSrc.pvData, pCmd->width);
+                fWritten = true;
             }
             else
                 ASSERT_GUEST_FAILED_STMT(rc = VERR_INVALID_PARAMETER);
 
-            vmsvga3dSurfaceUnmap(pThisCC, &imageBufferDest, &mapBufferDest, true);
+            vmsvga3dSurfaceUnmap(pThisCC, &imageBufferDest, &mapBufferDest, fWritten);
         }
 
         vmsvga3dSurfaceUnmap(pThisCC, &imageBufferSrc, &mapBufferSrc, false);
@@ -4709,10 +4719,8 @@ static int vmsvga3dCmdDXDispatch(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA
 static int vmsvga3dCmdDXDispatchIndirect(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXDispatchIndirect const *pCmd, uint32_t cbCmd)
 {
 #ifdef VMSVGA3D_DX
-    DEBUG_BREAKPOINT_TEST();
-    PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
-    RT_NOREF(pSvgaR3State, pCmd, cbCmd);
-    return vmsvga3dDXDispatchIndirect(pThisCC, idDXContext);
+    RT_NOREF(cbCmd);
+    return vmsvga3dDXDispatchIndirect(pThisCC, idDXContext, pCmd);
 #else
     RT_NOREF(pThisCC, idDXContext, pCmd, cbCmd);
     return VERR_NOT_SUPPORTED;

@@ -490,7 +490,7 @@
       <para>
         By default, you can run up to 255 guest processes simultaneously.
         If attempting to start a new guest process would exceed
-        this limit and there are inactive guest processes then the the
+        this limit and there are inactive guest processes then the
         oldest inactive guest process is discarded to run the new process.
         You cannot retrieve the output from a discarded guest process. If
         all 255 guest processes are active and running, attempting to start

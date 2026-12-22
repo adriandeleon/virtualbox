@@ -1433,7 +1433,7 @@ bool UIChooserAbstractModel::shouldGroupNodeBeOpened(UIChooserNode *pParentNode,
     /* Prepare required group definition reg-exp: */
     const QString strNodePrefix = prefixToString(enmDataType);
     const QString strNodeOptionOpened = optionToString(UIChooserNodeDataOptionType_GroupOpened);
-    const QString strDefinitionTemplate = QString("%1(\\S)*=%2").arg(strNodePrefix, strName);
+    const QString strDefinitionTemplate = QString("^%1(\\S)*=%2$").arg(strNodePrefix, QRegularExpression::escape(strName));
     const QRegularExpression re(strDefinitionTemplate);
     /* For each the group definition: */
     foreach (const QString &strDefinition, definitions)
@@ -1551,7 +1551,8 @@ int UIChooserAbstractModel::getDefinedNodePosition(UIChooserNode *pParentNode, U
     if (definitions.isEmpty())
         return -1;
 
-    /* Prepare definition reg-exp: */
+    /* Prepare definition reg-exp, the name can contain special characters: */
+    const QString strNameEscaped = QRegularExpression::escape(strName);
     QString strDefinitionTemplateShort;
     QString strDefinitionTemplateFull;
     const QString strNodePrefixLocal = prefixToString(UIChooserNodeDataPrefixType_Local);
@@ -1563,25 +1564,25 @@ int UIChooserAbstractModel::getDefinedNodePosition(UIChooserNode *pParentNode, U
         case UIChooserNodeDataPrefixType_Local:
         {
             strDefinitionTemplateShort = QString("^[%1%2%3](\\S)*=").arg(strNodePrefixLocal, strNodePrefixProvider, strNodePrefixProfile);
-            strDefinitionTemplateFull = QString("^%1(\\S)*=%2$").arg(strNodePrefixLocal, strName);
+            strDefinitionTemplateFull = QString("^%1(\\S)*=%2$").arg(strNodePrefixLocal, strNameEscaped);
             break;
         }
         case UIChooserNodeDataPrefixType_Provider:
         {
             strDefinitionTemplateShort = QString("^[%1%2%3](\\S)*=").arg(strNodePrefixLocal, strNodePrefixProvider, strNodePrefixProfile);
-            strDefinitionTemplateFull = QString("^%1(\\S)*=%2$").arg(strNodePrefixProvider, strName);
+            strDefinitionTemplateFull = QString("^%1(\\S)*=%2$").arg(strNodePrefixProvider, strNameEscaped);
             break;
         }
         case UIChooserNodeDataPrefixType_Profile:
         {
             strDefinitionTemplateShort = QString("^[%1%2%3](\\S)*=").arg(strNodePrefixLocal, strNodePrefixProvider, strNodePrefixProfile);
-            strDefinitionTemplateFull = QString("^%1(\\S)*=%2$").arg(strNodePrefixProfile, strName);
+            strDefinitionTemplateFull = QString("^%1(\\S)*=%2$").arg(strNodePrefixProfile, strNameEscaped);
             break;
         }
         case UIChooserNodeDataPrefixType_Machine:
         {
             strDefinitionTemplateShort = QString("^%1=").arg(strNodePrefixMachine);
-            strDefinitionTemplateFull = QString("^%1=%2$").arg(strNodePrefixMachine, strName);
+            strDefinitionTemplateFull = QString("^%1=%2$").arg(strNodePrefixMachine, strNameEscaped);
             break;
         }
         default:

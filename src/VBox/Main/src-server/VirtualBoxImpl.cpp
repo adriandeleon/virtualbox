@@ -3985,6 +3985,42 @@ bool VirtualBox::i_isNatNetStarted(const Utf8Str &aNetworkName) const
 }
 
 
+/**
+ * Checks whether a registered NAT network other than @a aExclude is called
+ * @a aNetworkName.
+ *
+ * Exported to NATNetwork so that renaming can refuse a name that is taken.
+ *
+ * @returns true if the name is in use, false if not.
+ * @param   aNetworkName    The name to look for.
+ * @param   aExclude        NAT network to skip (the one being renamed), or NULL.
+ *
+ * @note Locks the NAT network list for reading.
+ */
+bool VirtualBox::i_isNATNetworkNameInUse(const Utf8Str &aNetworkName, const NATNetwork *aExclude)
+{
+#ifdef VBOX_WITH_NAT_SERVICE
+    AutoReadLock alock(m->allNATNetworks.getLockHandle() COMMA_LOCKVAL_SRC_POS);
+
+    for (NATNetworksOList::const_iterator it = m->allNATNetworks.begin();
+         it != m->allNATNetworks.end();
+         ++it)
+    {
+        if ((const NATNetwork *)(*it) == aExclude)
+            continue;
+
+        Bstr bstrName;
+        HRESULT hrc = (*it)->COMGETTER(NetworkName)(bstrName.asOutParam());
+        if (SUCCEEDED(hrc) && aNetworkName == Utf8Str(bstrName))
+            return true;
+    }
+#else
+    RT_NOREF(aNetworkName, aExclude);
+#endif
+    return false;
+}
+
+
 void VirtualBox::i_onCloudProviderListChanged(BOOL aRegistered)
 {
     ::FireCloudProviderListChangedEvent(m->pEventSource, aRegistered);
@@ -6446,18 +6482,24 @@ HRESULT VirtualBox::i_registerNATNetwork(NATNetwork *aNATNetwork,
     hrc = aNATNetwork->COMGETTER(NetworkName)(name.asOutParam());
     AssertComRCReturnRC(hrc);
 
-    /* returned value isn't 0 and aSaveSettings is true
-     * means that we create duplicate, otherwise we just load settings.
-     */
-    if (   sNatNetworkNameToRefCount[name]
-        && aSaveSettings)
-        AssertComRCReturnRC(E_INVALIDARG);
+    {
+        /* Hold the list lock across the check and the insertion so two
+         * concurrent creations can't both pass the check.  Settings are
+         * loaded as they are (aSaveSettings is false then). */
+        AutoWriteLock alock(m->allNATNetworks.getLockHandle() COMMA_LOCKVAL_SRC_POS);
+        Utf8Str const strName(name);
+        if (   aSaveSettings
+            && i_isNATNetworkNameInUse(strName, aNATNetwork))
+            return setError(E_INVALIDARG,
+                            tr("A NAT network named '%s' already exists"),
+                            strName.c_str());
 
-    hrc = S_OK;
+        hrc = S_OK;
 
-    sNatNetworkNameToRefCount[name] = 0;
+        sNatNetworkNameToRefCount[name] = 0;
 
-    m->allNATNetworks.addChild(aNATNetwork);
+        m->allNATNetworks.addChild(aNATNetwork);
+    }
 
     if (aSaveSettings)
     {

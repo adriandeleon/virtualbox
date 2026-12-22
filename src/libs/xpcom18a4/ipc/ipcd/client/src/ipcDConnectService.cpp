@@ -1752,7 +1752,9 @@ ipcDConnectService::DeserializeInterfaceParamBits(PtrBits bits, PRUint32 peer,
     // make sure we've been sent a valid wrapper
     if (!CheckInstanceAndAddRef(wrapper, peer))
     {
-      NS_NOTREACHED("instance wrapper not found");
+      // the client may have been disconnected meanwhile (see ipcDConnectService::OnRelease())
+      Log(("ipcDConnectService::DeserializeInterfaceParamBits: WARNING: instance wrapper %p for peer %d not found\n",
+           wrapper, peer));
       return NS_ERROR_INVALID_ARG;
     }
     obj = wrapper->RealInstance();
@@ -2203,7 +2205,8 @@ ipcDConnectService::DeserializeException(PIPCMSGREADER pMsgReader,
     }
     else
     {
-      NS_NOTREACHED("instance wrapper not found");
+      // the client may have been disconnected meanwhile (see ipcDConnectService::OnRelease())
+      Log(("ipcDConnectService::DeserializeException: WARNING: instance wrapper %p for peer %d not found\n", wrapper, peer));
       rv = NS_ERROR_INVALID_ARG;
     }
   }
@@ -2878,6 +2881,7 @@ ipcDConnectService::ipcDConnectService()
  , mDisconnected(PR_TRUE)
  , mStubQILock(NIL_RTSEMFASTMUTEX)
  , mhReqPool(NIL_RTREQPOOL)
+ , mcPendingMessages(0)
 {
 }
 
@@ -2998,6 +3002,13 @@ ipcDConnectService::Shutdown()
           (unsigned long long)RTReqPoolGetStat(mhReqPool, RTREQPOOLSTAT_NS_AVERAGE_REQ_QUEUED)
           );
 #endif
+
+  // VBox: Messages may still be arriving or be waiting for a worker thread. The
+  // pool must be neither in use by OnMessageAvailable() nor have any pending
+  // requests when it is released. This doesn't take long as no new messages are
+  // accepted and the pending ones are dropped now that mDisconnected is set.
+  while (ASMAtomicReadU32(&mcPendingMessages) != 0)
+    RTThreadSleep(1);
 
   RTReqPoolRelease(mhReqPool);
   mhReqPool = NIL_RTREQPOOL;
@@ -3262,8 +3273,14 @@ ipcDConnectService::OnMessageAvailable(PRUint32 aSenderID,
                                        const PRUint8 *aData,
                                        PRUint32 aDataLen)
 {
+  // Must be done before checking mDisconnected, so that Shutdown() either sees
+  // that we are here or we see that it has been called.
+  ASMAtomicIncU32(&mcPendingMessages);
   if (mDisconnected)
+  {
+    ASMAtomicDecU32(&mcPendingMessages);
     return NS_ERROR_NOT_INITIALIZED;
+  }
 
 #ifdef LOG_ENABLED
   const DConnectOp *op = (const DConnectOp *) aData;
@@ -3273,9 +3290,22 @@ ipcDConnectService::OnMessageAvailable(PRUint32 aSenderID,
 
   void *pvDataDup = RTMemDup(aData, aDataLen);
   if (RT_UNLIKELY(!pvDataDup))
+  {
+    ASMAtomicDecU32(&mcPendingMessages);
     return NS_ERROR_OUT_OF_MEMORY;
+  }
+
+  // The request gets its own count, released by ProcessMessageOnWorkerThread().
+  ASMAtomicIncU32(&mcPendingMessages);
   int rc = RTReqPoolCallVoidNoWait(mhReqPool, (PFNRT)ProcessMessageOnWorkerThread, 4,
                                    this, aSenderID, pvDataDup, aDataLen);
+  if (RT_FAILURE(rc))
+  {
+    // The request was not queued.
+    RTMemFree(pvDataDup);
+    ASMAtomicDecU32(&mcPendingMessages);
+  }
+  ASMAtomicDecU32(&mcPendingMessages);
   if (RT_FAILURE(rc))
     return NS_ERROR_FAILURE;
 
@@ -3382,6 +3412,7 @@ ipcDConnectService::ProcessMessageOnWorkerThread(ipcDConnectService *aThis, PRUi
   if (!aThis->mDisconnected)
     aThis->OnIncomingRequest(aSenderID, (const DConnectOp *)aData, aDataLen);
   RTMemFree(aData);
+  ASMAtomicDecU32(&aThis->mcPendingMessages);
 }
 
 void
@@ -3471,7 +3502,8 @@ ipcDConnectService::OnSetup(PRUint32 peer, const DConnectSetup *setup, PRUint32 
       // make sure we've been sent a valid wrapper
       if (!CheckInstanceAndAddRef(QIinstance, peer))
       {
-        NS_NOTREACHED("instance wrapper not found");
+        // the client may have been disconnected meanwhile (see ipcDConnectService::OnRelease())
+        Log(("ipcDConnectService::OnSetup: WARNING: instance wrapper %p for peer %d not found\n", QIinstance, peer));
         rv = NS_ERROR_INVALID_ARG;
       }
       else
@@ -3671,7 +3703,8 @@ ipcDConnectService::OnInvoke(PRUint32 peer, const DConnectInvoke *invoke, PRUint
   // make sure we've been sent a valid wrapper
   if (!CheckInstanceAndAddRef(wrapper, peer))
   {
-    NS_NOTREACHED("instance wrapper not found");
+    // the client may have been disconnected meanwhile (see ipcDConnectService::OnRelease())
+    Log(("ipcDConnectService::OnInvoke: WARNING: instance wrapper %p for peer %d not found\n", wrapper, peer));
     wrapper = nsnull;
     rv = NS_ERROR_INVALID_ARG;
     goto end;

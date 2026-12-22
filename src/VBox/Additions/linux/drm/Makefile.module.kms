@@ -61,6 +61,25 @@ VBOXMOD_INCL = \
 	$(VBOXDRM_DIR) \
 	$(KERN_INCL)/drm
 
+# Stable and distribution kernels backport DRM fbdev helper changes, so the
+# kernel version alone does not say which API we get.  Look at the header we
+# build against instead:
+#  - Once the DRM core allocates fb_info before calling fb_probe (6.19, and
+#    backported to e.g. 6.6.y, 6.12.y, 6.18.y, Ubuntu 6.8.0 and RHEL 9.9), it
+#    declares neither drm_fb_helper_alloc_info() nor the older
+#    drm_fb_helper_alloc_fbi() any more.
+#  - drm_fb_helper_debug_enter()/_leave() and the fb_ops kdb hooks were removed
+#    in 7.0 and backported to RHEL 9.9.
+VBOX_DRM_FB_HELPER_H := $(wildcard $(KERN_INCL)/drm/drm_fb_helper.h)
+ifneq ($(VBOX_DRM_FB_HELPER_H),)
+ ifneq ($(shell grep -q -e drm_fb_helper_alloc_info -e drm_fb_helper_alloc_fbi $(VBOX_DRM_FB_HELPER_H) && echo yes),yes)
+  VBOXMOD_DEFS += VBOX_DRM_FB_HELPER_INFO_PREALLOCATED
+ endif
+ ifneq ($(shell grep -q drm_fb_helper_debug_enter $(VBOX_DRM_FB_HELPER_H) && echo yes),yes)
+  VBOXMOD_DEFS += VBOX_DRM_FB_HELPER_NO_DEBUG_ENTER
+ endif
+endif
+
 include $(obj)/Makefile-footer.gmk
 
 else  # !VBOX_BUILD

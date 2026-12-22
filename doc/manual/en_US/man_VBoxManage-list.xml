@@ -49,6 +49,7 @@
     <cmdsynopsis id="synopsis-vboxmanage-list">
 <!-- The 'id' is mandatory and must start with 'synopsis-'. -->
       <command>VBoxManage list</command>
+      <arg>--json</arg>
       <arg>--long</arg>
       <arg>--platform-arch=<group choice="plain">
         <arg choice="plain">x86</arg>
@@ -101,6 +102,37 @@
     <refsect2 id="vboxmanage-list-common-options">
       <title>Common Options</title>
       <variablelist>
+        <varlistentry>
+          <term><option>--json</option></term>
+          <listitem><para>
+            Outputs the information as a JSON document, which is the
+            recommended format for use by scripts. The short form of
+            this option is <option>-j</option>.
+          </para><para>
+            The <literal>hostinfo</literal> and
+            <literal>systemproperties</literal> subcommands output an
+            object and all the others output an array. The names of
+            object members and enumeration values are the ones used by
+            the &product-name; API and are never translated. Numbers are
+            in the units used by the API, timestamps are ISO 8601
+            strings in UTC, and values that are not set or not available
+            are <literal>null</literal>.
+          </para><para>
+            All the available information is included regardless of the
+            <option>--long</option> option, with the following
+            exceptions. The <literal>vms</literal> and
+            <literal>runningvms</literal> subcommands only output the
+            UUID, name, accessibility and state of each VM,
+            <literal>cloudprofiles</literal> leaves out the profile
+            properties, and <literal>hostpcidevices</literal> leaves out
+            unsupported devices, unless <option>--long</option> is
+            specified.
+          </para><para>
+            If any of the information cannot be obtained, an error
+            message is written to standard error, nothing is written to
+            standard output, and the command fails.
+          </para></listitem>
+        </varlistentry>
         <varlistentry>
           <term><option>--long</option></term>
           <listitem><para>

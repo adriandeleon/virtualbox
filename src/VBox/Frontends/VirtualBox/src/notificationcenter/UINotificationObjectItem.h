@@ -47,6 +47,7 @@ class QHBoxLayout;
 class QLabel;
 class QProgressBar;
 class QPushButton;
+class QUrl;
 class QVBoxLayout;
 class QIDialogButtonBox;
 class QIRichTextLabel;
@@ -142,6 +143,8 @@ private slots:
 
     /** Handles help request. */
     void sltHandleHelpRequest();
+    /** Handles click on details @a link. */
+    void sltHandleLinkClicked(const QUrl &link);
 };
 
 /** UINotificationObjectItem extension for notification-message. */

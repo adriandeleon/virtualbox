@@ -43,20 +43,18 @@
 
 static nsITraceRefcnt* gTraceRefcntObject = nsnull;
 
-static NS_METHOD FreeTraceRefcntObject(void)
-{
-    NS_IF_RELEASE(gTraceRefcntObject);
-    return NS_OK;
-}
-
 #define ENSURE_TRACEOBJECT \
   (gTraceRefcntObject || SetupTraceRefcntObject() != nsnull)
 
+// VBox: The object is deliberately kept till the process terminates instead of
+// being released by an XPCOM exit routine. Other threads (DConnect workers for
+// instance) still do traced AddRef and Release calls while the main thread is in
+// NS_ShutdownXPCOM. Once the exit routine had cleared the pointer, the next such
+// call registered the routine again, racing the main thread which was deleting
+// the (unprotected) exit routine array.
 static nsITraceRefcnt* SetupTraceRefcntObject()
 {
   NS_GetTraceRefcnt(&gTraceRefcntObject);
-  if (gTraceRefcntObject)
-    NS_RegisterXPCOMExitRoutine(FreeTraceRefcntObject, 0);
   return gTraceRefcntObject;
 }
 

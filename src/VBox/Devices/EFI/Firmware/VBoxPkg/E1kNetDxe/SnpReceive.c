@@ -150,7 +150,7 @@ E1kNetReceive (
   Status = EFI_SUCCESS;
 
 RecycleDesc:
-  Dev->RdhLastSeen = (Dev->RdhLastSeen + 1) % E1K_NET_MAX_PENDING;
+  Dev->RdhLastSeen = (Dev->RdhLastSeen + 1) % E1K_NET_MAX_RX_PENDING;
   E1kNetRegWrite32(Dev, E1K_REG_RDT, Dev->RdhLastSeen);
 
 Exit:
