@@ -43,7 +43,6 @@ import org.kordamp.ikonli.Ikon;
 import org.kordamp.ikonli.material2.Material2OutlinedAL;
 import org.kordamp.ikonli.material2.Material2OutlinedMZ;
 import org.vboxfx.VBoxFxApp;
-import org.vboxfx.api.ExtPackInfo;
 import org.vboxfx.api.VBoxClient;
 import org.vboxfx.model.VmItem;
 
@@ -78,6 +77,7 @@ final class ToolsWindow extends Stage
     private final Label status = new Label();
     private final MediaPane media;
     private final NetworksPane networks;
+    private final ExtPacksPane extPacks;
     private final ActivityOverviewPane activity;
 
     /**
@@ -85,7 +85,8 @@ final class ToolsWindow extends Stage
      * @param openActivity shows a machine's own VM Activity tab in the manager
      */
     ToolsWindow(Window owner, VBoxClient client, Runner managerRunner, ObservableValue<Boolean> dark,
-                ObservableList<VmItem> machines, Consumer<VmItem> openActivity)
+                ObservableList<VmItem> machines, Consumer<VmItem> openActivity,
+                ObservableValue<java.util.Map<String, String>> shortcuts)
     {
         initOwner(owner);
         /* Results also show here: the manager's Activity panel may be behind this window. */
@@ -108,11 +109,15 @@ final class ToolsWindow extends Stage
         setTitle("Tools — VirtualBoxFX");
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         media = new MediaPane(client, runner);
+        PaneKeys.install(media, shortcuts, media.keyedButtons());
         networks = new NetworksPane(client, runner);
+        PaneKeys.install(networks, shortcuts, networks::keyedButtons);
+        extPacks = new ExtPacksPane(client, runner);
+        PaneKeys.install(extPacks, shortcuts, extPacks.keyedButtons());
         activity = new ActivityOverviewPane(client, machines, openActivity, this::showsActivity);
         tabs.getTabs().addAll(tab(MEDIA, Material2OutlinedMZ.STORAGE, media),
                               tab(NETWORKS, Material2OutlinedAL.DEVICE_HUB, networks),
-                              tab(EXTENSION_PACKS, Material2OutlinedAL.EXTENSION, new ExtPacksPane(client)),
+                              tab(EXTENSION_PACKS, Material2OutlinedAL.EXTENSION, extPacks),
                               tab(ACTIVITY, Material2OutlinedMZ.SHOW_CHART, activity));
         tabs.getSelectionModel().selectedItemProperty().addListener((o, was, now) -> pane(now).refresh());
         tabs.getStyleClass().add("tools-tabs");
@@ -154,6 +159,11 @@ final class ToolsWindow extends Stage
     NetworksPane networks()
     {
         return networks;
+    }
+
+    ExtPacksPane extPacks()
+    {
+        return extPacks;
     }
 
     ActivityOverviewPane activity()
@@ -339,51 +349,5 @@ final class ToolsWindow extends Stage
         l.setMaxWidth(560);
         table.getItems().clear();
         table.setPlaceholder(l);
-    }
-
-    /* ------------------------------------------------------------------ */
-    /* Extension packs                                                    */
-    /* ------------------------------------------------------------------ */
-
-    /** Installed extension packs; read-only for now. */
-    private static final class ExtPacksPane extends ToolPane
-    {
-        private final VBoxClient client;
-        private final TableView<ExtPackInfo> table = new TableView<>();
-
-        ExtPacksPane(VBoxClient client)
-        {
-            this.client = client;
-            table.getColumns().add(SettingsDialog.column("Name", 260, ExtPackInfo::name));
-            table.getColumns().add(SettingsDialog.column("Version", 160, e -> e.version() + " r" + e.revision()
-                    + (e.edition().isEmpty() ? "" : " (" + e.edition() + ")")));
-            table.getColumns().add(SettingsDialog.column("Status", 140, e -> e.usable() ? "Usable" : e.whyUnusable()));
-            table.getColumns().add(SettingsDialog.column("Description", 340, ExtPackInfo::description));
-            table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
-            Label note = SettingsDialog.muted("Installing and removing extension packs needs administrator rights; "
-                                              + "use VBoxManage extpack install / uninstall for now.");
-            note.setWrapText(true);
-            VBox top = new VBox(4, note);
-            top.setPadding(new Insets(12, 12, 8, 12));
-            setTop(top);
-            setMargin(table, new Insets(0, 12, 12, 12));
-            setCenter(table);
-        }
-
-        @Override
-        CompletableFuture<Void> refresh()
-        {
-            table.setPlaceholder(SettingsDialog.muted("Reading…"));
-            return onFx(client.extensionPacks(), (list, t) ->
-            {
-                if (t != null)
-                {
-                    showLoadError(table, "extension packs", t);
-                    return;
-                }
-                table.setPlaceholder(SettingsDialog.muted("No extension packs are installed."));
-                table.getItems().setAll(list);
-            });
-        }
     }
 }

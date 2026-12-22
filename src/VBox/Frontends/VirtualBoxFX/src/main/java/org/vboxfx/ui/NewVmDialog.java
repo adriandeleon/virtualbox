@@ -29,6 +29,9 @@ import javafx.scene.control.PasswordField;
 import javafx.scene.control.Separator;
 import javafx.scene.control.Spinner;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
@@ -86,6 +89,23 @@ final class NewVmDialog extends Dialog<NewVmSpec>
     private final TextField additionsIso = new TextField();
     private final CheckBox headless = new CheckBox("Start the machine without a window");
     private final Label unattendedNote = ToolsWindow.note("");
+    /* More options; "" keeps IUnattended's default, the host's for locale, country and time zone. */
+    private final TextField fullName = new TextField();
+    private final TextField locale = new TextField();
+    private final TextField country = new TextField();
+    private final ComboBox<String> timeZone = new ComboBox<>();
+    private final TextField proxy = new TextField();
+    private final TextField postInstall = new TextField();
+    private final CheckBox minimal = new CheckBox("Minimal installation");
+    private final CheckBox avoidUpdates = new CheckBox("No updates from the network");
+    /* Windows Setup's language, of those on the ISO; none picked keeps the ISO's first. */
+    private final ComboBox<String> language = new ComboBox<>();
+    private final TextField kernelParameters = new TextField();
+    /* The answers on one tab and these on another: shown together they are taller than some screens. */
+    private final Tab more = new Tab("More options");
+    /** The host's values, which VirtualBox uses when a field is left empty. */
+    private static final String HOST_LOCALE = hostLocale();
+    private static final String HOST_ZONE = java.util.TimeZone.getDefault().getID();
     private final ObjectProperty<IsoInfo> detected = new SimpleObjectProperty<>();
     private final Function<String, CompletableFuture<IsoInfo>> detector;
     private final PauseTransition detectDelay = new PauseTransition(Duration.millis(350));
@@ -246,16 +266,24 @@ final class NewVmDialog extends Dialog<NewVmSpec>
             if (!installing().get())
                 return "";
             IsoInfo info = detected.get();
-            List<String> problems = UnattendedCheck.problems(
-                    user.getText(), type.getValue() == null ? "" : type.getValue().familyId(),
+            String familyId = type.getValue() == null ? "" : type.getValue().familyId();
+            List<String> problems = new java.util.ArrayList<>(UnattendedCheck.problems(
+                    user.getText(), familyId,
                     password.getText(), repeat.getText(), hostname.getText(), domain.getText(),
                     productKey.getText(), info.productKeyRequired(),
-                    installAdditions.isSelected(), additionsIso.getText().trim(), READABLE);
+                    installAdditions.isSelected(), additionsIso.getText().trim(), READABLE));
+            problems.addAll(UnattendedCheck.moreProblems(fullName.getText().strip(), locale.getText().strip(),
+                                                         country.getText().strip(), zone(), HOST_ZONE, familyId,
+                                                         proxy.getText().strip(), postInstall.getText().strip()));
+            if (!kernelParameters.isDisabled())
+                problems.addAll(UnattendedCheck.kernelParametersProblem(kernelParameters.getText().strip()));
             return problems.isEmpty() ? "" : problems.getFirst();
         }, name.textProperty(), folder.textProperty(), iso.textProperty(), detected, unattended.selectedProperty(),
            user.textProperty(), password.textProperty(), repeat.textProperty(), hostname.textProperty(),
            domain.textProperty(), productKey.textProperty(), installAdditions.selectedProperty(),
-           additionsIso.textProperty(), type.valueProperty()));
+           additionsIso.textProperty(), type.valueProperty(), fullName.textProperty(), locale.textProperty(),
+           country.textProperty(), timeZone.getEditor().textProperty(), timeZone.valueProperty(),
+           proxy.textProperty(), postInstall.textProperty(), kernelParameters.textProperty()));
         BooleanBinding invalid = name.textProperty().isEmpty().or(problem.textProperty().isNotEmpty())
                                      .or(type.valueProperty().isNull());
         getDialogPane().lookupButton(create).disableProperty().bind(invalid);
@@ -343,13 +371,99 @@ final class NewVmDialog extends Dialog<NewVmSpec>
         }, detected));
 
         unattended.disableProperty().bind(Bindings.createBooleanBinding(() -> !available(), detected));
-        g.disableProperty().bind(installing().not());
         additionsIso.disableProperty().bind(installAdditions.selectedProperty().not());
         browseAdditions.disableProperty().bind(installAdditions.selectedProperty().not());
 
-        VBox box = new VBox(12, title, unattended, unattendedNote, g);
+        GridPane moreGrid = morePane();
+        more.setContent(moreGrid);
+        Tab basics = new Tab("Basics", g);
+        TabPane tabs = new TabPane(basics, more);
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        /* The tab pane sets its tabs' content disabled with the tabs: disable it whole. */
+        tabs.disableProperty().bind(installing().not());
+        for (Tab t : List.of(basics, more))
+            t.getContent().setStyle("-fx-padding: 12 0 0 0;");
+        VBox box = new VBox(12, title, unattended, unattendedNote, tabs);
         box.setMinWidth(420);
         return box;
+    }
+
+    /** The further IUnattended options, empty for VirtualBox's defaults, which the prompts show. */
+    private GridPane morePane()
+    {
+        GridPane g = ToolsWindow.grid();
+        g.setVgap(10);
+        int row = 0;
+        ToolsWindow.row(g, row++, "Full name", fullName);
+        ToolsWindow.row(g, row++, "Locale", locale);
+        ToolsWindow.row(g, row++, "Country", country);
+        ToolsWindow.row(g, row++, "Time zone", timeZone);
+        ToolsWindow.row(g, row++, "Proxy", proxy);
+        ToolsWindow.row(g, row++, "Run at the end", postInstall);
+        ToolsWindow.row(g, row++, "Language", language);
+        ToolsWindow.row(g, row++, "Kernel parameters", kernelParameters);
+        ToolsWindow.row(g, row++, "", minimal);
+        ToolsWindow.row(g, row, "", avoidUpdates);
+        language.setMaxWidth(Double.MAX_VALUE);
+        /* Only Windows Setup's answer file names a language, and there it must be one the ISO has. */
+        language.disableProperty().bind(Bindings.createBooleanBinding(
+                () -> !windows() || language.getItems().size() < 2, type.valueProperty(), language.getItems()));
+        kernelParameters.disableProperty().bind(Bindings.createBooleanBinding(
+                () -> type.getValue() == null || !type.getValue().familyId().equals("Linux"), type.valueProperty()));
+        kernelParameters.setPromptText("None added, or such as nomodeset");
+        fullName.promptTextProperty().bind(Bindings.createStringBinding(
+                () -> user.getText().isEmpty() ? "The user name" : user.getText(), user.textProperty()));
+        locale.setPromptText(HOST_LOCALE.isEmpty() ? "en_US" : HOST_LOCALE);
+        country.setPromptText(HOST_LOCALE.length() == 5 ? HOST_LOCALE.substring(3) : "US");
+        timeZone.setEditable(true);
+        timeZone.getItems().setAll(UnattendedCheck.timeZoneNames());
+        timeZone.setPromptText(HOST_ZONE);
+        timeZone.setMaxWidth(Double.MAX_VALUE);
+        timeZone.setVisibleRowCount(14);
+        proxy.setPromptText("None, or such as http://proxy:3128");
+        postInstall.setPromptText("Nothing");
+        fullName.setTooltip(new Tooltip("The user's full name, which the guest shows at login"));
+        locale.setTooltip(new Tooltip("Language and region of the guest, such as en_US or de_DE; empty for "
+                                      + "this host's"));
+        country.setTooltip(new Tooltip("Two capitals, such as US or DE; empty for this host's. Of VirtualBox's "
+                                       + "answer files only Ubuntu's uses it."));
+        timeZone.setTooltip(new Tooltip("A place's name such as Europe/Berlin; empty for this host's"));
+        proxy.setTooltip(new Tooltip("Used by the installer and the guest's package manager, where the "
+                                     + "installation scripts set one"));
+        postInstall.setTooltip(new Tooltip("Runs last, after the Guest Additions are installed, and its output "
+                                           + "goes to the guest's installation log. On Debian and Ubuntu it runs "
+                                           + "in the installer as root, with the new system under /target; on "
+                                           + "Windows as a cmd line."));
+        minimal.setTooltip(new Tooltip("Fewer packages, where the guest's installer offers that (Red Hat, Oracle "
+                                       + "Linux, Fedora and Debian)"));
+        avoidUpdates.setTooltip(new Tooltip("Installs the packages on the ISO only, where the installer can (Debian "
+                                            + "and Oracle Linux)"));
+        language.setTooltip(new Tooltip("The language Windows is installed in, of those on the ISO; none chosen "
+                                        + "keeps the ISO's first. Other guests take the locale."));
+        kernelParameters.setTooltip(new Tooltip("Added to VirtualBox's own parameters on the installer's boot "
+                                                + "menu (Debian, Ubuntu, Red Hat and the like); they apply to the "
+                                                + "installer only"));
+        return g;
+    }
+
+    private boolean windows()
+    {
+        return type.getValue() != null && type.getValue().familyId().toLowerCase().contains("windows");
+    }
+
+    /** The time zone typed or picked; an editable list's value lags its editor until Enter. */
+    private String zone()
+    {
+        String typed = timeZone.getEditor().getText();
+        return (typed == null ? "" : typed).strip();
+    }
+
+    /** "de_DE" for this host's locale, or "" when it has no country. */
+    private static String hostLocale()
+    {
+        java.util.Locale l = java.util.Locale.getDefault();
+        return l.getLanguage().length() == 2 && l.getCountry().length() == 2 ? l.getLanguage() + "_" + l.getCountry()
+                                                                             : "";
     }
 
     /** Reads the ISO in VBoxSVC; a late answer for a path no longer in the field is dropped. */
@@ -397,6 +511,11 @@ final class NewVmDialog extends Dialog<NewVmSpec>
             installAdditions.setSelected(READABLE.test(info.defaultAdditionsIso()));
         }
         edition.getItems().setAll(info.imageNames());
+        List<String> languages = info.osLanguages().isBlank() ? List.of()
+                                                              : List.of(info.osLanguages().strip().split("\\s+"));
+        language.getItems().setAll(languages);
+        language.setValue(null);
+        language.setPromptText(languages.isEmpty() ? "The ISO's" : "The ISO's: " + languages.getFirst());
         /* IUnattended's default image is index 1. */
         int first = info.imageIndices().indexOf(1L);
         if (!edition.getItems().isEmpty())
@@ -428,15 +547,27 @@ final class NewVmDialog extends Dialog<NewVmSpec>
                                   hostname.getText() + "." + domain.getText(),
                                   key.isEmpty() ? "" : UnattendedCheck.formatKey(key),
                                   installAdditions.isSelected(), additionsIso.getText().trim(), index,
-                                  headless.isSelected());
+                                  headless.isSelected(), fullName.getText().strip(), locale.getText().strip(),
+                                  country.getText().strip(), canonicalZone(zone()), proxy.getText().strip(),
+                                  postInstall.getText().strip(), minimal.isSelected(), avoidUpdates.isSelected(),
+                                  language.isDisabled() || language.getValue() == null ? "" : language.getValue(),
+                                  kernelParameters.isDisabled() ? "" : kernelParameters.getText().strip());
     }
 
-    /* Hooks for DevCapture. */
+    /** The zone as VirtualBox spells it (its lookup ignores capitals; the answer files take the name as given). */
+    private static String canonicalZone(String zone)
+    {
+        return UnattendedCheck.timeZoneNames().stream().filter(z -> z.equalsIgnoreCase(zone)).findFirst()
+                              .orElse(zone);
+    }
 
-    void setIsoForCapture(String path)
+    /** Fills in the installer ISO, which is then read as if it had been chosen. */
+    void setIso(String path)
     {
         iso.setText(path);
     }
+
+    /* Hooks for DevCapture. */
 
     void fillForCapture(String machineName)
     {

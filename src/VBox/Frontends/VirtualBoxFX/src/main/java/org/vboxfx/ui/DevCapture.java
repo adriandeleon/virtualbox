@@ -119,7 +119,7 @@ public final class DevCapture
                 /* With -Dvboxfx.snapshotInstall=NAME this one is really created, installed and started headless. */
                 String install = System.getProperty("vboxfx.snapshotInstall", "");
                 dialog.fillForCapture(install.isEmpty() ? "Debian Trixie" : install);
-                dialog.setIsoForCapture(iso);
+                dialog.setIso(iso);
                 pause(2000, () ->
                 {
                     write(dialog.getDialogPane().getScene().snapshot(null), prefix + "-newvm-install.png");
@@ -444,12 +444,13 @@ public final class DevCapture
     }
 
     /** Sections to capture; "Display/Recording" is a tab of a section. */
-    private static final List<String> SETTINGS_SECTIONS = List.of("General", "System", "System/Processor",
-                                                                  "System/Acceleration", "Display",
+    private static final List<String> SETTINGS_SECTIONS = List.of("General", "General/Disk Encryption", "System",
+                                                                  "System/Processor", "System/Acceleration", "Display",
                                                                   "Display/Remote Display", "Display/Recording",
-                                                                  "Storage", "Audio", "Network",
+                                                                  "Storage", "Audio", "Network", "Network/Adapter 2",
                                                                   "Network/Port Forwarding", "Serial Ports",
-                                                                  "USB", "Shared Folders", "User Interface");
+                                                                  "USB", "Shared Folders", "User Interface",
+                                                                  "User Interface/Behaviour");
 
     private static void captureSections(SettingsDialog dialog, String prefix, List<String> sections, int i)
     {
@@ -584,11 +585,12 @@ public final class DevCapture
                             .orElse(null),
                 () -> window.networks().natDialog(new NatNetworkInfo("Lab", "10.9.8.5/24", "", true, true),
                                                   java.util.Set.of("Lab"), true),
+                () -> natRulesDialog(window),
                 () -> window.networks().hostOnlyDialog(new HostOnlyInfo("-", "vboxnet0", "192.168.56.1",
                                                                         "255.255.255.0", "Up", true,
                                                                         "192.168.56.100", "192.168.56.101",
                                                                         "192.168.56.254")));
-        List<String> names = List.of("newdisk", "copydisk", "movedisk", "natnetwork", "hostonly");
+        List<String> names = List.of("newdisk", "copydisk", "movedisk", "natnetwork", "natrules", "hostonly");
         if (i >= dialogs.size())
         {
             window.close();
@@ -607,6 +609,20 @@ public final class DevCapture
             d.close();
             captureToolDialogs(window, prefix, i + 1);
         });
+    }
+
+    /** A NAT network with IPv6 and rules, one without a guest IP, on its Port Forwarding tab. */
+    private static Dialog<?> natRulesDialog(ToolsWindow window)
+    {
+        var rules = List.of(new MachineSettings.PortForward("ssh", "TCP", "", 2222, "10.0.2.15", 22),
+                            new MachineSettings.PortForward("web", "TCP", "127.0.0.1", 8080, "", 80));
+        Dialog<?> d = window.networks().natDialog(
+                new NatNetworkInfo("Lab", "10.0.2.0/24", "10.0.2.1", true, true, true, "fd17:625c:f037:2::/64", true,
+                                   rules, List.of(), List.of(new NatNetworkInfo.Loopback("127.0.0.1", 2))),
+                java.util.Set.of(), false);
+        d.getDialogPane().lookupAll(".tab-pane").stream().findFirst()
+         .ifPresent(t -> ((javafx.scene.control.TabPane) t).getSelectionModel().select(1));
+        return d;
     }
 
     /**

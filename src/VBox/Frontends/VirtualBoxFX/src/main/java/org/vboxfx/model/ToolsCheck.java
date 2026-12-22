@@ -1,16 +1,22 @@
 package org.vboxfx.model;
 
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+import org.vboxfx.api.MachineSettings;
+import org.vboxfx.api.NatNetworkInfo;
+
 /**
- * Checks for the Tools window's dialogs: new and resized disks, NAT networks
- * and host-only interfaces. Each returns what is wrong in words, empty when
- * the input is fine. Main checks again; this is for saying it early and
- * plainly.
+ * Checks for the Tools window's dialogs: new, copied and resized media, NAT
+ * networks and their rules, and host-only interfaces. Each returns what is
+ * wrong in words, empty when the input is fine. Main checks again; this is
+ * for saying it early and plainly.
  */
 public final class ToolsCheck
 {
@@ -56,6 +62,48 @@ public final class ToolsCheck
         List<String> p = newDisk(path, 4, exists);
         if (p.isEmpty() && same(path.strip(), sourcePath))
             p.add("Choose another file: this is the disk being copied.");
+        return p;
+    }
+
+    /** Main can keep only VMDK disks in files of up to 2 GB (CreateSplit2G). */
+    public static boolean canSplit(String path)
+    {
+        return path.strip().toLowerCase(Locale.ROOT).endsWith(".vmdk");
+    }
+
+    /** A copy made bigger than the disk (newBytes); 0 keeps its size. */
+    public static List<String> copySize(long currentBytes, long newBytes)
+    {
+        if (newBytes == 0)
+            return List.of();
+        if (newBytes <= currentBytes)
+            return List.of("A copy can only be bigger: choose more than " + (currentBytes + MB - 1) / MB + " MB.");
+        return List.of();
+    }
+
+    /** The extensions Main's RAW backend takes for an optical (DVD) or floppy image. */
+    public static List<String> imageExtensions(String deviceType)
+    {
+        return deviceType.equals("Floppy") ? List.of(".img", ".ima", ".dsk", ".flp", ".vfd") : List.of(".iso", ".cdr");
+    }
+
+    /** An optical or floppy image is copied as it is, to a new file with one of its kind's extensions. */
+    public static List<String> copyImage(String path, String sourcePath, boolean exists, String deviceType)
+    {
+        String target = path.strip();
+        List<String> p = new ArrayList<>();
+        List<String> extensions = imageExtensions(deviceType);
+        if (target.isEmpty())
+            p.add("Choose where to save the copy.");
+        else if (!Path.of(target).isAbsolute())
+            p.add("The copy needs a full path, starting with /.");
+        else if (!extensions.contains(extension(target)))
+            p.add("The file name must end in " + String.join(", ", extensions.subList(0, extensions.size() - 1))
+                  + " or " + extensions.getLast() + ".");
+        else if (same(target, sourcePath))
+            p.add("Choose another file: this is the image being copied.");
+        else if (exists)
+            p.add("A file with this name already exists.");
         return p;
     }
 
@@ -152,6 +200,142 @@ public final class ToolsCheck
         else if ((ip & ~mask(bits) & 0xFFFFFFFFL) != 0)
             p.add("Use the network's first address: " + text(ip & mask(bits)) + "/" + bits + ".");
         return p;
+    }
+
+    /**
+     * A NAT network's IPv6 prefix, checked as Main checks it
+     * (NATNetwork::setIPv6Prefix): an address with no length or /64, unicast
+     * (global 2000::/3 or local fc00::/7), and nothing in its last 64 bits.
+     * Empty leaves Main's own, which it derives from the IPv4 prefix.
+     */
+    public static List<String> natIPv6Prefix(String prefix)
+    {
+        String t = prefix.strip();
+        if (t.isEmpty())
+            return List.of();
+        String[] parts = t.split("/", -1);
+        byte[] a = parts.length <= 2 ? ipv6(parts[0]) : null;
+        if (a == null || parts.length == 2 && intOr(parts[1], -1) != 64)
+            return List.of("Write the IPv6 prefix as a /64 network, such as fd17:625c:f037:2::/64.");
+        if ((a[0] & 0xe0) != 0x20 && (a[0] & 0xfe) != 0xfc)
+            return List.of("The IPv6 prefix must be a unicast one: global (2000::/3) or local (fc00::/7).");
+        for (int i = 8; i < 16; i++)
+            if (a[i] != 0)
+                return List.of("The last 64 bits of the IPv6 prefix must be zero, such as "
+                               + "fd17:625c:f037:2::/64.");
+        return List.of();
+    }
+
+    /**
+     * A NAT network's port-forwarding rules, as the Qt GUI checks them
+     * (UIPortForwardingTable::validate, with no empty guest IPs) plus Main's
+     * refusals: names without commas and different, ports from 1, a host IP
+     * empty or of the table's family, a guest IP of that family (and, for
+     * IPv4, in the network), and no two rules on one protocol, host port and
+     * host IP. cidr is the network's IPv4 prefix, when it is valid.
+     */
+    public static List<String> natRules(List<MachineSettings.PortForward> rules, boolean v6, String cidr)
+    {
+        List<String> p = new ArrayList<>();
+        String family = v6 ? "IPv6" : "IPv4";
+        Set<String> names = new HashSet<>();
+        Set<String> hostPorts = new HashSet<>();
+        String[] net = cidr.strip().split("/", -1);
+        long netIp = net.length == 2 ? ipv4(net[0]) : -1;
+        int bits = net.length == 2 ? intOr(net[1], -1) : -1;
+        for (MachineSettings.PortForward r : rules)
+        {
+            String where = family + " rule \"" + r.name() + "\": ";
+            if (r.name().isBlank())
+            {
+                where = "An unnamed " + family + " rule: ";
+                p.add("Every " + family + " port-forwarding rule needs a name.");
+            }
+            else if (r.name().contains(","))
+                p.add(where + "a name cannot contain a comma.");
+            else if (!names.add(r.name()))
+                p.add("Two " + family + " rules are called \"" + r.name() + "\".");
+            if (r.hostPort() < 1 || r.hostPort() > 65535 || r.guestPort() < 1 || r.guestPort() > 65535)
+                p.add(where + "ports go from 1 to 65535.");
+            if (!r.hostIp().isBlank() && !(v6 ? ipv6(r.hostIp()) != null : ipv4(r.hostIp()) >= 0))
+                p.add(where + "the host IP must be empty or an " + family + " address.");
+            if (r.guestIp().isBlank())
+                p.add(where + "give the guest's " + family + " address on this network.");
+            else if (v6 ? ipv6(r.guestIp()) == null : ipv4(r.guestIp()) < 0)
+                p.add(where + "the guest IP must be an " + family + " address.");
+            else if (!v6 && netIp >= 0 && bits >= 8 && bits <= 30
+                     && (ipv4(r.guestIp()) & mask(bits)) != (netIp & mask(bits)))
+                p.add(where + "the guest IP must be in the network, " + text(netIp & mask(bits)) + "/" + bits + ".");
+            if (!hostPorts.add(r.protocol() + " " + r.hostIp().strip() + " " + r.hostPort()))
+                p.add(where + "another rule already forwards " + r.protocol() + " host port " + r.hostPort()
+                      + (r.hostIp().isBlank() ? "" : " on " + r.hostIp().strip()) + ".");
+        }
+        return p;
+    }
+
+    /**
+     * A NAT network's loopback mappings, as Main and the NAT service take
+     * them (NATNetwork::addLocalMapping, VBoxNetSlirpNAT::initIPv4LoopbackMap):
+     * each a 127.x.y.z address, once, at an offset inside the network that
+     * is not the network's own address, its gateway (1), its DNS address (3)
+     * or its broadcast address, and no two at one offset. cidr is the
+     * network's IPv4 prefix; the offsets are checked only when it is valid.
+     */
+    public static List<String> natLoopbacks(List<NatNetworkInfo.Loopback> loopbacks, String cidr)
+    {
+        List<String> p = new ArrayList<>();
+        String[] net = cidr.strip().split("/", -1);
+        long netIp = net.length == 2 ? ipv4(net[0]) : -1;
+        int bits = net.length == 2 ? intOr(net[1], -1) : -1;
+        long size = netIp >= 0 && bits >= 8 && bits <= 30 ? 1L << (32 - bits) : -1;
+        Set<String> addresses = new HashSet<>();
+        Set<Integer> offsets = new HashSet<>();
+        for (NatNetworkInfo.Loopback l : loopbacks)
+        {
+            long a = ipv4(l.address());
+            String where = "Loopback " + l.address().strip() + ": ";
+            if (a < 0 || a >>> 24 != 127)
+                p.add(where + "the host address must be a loopback one, such as 127.0.0.1 or 127.0.1.1.");
+            else if (!addresses.add(text(a)))
+                p.add("Two loopback mappings are for " + text(a) + ".");
+            if (l.offset() == 1 || l.offset() == 3)
+                p.add(where + "offset " + l.offset() + " is the network's "
+                      + (l.offset() == 1 ? "gateway" : "DNS address") + "; use 2 or 4 and up.");
+            else if (l.offset() < 1 || size > 0 && l.offset() >= size - 1)
+                p.add(where + "the offset must give an address inside the network"
+                      + (size > 0 ? ", from 2 to " + (size - 2) + "." : "."));
+            else if (!offsets.add(l.offset()))
+                p.add("Two loopback mappings use offset " + l.offset() + ".");
+        }
+        return p;
+    }
+
+    /** The address offset steps into the network of cidr, such as 10.0.2.2 for 2; "" if cidr is not valid. */
+    public static String natAddress(String cidr, int offset)
+    {
+        String[] net = cidr.strip().split("/", -1);
+        long netIp = net.length == 2 ? ipv4(net[0]) : -1;
+        int bits = net.length == 2 ? intOr(net[1], -1) : -1;
+        if (netIp < 0 || bits < 8 || bits > 30 || offset < 0 || offset >= 1L << (32 - bits))
+            return "";
+        return text((netIp & mask(bits)) + offset);
+    }
+
+    /** The 16 bytes of a literal IPv6 address, or null; never looks a name up. */
+    static byte[] ipv6(String text)
+    {
+        String t = text.strip();
+        if (!t.contains(":") || !t.matches("[0-9A-Fa-f:.]+"))
+            return null;
+        try
+        {
+            InetAddress a = Inet6Address.ofLiteral(t);
+            return a instanceof Inet6Address ? a.getAddress() : null;
+        }
+        catch (IllegalArgumentException e)
+        {
+            return null;
+        }
     }
 
     /** All addresses are dotted IPv4; the DHCP ones are checked only when dhcp is on. */

@@ -93,6 +93,21 @@ class ShortcutsTest
     }
 
     @Test
+    void keepsTheStandardKeysBesideTheDefault()
+    {
+        Map<String, Action> byId = new HashMap<>();
+        Shortcuts.actions(Pool.MANAGER).forEach(a -> byId.put(a.id(), a));
+        /* Refresh has Qt's own default and F5 beside it; Search has only the standard Ctrl+F, as its default. */
+        assertEquals("Ctrl+Shift+F", byId.get("RefreshNetworks").defaults());
+        assertEquals("F5", byId.get("RefreshNetworks").standard());
+        assertEquals("F5", byId.get("RefreshMedia").standard());
+        assertEquals("Ctrl+F", byId.get("ToggleMediumSearch").defaults());
+        assertEquals("", byId.get("ToggleMediumSearch").standard());
+        assertEquals("Ctrl+Shift+C", byId.get("CreateNetwork").defaults());
+        assertEquals("", byId.get("CreateNetwork").standard());
+    }
+
+    @Test
     void convertsKeys()
     {
         assertEquals("Ctrl+Alt+Shift+PgUp", QtKeys.normalize("shift+alt+ctrl+Page Up"));

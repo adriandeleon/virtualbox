@@ -35,6 +35,7 @@ import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.MenuButton;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.PasswordField;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Spinner;
@@ -119,7 +120,6 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private static final Map<String, String> SHARING = labels("Disabled", "Disabled", "HostToGuest", "Host to guest",
                                                               "GuestToHost", "Guest to host",
                                                               "Bidirectional", "Bidirectional");
-    /** Attachment types the user can pick; Generic and Cloud are shown only if already set. */
     private static final List<String> PROMISC_POLICIES = List.of("Deny", "AllowNetwork", "AllowAll");
     private static final Map<String, String> PROMISC = labels("Deny", "Deny", "AllowNetwork", "Allow VMs",
                                                               "AllowAll", "Allow All");
@@ -128,6 +128,17 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private static final Map<String, String> RECORDING_MODES = labels("VideoAudio", "Video and audio",
                                                                       "Video", "Video only", "Audio", "Audio only");
     private static final Map<String, String> REMOTE = labels("", "Any", "yes", "Yes", "no", "No");
+    private static final Map<String, String> VRDE_SECURITY = labels("TLS", "TLS", "RDP", "RDP (not encrypted)",
+                                                                    "NEGOTIATE", "Negotiate (TLS or RDP)");
+    private static final Map<String, String> RECORDING_SCALING = labels("None", "None (crop or centre)",
+                                                                        "NearestNeighbor", "Nearest neighbour",
+                                                                        "Bilinear", "Bilinear", "Bicubic", "Bicubic");
+    private static final Map<String, String> AUDIO_QUALITY = labels("low", "Low (8 kHz mono)",
+                                                                    "med", "Medium (22 kHz stereo)",
+                                                                    "high", "High (48 kHz stereo)");
+    private static final Map<String, String> CIPHERS = labels("", "Leave unchanged",
+                                                              "AES-XTS256-PLAIN64", "AES-XTS256-PLAIN64 (256 bits)",
+                                                              "AES-XTS128-PLAIN64", "AES-XTS128-PLAIN64 (128 bits)");
     private static final String USER_DEFINED = "User-defined";
     /** The standard COM ports (IRQ, I/O port), as the Qt GUI offers them. */
     private static final List<long[]> COM_PORTS = List.of(new long[] { 4, 0x3F8 }, new long[] { 3, 0x2F8 },
@@ -143,6 +154,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private static final Map<String, String> DISK_FORMATS = Map.of(
             "VDI", "VDI (VirtualBox Disk Image)", "VMDK", "VMDK (Virtual Machine Disk)",
             "VHD", "VHD (Virtual Hard Disk)");
+    /** Attachment types the user can pick, with HostOnlyNetwork and Generic; Cloud is shown only if already set. */
     private static final List<String> PICKABLE = List.of("Null", "NAT", "Bridged", "Internal", "HostOnly",
                                                          "NATNetwork");
 
@@ -158,6 +170,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final TextArea description = new TextArea();
     private final ComboBox<String> clipboard;
     private final ComboBox<String> dragAndDrop;
+    private final CheckBox encryptOn = new CheckBox("Enable disk encryption");
+    private final ComboBox<String> cipher;
+    private final PasswordField newPassword = new PasswordField();
+    private final PasswordField confirmPassword = new PasswordField();
+    /** For a machine whose disks are encrypted: a field for each password they take, by its id. */
+    private final Map<String, PasswordField> currentPasswords = new LinkedHashMap<>();
     /* System */
     private final Spinner<Integer> memory;
     private final Spinner<Integer> cpus;
@@ -219,6 +237,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final ComboBox<String> vrdeAuth;
     private final Spinner<Integer> vrdeTimeout;
     private final CheckBox vrdeMulti = new CheckBox("Allow multiple connections");
+    private final ComboBox<String> vrdeSecurity;
+    private final TextField vrdeAddress = new TextField();
+    private final CheckBox vrdeVideo = new CheckBox("Send video as a compressed stream");
+    private final Spinner<Integer> vrdeQuality;
 
     private final CheckBox recordingOn = new CheckBox("Enable recording");
     private final ComboBox<String> recordingMode;
@@ -229,6 +251,10 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final Spinner<Integer> recordingFps;
     private final Spinner<Integer> recordingKbps;
     private final List<CheckBox> recordingScreens = new ArrayList<>();
+    private final ComboBox<String> recordingAudio;
+    private final ComboBox<String> recordingScaling;
+    private final Spinner<Integer> recordingMaxSeconds;
+    private final Spinner<Integer> recordingMaxMb;
 
     private final WindowPage window;
 
@@ -284,7 +310,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
     private record NicControls(long slot, CheckBox enabled, ComboBox<String> attachment, ComboBox<String> network,
                                ComboBox<String> type, TextField mac, CheckBox cable, ComboBox<String> promiscuous,
-                               ObservableList<PortForward> rules, ComboBox<String> bandwidth) {}
+                               ObservableList<PortForward> rules, ComboBox<String> bandwidth,
+                               TextArea properties) {}
 
     private record SerialControls(long slot, CheckBox enabled, ComboBox<String> number, TextField irq, TextField io,
                                   ComboBox<String> mode, CheckBox connect, TextField path, ComboBox<String> uart) {}
@@ -301,6 +328,17 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
         clipboard = choice(options.clipboardModes(), SHARING, settings.general().clipboard());
         dragAndDrop = choice(options.dndModes(), SHARING, settings.general().dragAndDrop());
+        MachineSettings.DiskEncryption enc = settings.encryption();
+        encryptOn.setSelected(enc.enabled());
+        List<String> ciphers = new ArrayList<>(MachineSettings.DiskEncryption.CIPHERS);
+        /* Disks with different ciphers can keep theirs, as with the Qt GUI's "Leave Unchanged". */
+        if (enc.enabled() && enc.cipher().isEmpty())
+            ciphers.add(0, "");
+        else if (enc.enabled() && !ciphers.contains(enc.cipher()))
+            ciphers.add(enc.cipher());
+        cipher = choice(ciphers, CIPHERS, enc.enabled() ? enc.cipher() : ciphers.getFirst());
+        for (String id : enc.passwordIds())
+            currentPasswords.put(id, new PasswordField());
 
         MachineSettings.SystemSettings sys = settings.system();
         memory = intSpinner(options.minMemoryMb(), options.maxMemoryMb(), sys.memoryMb(), 128);
@@ -354,6 +392,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
         vrdeAuth = choice(options.authTypes(), AUTH, rd.authType());
         vrdeTimeout = intSpinner(0, 600_000, rd.authTimeoutMs(), 1000);
         vrdeMulti.setSelected(rd.multipleConnections());
+        vrdeSecurity = choice(withCurrent(List.copyOf(VRDE_SECURITY.keySet()), rd.securityMethod()), VRDE_SECURITY,
+                              rd.securityMethod());
+        vrdeAddress.setText(rd.address());
+        vrdeVideo.setSelected(rd.videoChannel());
+        vrdeQuality = intSpinner(10, 100, rd.videoQuality(), 5);
 
         MachineSettings.Recording rec = settings.recording();
         recordingOn.setSelected(rec.enabled());
@@ -373,6 +416,12 @@ final class SettingsDialog extends Dialog<MachineSettings>
         recordingHeight = intSpinner(16, 1800, rec.height(), 16);
         recordingFps = intSpinner(1, 30, rec.fps(), 1);
         recordingKbps = intSpinner(32, 2048, rec.videoKbps(), 32);
+        recordingAudio = choice(withCurrent(List.copyOf(AUDIO_QUALITY.keySet()), rec.audioProfile()), AUDIO_QUALITY,
+                                rec.audioProfile());
+        recordingScaling = choice(withCurrent(options.recordingScalingModes(), rec.scaling()), RECORDING_SCALING,
+                                  rec.scaling());
+        recordingMaxSeconds = intSpinner(0, Integer.MAX_VALUE, rec.maxSeconds(), 60);
+        recordingMaxMb = intSpinner(0, Integer.MAX_VALUE, rec.maxMb(), 100);
         for (int i = 0; i < rec.screens().size(); i++)
         {
             CheckBox c = new CheckBox("Screen " + (i + 1));
@@ -385,7 +434,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         description.setPrefRowCount(4);
         description.setWrapText(true);
         fillOsTypes(osType, osTypes, options.architecture(), settings.general().osTypeId());
-        window = new WindowPage(settings.window());
+        window = new WindowPage(settings.window(), ManagerView.maxScale());
+        sectionTabs.put("User Interface", window.tabs());
 
         /* Pages */
         Map<String, Node> pages = new LinkedHashMap<>();
@@ -472,7 +522,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
 
         /* Revalidate whenever anything changes. */
         watch(name.textProperty(), osType.valueProperty(), description.textProperty(), clipboard.valueProperty(),
-              dragAndDrop.valueProperty(), memory.valueProperty(),
+              dragAndDrop.valueProperty(), encryptOn.selectedProperty(), cipher.valueProperty(),
+              newPassword.textProperty(), confirmPassword.textProperty(), memory.valueProperty(),
               cpus.valueProperty(), firmware.valueProperty(), tpm.valueProperty(), utc.selectedProperty(),
               chipset.valueProperty(), pointing.valueProperty(), keyboard.valueProperty(), ioApic.selectedProperty(),
               cpuHotPlug.selectedProperty(), paravirtDebug.textProperty(),
@@ -483,11 +534,16 @@ final class SettingsDialog extends Dialog<MachineSettings>
               audioOn.selectedProperty(), audioDriver.valueProperty(), audioController.valueProperty(),
               audioIn.selectedProperty(), audioOut.selectedProperty(), usb.selectedToggleProperty(), folders, usbFilters,
               vrdeOn.selectedProperty(), vrdePorts.textProperty(), vrdeAuth.valueProperty(),
-              vrdeTimeout.valueProperty(), vrdeMulti.selectedProperty(), recordingOn.selectedProperty(),
+              vrdeTimeout.valueProperty(), vrdeMulti.selectedProperty(), vrdeSecurity.valueProperty(),
+              vrdeAddress.textProperty(), vrdeVideo.selectedProperty(), vrdeQuality.valueProperty(),
+              recordingAudio.valueProperty(), recordingMaxSeconds.valueProperty(), recordingMaxMb.valueProperty(),
+              recordingScaling.valueProperty(),
+              recordingOn.selectedProperty(),
               recordingMode.valueProperty(), recordingFile.textProperty(), recordingWidth.valueProperty(),
               recordingHeight.valueProperty(), recordingFps.valueProperty(), recordingKbps.valueProperty(),
               window.valueProperty());
         recordingScreens.forEach(c -> watch(c.selectedProperty()));
+        currentPasswords.values().forEach(f -> watch(f.textProperty()));
         for (SerialControls c : serials)
             watch(c.enabled().selectedProperty(), c.irq().textProperty(), c.io().textProperty(),
                   c.mode().valueProperty(), c.connect().selectedProperty(), c.path().textProperty(),
@@ -498,7 +554,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
             watch(n.enabled().selectedProperty(), n.attachment().valueProperty(), n.network().valueProperty(),
                   n.network().getEditor().textProperty(), n.type().valueProperty(), n.mac().textProperty(),
                   n.cable().selectedProperty(), n.promiscuous().valueProperty(), n.rules(),
-                  n.bandwidth().valueProperty());
+                  n.bandwidth().valueProperty(), n.properties().textProperty());
         watch(bandwidth);
         revalidate();
 
@@ -692,6 +748,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
         if (!full())
             found.removeAll(SettingsCheck.problems(original, options, otherNames));
         out.addAll(found);
+        out.addAll(SettingsCheck.encryptionProblems(original.encryption(), s.encryption(), confirmPassword.getText(),
+                                                    s.storage()));
+        for (NicControls n : nics)
+            out.addAll(SettingsCheck.propertyProblems("Network, Adapter " + (n.slot() + 1) + ": ",
+                                                      n.properties().getText()));
         return out;
     }
 
@@ -736,10 +797,28 @@ final class SettingsDialog extends Dialog<MachineSettings>
         List<MachineSettings.SerialPort> serial = serials.stream().map(SettingsDialog::collectSerial).toList();
         MachineSettings.RemoteDisplay remote = new MachineSettings.RemoteDisplay(
                 vrdeOn.isSelected(), vrdePorts.getText().strip(), vrdeAuth.getValue(), vrdeTimeout.getValue(),
-                vrdeMulti.isSelected());
+                vrdeMulti.isSelected(), vrdeSecurity.getValue(), vrdeAddress.getText().strip(), vrdeVideo.isSelected(),
+                vrdeQuality.getValue());
         return new MachineSettings(general, system, display, ctrls, audio, network, usbType, List.copyOf(folders),
                                    List.copyOf(usbFilters), serial, remote, collectRecording(), window.value(),
-                                   List.copyOf(bandwidth));
+                                   List.copyOf(bandwidth), collectEncryption());
+    }
+
+    /** The disk encryption asked for; the original if nothing about it changes, so typing no password is no change. */
+    private MachineSettings.DiskEncryption collectEncryption()
+    {
+        MachineSettings.DiskEncryption e0 = original.encryption();
+        boolean on = encryptOn.isSelected();
+        Map<String, String> current = new HashMap<>();
+        currentPasswords.forEach((id, f) ->
+        {
+            if (!f.getText().isEmpty())
+                current.put(id, f.getText());
+        });
+        String c = cipher.getValue() == null ? "" : cipher.getValue();
+        MachineSettings.DiskEncryption e1 = new MachineSettings.DiskEncryption(
+                on, on ? c : e0.cipher(), e0.passwordIds(), on ? newPassword.getText() : "", current);
+        return e0.changedBy(e1) ? e1 : e0;
     }
 
     private static MachineSettings.SerialPort collectSerial(SerialControls c)
@@ -765,7 +844,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return new MachineSettings.Recording(recordingOn.isSelected(), video, audio, recordingFile.getText().strip(),
                                              recordingWidth.getValue(), recordingHeight.getValue(),
                                              recordingFps.getValue(), recordingKbps.getValue(),
-                                             List.copyOf(screens));
+                                             List.copyOf(screens), recordingAudio.getValue(),
+                                             recordingMaxSeconds.getValue(), recordingMaxMb.getValue(),
+                                             recordingScaling.getValue());
     }
 
     /** A typed whole number, or -1 if it is not one; base 16 also takes a 0x prefix. */
@@ -793,7 +874,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         return new Adapter(n.slot(), n.enabled().isSelected(), n.attachment().getValue(),
                            net == null ? "" : net.strip(), n.type().getValue(), mac, n.cable().isSelected(),
                            n.promiscuous().getValue(), List.copyOf(n.rules()),
-                           group == null || group.equals(NO_GROUP) ? "" : group);
+                           group == null || group.equals(NO_GROUP) ? "" : group,
+                           SettingsCheck.parseProperties(n.properties().getText()));
     }
 
     private void revalidate()
@@ -841,6 +923,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
     /* Pages                                                              */
     /* ------------------------------------------------------------------ */
 
+    /** Basic and Disk Encryption tabs; the Qt GUI's Advanced and Description tabs are on Basic here. */
     private Node generalPage()
     {
         GridPane g = form();
@@ -855,7 +938,59 @@ final class SettingsDialog extends Dialog<MachineSettings>
         osType.setDisable(!full());
         clipboard.setDisable(!(full() || running()));
         dragAndDrop.setDisable(!(full() || running()));
-        return g;
+        TabPane tabs = new TabPane();
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.getTabs().addAll(new Tab("Basic", padded(g)),
+                              new Tab("Disk Encryption",
+                                      padded(lockedUnless(encryptionForm(), full(), "powered off"))));
+        sectionTabs.put("General", tabs);
+        return tabs;
+    }
+
+    /**
+     * As the Qt GUI's Disk Encryption tab: every hard disk of the machine is
+     * encrypted with the cipher and password, or decrypted. A machine whose
+     * disks are encrypted needs their current password for any change.
+     */
+    private Node encryptionForm()
+    {
+        MachineSettings.DiskEncryption e0 = original.encryption();
+        GridPane g = form();
+        int r = 0;
+        row(g, r++, "", encryptOn);
+        row(g, r++, "Cipher", cipher);
+        newPassword.setPromptText(e0.enabled() ? "Leave empty to keep it" : "");
+        confirmPassword.setPromptText(e0.enabled() ? "Leave empty to keep it" : "");
+        row(g, r++, e0.enabled() ? "New password" : "Password", newPassword);
+        row(g, r++, "Confirm password", confirmPassword);
+        for (Map.Entry<String, PasswordField> e : currentPasswords.entrySet())
+            row(g, r++, currentPasswords.size() == 1 ? "Current password" : "Current password \"" + e.getKey() + "\"",
+                e.getValue());
+        Runnable refresh = () ->
+        {
+            for (Node n : List.of(cipher, newPassword, confirmPassword))
+                n.setDisable(!encryptOn.isSelected());
+        };
+        encryptOn.selectedProperty().addListener(x -> refresh.run());
+        refresh.run();
+        Label note = muted("Encrypting or decrypting rewrites every hard disk of the machine when you save, which "
+                           + "takes about as long as copying them; the Activity panel shows how far it is. The "
+                           + "machine then asks for the password each time it starts. There is no way into an "
+                           + "encrypted disk without its password.");
+        note.setWrapText(true);
+        note.setMinHeight(Region.USE_PREF_SIZE);
+        List<Node> parts = new ArrayList<>(List.of(g, note));
+        if (e0.enabled())
+        {
+            Label current = muted(currentPasswords.size() == 1
+                                  ? "Any change needs the current password, to read the disks."
+                                  : "The disks take " + currentPasswords.size() + " passwords; any change needs "
+                                    + "each of them, to read the disks.");
+            current.setWrapText(true);
+            current.setMinHeight(Region.USE_PREF_SIZE);
+            parts.add(current);
+        }
+        return new VBox(14, parts.toArray(Node[]::new));
     }
 
     /**
@@ -1090,14 +1225,28 @@ final class SettingsDialog extends Dialog<MachineSettings>
         vrdePorts.setPrefColumnCount(18);
         vrdePorts.setMaxWidth(Region.USE_PREF_SIZE);
         vrdePorts.setPromptText("3389, or a list such as 5000-5050");
+        vrdeAddress.setPrefColumnCount(18);
+        vrdeAddress.setMaxWidth(Region.USE_PREF_SIZE);
+        vrdeAddress.setPromptText("Every host address");
+        vrdeSecurity.setTooltip(new Tooltip("TLS encrypts the connection with a certificate VirtualBox makes; RDP "
+                                            + "uses the protocol's own weak encryption, for old clients"));
+        vrdeVideo.setTooltip(new Tooltip("Video playing in the guest is sent as compressed frames instead of screen "
+                                         + "updates, which needs less bandwidth"));
         row(g, 0, "", vrdeOn);
         row(g, 1, "Server port", vrdePorts);
-        row(g, 2, "Authentication", vrdeAuth);
-        row(g, 3, "Authentication timeout", withNote(vrdeTimeout, "ms"));
-        row(g, 4, "", vrdeMulti);
+        row(g, 2, "Server address", vrdeAddress);
+        row(g, 3, "Authentication", vrdeAuth);
+        row(g, 4, "Authentication timeout", withNote(vrdeTimeout, "ms"));
+        row(g, 5, "Security", vrdeSecurity);
+        row(g, 6, "", vrdeMulti);
+        row(g, 7, "", vrdeVideo);
+        row(g, 8, "Video quality", withNote(vrdeQuality, "%"));
         for (Node child : g.getChildren())
             if (child != vrdeOn)
                 child.disableProperty().bind(vrdeOn.selectedProperty().not());
+        vrdeQuality.getParent().disableProperty().unbind();
+        vrdeQuality.getParent().disableProperty().bind(vrdeOn.selectedProperty().not()
+                                                       .or(vrdeVideo.selectedProperty().not()));
         String pack = options.remoteDisplayExtPack();
         Label note = pack.isEmpty()
                      ? new Label("No installed extension pack provides a remote display server, so the server will "
@@ -1147,9 +1296,20 @@ final class SettingsDialog extends Dialog<MachineSettings>
         perScreen.setMinHeight(Region.USE_PREF_SIZE);
         row(g, 2, "File", new VBox(4, fileRow, perScreen));
         row(g, 3, "Frame size", size);
-        row(g, 4, "Frame rate", withNote(recordingFps, "frames a second"));
-        row(g, 5, "Video bitrate", withNote(recordingKbps, "kbps"));
-        row(g, 6, "Screens", screens);
+        /* Main offers scaling only in debug builds; a mode set there still shows. */
+        boolean scaling = recordingScaling.getItems().size() > 1;
+        int at = 4;
+        if (scaling)
+            row(g, at++, "Scaling", withNote(recordingScaling, "for a screen of another size"));
+        row(g, at++, "Frame rate", withNote(recordingFps, "frames a second"));
+        row(g, at++, "Video bitrate", withNote(recordingKbps, "kbps"));
+        row(g, at++, "Audio quality", recordingAudio);
+        row(g, at++, "Screens", screens);
+        for (Spinner<Integer> sp : List.of(recordingMaxSeconds, recordingMaxMb))
+            sp.setPrefWidth(110);
+        HBox limits = new HBox(8, recordingMaxSeconds, muted("seconds,"), recordingMaxMb, muted("MB  (0: no limit)"));
+        limits.setAlignment(Pos.CENTER_LEFT);
+        row(g, at, "Stop after", limits);
         /* Main takes no other options from a running machine while recording is on. */
         boolean fixed = running() && original.recording().enabled();
         Runnable refresh = () ->
@@ -1160,8 +1320,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 if (child != recordingOn)
                     child.setDisable(!on);
             size.setDisable(!on || !video);
+            if (recordingScaling.getParent() != null)
+                recordingScaling.getParent().setDisable(!on || !video);
             for (Node n : List.of(recordingFps, recordingKbps))
                 n.getParent().setDisable(!on || !video);
+            recordingAudio.setDisable(!on || "Video".equals(recordingMode.getValue()));
         };
         recordingOn.selectedProperty().addListener(x -> refresh.run());
         recordingMode.valueProperty().addListener(x -> refresh.run());
@@ -1329,8 +1492,13 @@ final class SettingsDialog extends Dialog<MachineSettings>
             ComboBox<String> group = new ComboBox<>();
             group.setTooltip(new Tooltip("A bandwidth group limits how fast the adapters in it send, together"));
             fillGroups(group, BandwidthCheck.NETWORK, a.bandwidthGroup());
+            TextArea properties = new TextArea(SettingsCheck.formatProperties(a.genericProperties()));
+            properties.setPrefRowCount(3);
+            properties.setPromptText("One setting a line, as name=value");
+            properties.setTooltip(new Tooltip("The driver's settings, such as dest=10.0.0.2 and dport=10001 for "
+                                              + "UDPTunnel, or network=/tmp/switch for VDE"));
             NicControls n = new NicControls(a.slot(), enabled, attachment, network, type, mac, cable, promiscuous,
-                                            rules, group);
+                                            rules, group, properties);
             nics.add(n);
 
             Label networkLabel = new Label("Name");
@@ -1376,12 +1544,24 @@ final class SettingsDialog extends Dialog<MachineSettings>
             HBox groupRow = new HBox(6, group, groups);
             groupRow.setAlignment(Pos.CENTER_LEFT);
             row(g, 8, "Bandwidth group", groupRow);
+            Label propertiesLabel = new Label("Driver settings");
+            g.add(propertiesLabel, 0, 9);
+            g.add(properties, 1, 9);
+            GridPane.setValignment(propertiesLabel, javafx.geometry.VPos.TOP);
             Runnable advanced = () ->
             {
                 String kind = attachment.getValue() == null ? "Null" : attachment.getValue();
                 boolean on = enabled.isSelected();
                 promiscuous.setDisable(!on || kind.equals("Null") || kind.equals("Generic") || kind.equals("NAT"));
                 forwardingRow.setDisable(!on || !kind.equals("NAT"));
+                /* Main keeps the settings whatever the attachment, and changes them in any state it allows. */
+                boolean generic = kind.equals("Generic");
+                for (Node node : List.of(propertiesLabel, properties))
+                {
+                    node.setVisible(generic);
+                    node.setManaged(generic);
+                }
+                properties.setDisable(!on);
             };
             enabled.selectedProperty().addListener(x -> advanced.run());
             attachment.valueProperty().addListener(x -> advanced.run());
@@ -1389,6 +1569,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
             g.setPadding(new Insets(14, 0, 0, 0));
             tabs.getTabs().add(new Tab("Adapter " + (a.slot() + 1), g));
         }
+        sectionTabs.put("Network", tabs);
+        /* The page scrolls rather than squeezing the adapter: the generic driver's settings make it tall. */
+        tabs.setMinHeight(Region.USE_PREF_SIZE);
         return tabs;
     }
 
@@ -1414,76 +1597,13 @@ final class SettingsDialog extends Dialog<MachineSettings>
         d.initOwner(getDialogPane().getScene().getWindow());
         d.setTitle("Port Forwarding Rules, Adapter " + (slot + 1));
         ObservableList<PortForward> work = FXCollections.observableArrayList(rules);
-        TableView<PortForward> table = new TableView<>(work);
-        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
-        table.setPlaceholder(muted("No rules. A rule makes a port on the host reach a port in the guest."));
-        table.getColumns().add(column("Name", 130, PortForward::name));
-        table.getColumns().add(column("Protocol", 90, PortForward::protocol));
-        table.getColumns().add(column("Host IP", 120, PortForward::hostIp));
-        table.getColumns().add(column("Host Port", 100, r -> Integer.toString(r.hostPort())));
-        table.getColumns().add(column("Guest IP", 120, PortForward::guestIp));
-        table.getColumns().add(column("Guest Port", 105, r -> Integer.toString(r.guestPort())));
-        table.setPrefHeight(260);
-
-        Button add = new Button("Add", Icons.of(Material2OutlinedAL.ADD));
-        Button copy = new Button("Copy", Icons.of(Material2OutlinedAL.CONTENT_COPY));
-        Button edit = new Button("Edit…", Icons.of(Material2OutlinedAL.EDIT));
-        Button remove = new Button("Remove", Icons.of(Material2OutlinedAL.DELETE));
-        for (Button b : List.of(add, copy, edit, remove))
-            b.getStyleClass().addAll(Styles.FLAT, Styles.SMALL);
-        var selected = table.getSelectionModel().selectedIndexProperty();
-        copy.disableProperty().bind(selected.lessThan(0));
-        edit.disableProperty().bind(selected.lessThan(0));
-        remove.disableProperty().bind(selected.lessThan(0));
-        add.setOnAction(e -> editRule(d, new PortForward(newRuleName(work), "TCP", "", 0, "", 0)).ifPresent(r ->
-        {
-            work.add(r);
-            table.getSelectionModel().select(work.size() - 1);
-        }));
-        copy.setOnAction(e ->
-        {
-            PortForward r = table.getSelectionModel().getSelectedItem();
-            /* As in Qt, a copy keeps everything but the name, so it needs a new host port before it is valid. */
-            work.add(new PortForward(newRuleName(work), r.protocol(), r.hostIp(), r.hostPort(), r.guestIp(),
-                                     r.guestPort()));
-            table.getSelectionModel().select(work.size() - 1);
-        });
-        edit.setOnAction(e ->
-        {
-            int i = table.getSelectionModel().getSelectedIndex();
-            editRule(d, work.get(i)).ifPresent(r -> work.set(i, r));
-        });
-        remove.setOnAction(e -> work.remove(table.getSelectionModel().getSelectedIndex()));
-        table.setRowFactory(v ->
-        {
-            javafx.scene.control.TableRow<PortForward> row = new javafx.scene.control.TableRow<>();
-            row.setOnMouseClicked(e ->
-            {
-                if (e.getClickCount() == 2 && !row.isEmpty())
-                    edit.fire();
-            });
-            return row;
-        });
-
         /* The same check as the main dialog's, shown here as the rules are edited. */
-        Label problems = new Label();
-        problems.setWrapText(true);
-        problems.getStyleClass().add(Styles.DANGER);
-        Runnable check = () -> problems.setText(String.join("\n", SettingsCheck.portForwardProblems(
-                new Adapter(slot, true, "NAT", "", "", "", true, "Deny", List.copyOf(work)))));
-        work.addListener((javafx.collections.ListChangeListener<PortForward>) c -> check.run());
-        check.run();
-
-        ToolBar bar = new ToolBar(add, copy, edit, new Spacer(), remove);
-        bar.getStyleClass().add("settings-toolbar");
-        Label hint = muted("An empty host IP listens on every host address; an empty guest IP forwards to the "
-                           + "address the guest gets from NAT.");
-        hint.setWrapText(true);
-        VBox box = new VBox(8, bar, table, hint, problems);
-        VBox.setVgrow(table, Priority.ALWAYS);
-        /* Wide enough for every header; the table's own width does not size a dialog. */
-        box.setMinWidth(700);
-        d.getDialogPane().setContent(box);
+        d.getDialogPane().setContent(PortForwardEditor.editor(
+                work, () -> d.getDialogPane().getScene().getWindow(),
+                list -> SettingsCheck.portForwardProblems(new Adapter(slot, true, "NAT", "", "", "", true, "Deny",
+                                                                      list)),
+                "An empty host IP listens on every host address; an empty guest IP forwards to the address the "
+                + "guest gets from NAT.", "Any", "The guest's NAT address"));
         d.getDialogPane().getButtonTypes().setAll(ButtonType.OK, ButtonType.CANCEL);
         d.setResizable(true);
         d.setResultConverter(b ->
@@ -1493,59 +1613,6 @@ final class SettingsDialog extends Dialog<MachineSettings>
             return b;
         });
         return d;
-    }
-
-    /** "Rule N", one past the highest N in use, as the Qt GUI names new rules. */
-    private static String newRuleName(List<PortForward> rules)
-    {
-        int max = 0;
-        for (PortForward r : rules)
-            if (r.name().matches("Rule \\d{1,9}"))
-                max = Math.max(max, Integer.parseInt(r.name().substring("Rule ".length())));
-        return "Rule " + (max + 1);
-    }
-
-    private static java.util.Optional<PortForward> editRule(Dialog<?> owner, PortForward r)
-    {
-        Dialog<PortForward> d = new Dialog<>();
-        d.initOwner(owner.getDialogPane().getScene().getWindow());
-        d.setTitle("Port Forwarding Rule");
-        TextField name = new TextField(r.name());
-        name.setPrefColumnCount(22);
-        ComboBox<String> protocol = new ComboBox<>(FXCollections.observableArrayList("TCP", "UDP"));
-        protocol.setValue(r.protocol());
-        TextField hostIp = new TextField(r.hostIp());
-        hostIp.setPromptText("Any");
-        TextField guestIp = new TextField(r.guestIp());
-        guestIp.setPromptText("The guest's NAT address");
-        TextField hostPort = new TextField(r.hostPort() == 0 ? "" : Integer.toString(r.hostPort()));
-        TextField guestPort = new TextField(r.guestPort() == 0 ? "" : Integer.toString(r.guestPort()));
-        hostPort.setPromptText("Such as 2222");
-        guestPort.setPromptText("Such as 22");
-        for (TextField t : List.of(hostPort, guestPort))
-            t.setPrefColumnCount(8);
-        GridPane g = form();
-        row(g, 0, "Name", name);
-        row(g, 1, "Protocol", protocol);
-        row(g, 2, "Host IP", hostIp);
-        row(g, 3, "Host port", hostPort);
-        row(g, 4, "Guest IP", guestIp);
-        row(g, 5, "Guest port", guestPort);
-        d.getDialogPane().setContent(g);
-        ButtonType ok = new ButtonType("OK", ButtonBar.ButtonData.OK_DONE);
-        d.getDialogPane().getButtonTypes().setAll(ok, ButtonType.CANCEL);
-        /* Ports that are not numbers become 0, which the check reports. */
-        d.setResultConverter(b -> b == ok ? new PortForward(name.getText().strip(), protocol.getValue(),
-                                                            hostIp.getText().strip(), port(hostPort.getText()),
-                                                            guestIp.getText().strip(), port(guestPort.getText()))
-                                          : null);
-        return d.showAndWait();
-    }
-
-    private static int port(String text)
-    {
-        long n = number(text, 10);
-        return n < 0 || n > Integer.MAX_VALUE ? 0 : (int) n;
     }
 
     /** Offers the names that fit the attachment type; keeps current when it still fits. */
@@ -1559,17 +1626,21 @@ final class SettingsDialog extends Dialog<MachineSettings>
             case "Internal" -> options.internalNetworks();
             case "NATNetwork" -> options.natNetworks();
             case "HostOnlyNetwork" -> options.hostOnlyNetworks();
+            case "Generic" -> options.genericDrivers();
             default -> List.of();
         };
         label.setText(switch (kind == null ? "" : kind)
         {
             case "Bridged", "HostOnly" -> "Interface";
             case "Internal", "NATNetwork", "HostOnlyNetwork" -> "Network";
+            case "Generic" -> "Driver";
             default -> "Name";
         });
         boolean needsName = !names.isEmpty() || "Internal".equals(kind) || "Bridged".equals(kind)
-                            || "HostOnly".equals(kind) || "NATNetwork".equals(kind) || "HostOnlyNetwork".equals(kind);
-        combo.setEditable("Internal".equals(kind));
+                            || "HostOnly".equals(kind) || "NATNetwork".equals(kind) || "HostOnlyNetwork".equals(kind)
+                            || "Generic".equals(kind);
+        /* Like the Qt GUI, a driver VirtualBox does not list can be typed: an extension pack may add one. */
+        combo.setEditable("Internal".equals(kind) || "Generic".equals(kind));
         combo.getItems().setAll(names);
         String value = current != null && !current.isEmpty() ? current
                        : "Internal".equals(kind) ? (names.isEmpty() ? "intnet" : names.get(0))
@@ -1748,6 +1819,11 @@ final class SettingsDialog extends Dialog<MachineSettings>
         for (TextField t : List.of(vendor, product, revision, port))
             t.setTooltip(hexHint);
         ComboBox<String> remote = choice(List.of("", "yes", "no"), REMOTE, f.remote());
+        TextField masked = new TextField(SettingsCheck.formatMask(f.maskedInterfaces()));
+        masked.setPromptText("None");
+        masked.setTooltip(new Tooltip("Interfaces of the device the guest does not get, one bit each: 0x1 is "
+                                      + "interface 0, 0x6 interfaces 1 and 2. VBoxManage calls these masked "
+                                      + "interfaces"));
         GridPane g = form();
         row(g, 0, "Name", filterName);
         row(g, 1, "Vendor ID", vendor);
@@ -1758,16 +1834,29 @@ final class SettingsDialog extends Dialog<MachineSettings>
         row(g, 6, "Serial number", serial);
         row(g, 7, "Port", port);
         row(g, 8, "Remote", remote);
-        d.getDialogPane().setContent(g);
+        row(g, 9, "Hidden interfaces", masked);
+        Label maskProblem = new Label("Hidden interfaces: a hexadecimal number of up to 8 digits, such as 0x6.",
+                                      Icons.of(Material2OutlinedMZ.WARNING));
+        maskProblem.getStyleClass().add(Styles.DANGER);
+        maskProblem.setWrapText(true);
+        javafx.beans.binding.BooleanBinding badMask = javafx.beans.binding.Bindings.createBooleanBinding(
+                () -> SettingsCheck.parseMask(masked.getText()) < 0, masked.textProperty());
+        maskProblem.visibleProperty().bind(badMask);
+        maskProblem.managedProperty().bind(badMask);
+        /* The dialog keeps its first size otherwise, and the line would push OK out of it. */
+        badMask.addListener((o, was, now) -> Platform.runLater(
+                () -> d.getDialogPane().getScene().getWindow().sizeToScene()));
+        d.getDialogPane().setContent(new VBox(12, g, maskProblem));
         ButtonType ok = new ButtonType("OK", ButtonBar.ButtonData.OK_DONE);
         d.getDialogPane().getButtonTypes().setAll(ok, ButtonType.CANCEL);
-        d.getDialogPane().lookupButton(ok).disableProperty().bind(filterName.textProperty().isEmpty());
+        d.getDialogPane().lookupButton(ok).disableProperty().bind(filterName.textProperty().isEmpty().or(badMask));
         d.setResultConverter(b -> b == ok ? new UsbFilter(filterName.getText().strip(), f.active(),
                                                           vendor.getText().strip(), product.getText().strip(),
                                                           revision.getText().strip(),
                                                           manufacturer.getText().strip(),
                                                           productName.getText().strip(), serial.getText().strip(),
-                                                          port.getText().strip(), remote.getValue())
+                                                          port.getText().strip(), remote.getValue(),
+                                                          SettingsCheck.parseMask(masked.getText()))
                                           : null);
         return d.showAndWait();
     }
@@ -2266,7 +2355,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
             /* Main mounts and unmounts media on a running machine too, but not with a saved state. */
             choose.setDisable(!(full() || running()));
             eject.setDisable(a.mediumLocation().isEmpty() || !(full() || running()));
-            choose.setOnAction(e -> pickMedium(a.type(), m -> replace(d, a.withMedium(m.location(), m.name()))));
+            choose.setOnAction(e -> pickMedium(a.type(), m -> replace(d, a.withMedium(m.location(), m.name(),
+                                                                                      m.hostDrive()))));
             eject.setOnAction(e -> replace(d, a.withMedium("", "")));
             row(g, r++, "", new HBox(6, choose, eject));
         }
@@ -2302,6 +2392,18 @@ final class SettingsDialog extends Dialog<MachineSettings>
             if (live.isDisabled())
                 live.setTooltip(new Tooltip("Insert a disc first: VirtualBox keeps this only for a drive with a disc"));
             row(g, r++, "", live);
+            /* As in the Qt GUI: only for a drive of the host, and only while powered off. */
+            if (a.hostDrive())
+            {
+                CheckBox passthrough = new CheckBox("Passthrough");
+                passthrough.setTooltip(new Tooltip("The guest talks to the host's drive directly, so it can write "
+                                                   + "discs and play protected ones"));
+                passthrough.setSelected(a.passthrough());
+                passthrough.setDisable(!full());
+                passthrough.selectedProperty().addListener((o, was, now) ->
+                        Platform.runLater(() -> replace(d, a.withPassthrough(now))));
+                row(g, r++, "", passthrough);
+            }
         }
         if (canHotPlug(d.controller(), a.type()))
             row(g, r++, "", hotPlug);
@@ -2823,6 +2925,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
         List<String> kinds = new ArrayList<>(PICKABLE);
         if (!options.hostOnlyNetworks().isEmpty())
             kinds.add("HostOnlyNetwork");
+        kinds.add("Generic");
         return choice(kinds, SettingLabels.ATTACH, current);
     }
 

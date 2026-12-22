@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.SettingsOptions;
+import org.vboxfx.api.WindowSettings;
 
 /**
  * Checks settings before they are sent to VBoxSVC, so the dialog can say what
@@ -104,6 +105,7 @@ public final class SettingsCheck
                     case "Internal" -> out.add(where + "name the internal network.");
                     case "NATNetwork" -> out.add(where + "choose a NAT network.");
                     case "HostOnlyNetwork" -> out.add(where + "choose a host-only network.");
+                    case "Generic" -> out.add(where + "choose or name the generic driver.");
                     default -> { /* No name needed. */ }
                 }
             String mac = n.mac();
@@ -130,6 +132,7 @@ public final class SettingsCheck
         out.addAll(serialPortProblems(s.serialPorts()));
         out.addAll(remoteDisplayProblems(s.remoteDisplay()));
         out.addAll(recordingProblems(s.recording()));
+        out.addAll(windowProblems(s.window()));
         return out;
     }
 
@@ -185,6 +188,25 @@ public final class SettingsCheck
         if (t.matches("(0[xX])?[0-9a-fA-F]+"))
             return new BigInteger(t.replaceFirst("^0[xX]", ""), 16).compareTo(BigInteger.valueOf(0xFFFF)) <= 0;
         return USB_EXPRESSION.matcher(t).matches();
+    }
+
+    /**
+     * The window's close settings, as the Qt close dialog (UIVMCloseDialog)
+     * uses them: it is empty, and closing the window does nothing, unless it
+     * offers Save State or Power Off (Detach is only there for a detachable
+     * window, Shut Down only while the guest listens); and a default action
+     * it does not offer is ignored, so the window would ask after all.
+     */
+    public static List<String> windowProblems(WindowSettings w)
+    {
+        List<String> out = new ArrayList<>();
+        if (!w.isCloseOffered("SaveState") && !w.isCloseOffered("PowerOff"))
+            out.add("User Interface: the close dialog must offer to save the state or power off, or closing the "
+                    + "window does nothing.");
+        if (!w.defaultCloseAction().isEmpty() && !w.isCloseOffered(w.defaultCloseAction()))
+            out.add("User Interface: closing the window cannot default to an action the close dialog does not "
+                    + "offer.");
+        return out;
     }
 
     /**
@@ -326,6 +348,10 @@ public final class SettingsCheck
                 }
         if (r.authTimeoutMs() < 0)
             out.add("Display, Remote Display: the authentication timeout cannot be negative.");
+        if (r.address().strip().contains(" ") || r.address().strip().contains(","))
+            out.add("Display, Remote Display: the address must be one host address or name.");
+        if (r.videoChannel() && (r.videoQuality() < 10 || r.videoQuality() > 100))
+            out.add("Display, Remote Display: the video quality must be between 10 and 100.");
         return out;
     }
 
@@ -351,6 +377,8 @@ public final class SettingsCheck
             if (r.videoKbps() < 32 || r.videoKbps() > 2048)
                 out.add(where + "the bitrate must be between 32 and 2048 kbps.");
         }
+        if (r.maxSeconds() < 0 || r.maxMb() < 0)
+            out.add(where + "the limits cannot be negative.");
         return out;
     }
 
@@ -429,6 +457,10 @@ public final class SettingsCheck
 
         if (!before.usbController().equals(after.usbController()))
             out.add("USB: the controller " + only("powered off"));
+        if (!passthroughs(before.storage()).equals(passthroughs(after.storage())))
+            out.add("Storage: passthrough " + only("powered off"));
+        if (before.encryption().changedBy(after.encryption()))
+            out.add("General: disk encryption " + only("powered off"));
 
         if (!running && !before.sharedFolders().equals(after.sharedFolders()))
             out.add("Shared Folders: these " + only("powered off or running"));
@@ -510,6 +542,118 @@ public final class SettingsCheck
                                                                                  a.newDiskBytes()))
                                        .toList()));
         return out;
+    }
+
+    /** The optical drives that pass the host's drive through, by controller and slot. */
+    private static Set<String> passthroughs(List<MachineSettings.Controller> storage)
+    {
+        Set<String> out = new HashSet<>();
+        for (MachineSettings.Controller c : storage)
+            for (MachineSettings.Attachment a : c.attachments())
+                if (a.passthrough())
+                    out.add(c.name() + "@" + a.port() + "." + a.device());
+        return out;
+    }
+
+    /**
+     * Problems with changing the disk encryption from before to after, as
+     * the Qt GUI checks them. confirmation is the new password typed again;
+     * storage is the machine's storage as it will be (what is encrypted).
+     */
+    public static List<String> encryptionProblems(MachineSettings.DiskEncryption before,
+                                                  MachineSettings.DiskEncryption after, String confirmation,
+                                                  List<MachineSettings.Controller> storage)
+    {
+        List<String> out = new ArrayList<>();
+        if (!before.changedBy(after))
+            return out;
+        String where = "General, Disk Encryption: ";
+        if (after.enabled() && !before.enabled())
+        {
+            if (after.cipher().isEmpty())
+                out.add(where + "choose a cipher.");
+            if (after.newPassword().isEmpty())
+                out.add(where + "enter the password to encrypt the disks with.");
+            if (storage.stream().flatMap(c -> c.attachments().stream()).noneMatch(a -> a.type().equals("HardDisk")))
+                out.add(where + "the machine has no hard disk to encrypt.");
+        }
+        if (!after.newPassword().equals(confirmation))
+            out.add(where + "the two new passwords are not the same.");
+        if (before.enabled())
+            for (String id : before.passwordIds())
+                if (after.currentPasswords().getOrDefault(id, "").isEmpty())
+                    out.add(where + "enter the current password" + (before.passwordIds().size() > 1
+                                                                     ? " \"" + id + "\"." : "."));
+        return out;
+    }
+
+    /**
+     * A generic network driver's settings written one to a line as
+     * name=value; blank lines are left out. Lines without a name are left
+     * out too: propertyProblems names them.
+     */
+    public static Map<String, String> parseProperties(String text)
+    {
+        Map<String, String> out = new java.util.TreeMap<>();
+        for (String line : text.split("\\R"))
+        {
+            int eq = line.indexOf('=');
+            if (eq > 0 && !line.substring(0, eq).isBlank())
+                out.put(line.substring(0, eq).strip(), line.substring(eq + 1).strip());
+        }
+        return out;
+    }
+
+    /** The properties one to a line, by name, as parseProperties reads them. */
+    public static String formatProperties(Map<String, String> properties)
+    {
+        StringBuilder b = new StringBuilder();
+        new java.util.TreeMap<>(properties).forEach((k, v) -> b.append(k).append('=').append(v).append('\n'));
+        return b.toString();
+    }
+
+    /** What is wrong with the lines of a generic driver's settings, starting with where. */
+    public static List<String> propertyProblems(String where, String text)
+    {
+        List<String> out = new ArrayList<>();
+        Set<String> names = new HashSet<>();
+        String[] lines = text.split("\\R");
+        for (int i = 0; i < lines.length; i++)
+        {
+            String line = lines[i];
+            if (line.isBlank())
+                continue;
+            int eq = line.indexOf('=');
+            if (eq <= 0 || line.substring(0, eq).isBlank())
+                out.add(where + "line " + (i + 1) + " needs the form name=value.");
+            else if (!names.add(line.substring(0, eq).strip()))
+                out.add(where + "\"" + line.substring(0, eq).strip() + "\" is set twice.");
+            else if (line.substring(eq + 1).isBlank())
+                out.add(where + "\"" + line.substring(0, eq).strip() + "\" needs a value.");
+        }
+        return out;
+    }
+
+    /**
+     * A USB filter's masked interfaces as typed: hexadecimal (0x optional),
+     * at most 32 bits; "" is 0. -1 if it is not that.
+     */
+    public static long parseMask(String text)
+    {
+        String t = text.strip();
+        if (t.startsWith("0x") || t.startsWith("0X"))
+            t = t.substring(2);
+        if (text.isBlank())
+            return 0;
+        if (!t.matches("[0-9A-Fa-f]{1,8}"))
+            return -1;
+        return Long.parseLong(t, 16);
+    }
+
+    /** A mask as parseMask reads it: "" for 0. */
+    public static String formatMask(long mask)
+    {
+        return mask == 0 ? "" : String.format("0x%X", mask);
     }
 
     /** Each optical and floppy drive's medium, by controller and slot. */

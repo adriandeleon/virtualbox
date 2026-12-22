@@ -29,8 +29,10 @@ public final class Shortcuts
     /**
      * @param scope    the window or page the shortcut works in, "" for the whole window
      * @param defaults the keys while nothing is stored, "" for none
+     * @param standard Qt's second, fixed keys (the platform's standard ones, such as F5 for
+     *                 Refresh), which work as well whatever is stored; "" for none
      */
-    public record Action(String id, String scope, String label, String defaults)
+    public record Action(String id, String scope, String label, String defaults, String standard)
     {
         /** "Clone…", or "Media Manager: Copy…". */
         public String fullName()
@@ -140,7 +142,8 @@ public final class Shortcuts
                     continue;
                 if (!(f[2].equals("any") || f[2].equals(name) || (f[2].equals("!mac") && host != HostKey.Host.MAC)))
                     continue;
-                out.add(new Action(f[1], f[3], f[6], f[4].isEmpty() ? f[5] : f[4]));
+                /* Qt's default is the standard keys where it has none of its own (UIShortcutPool). */
+                out.add(new Action(f[1], f[3], f[6], f[4].isEmpty() ? f[5] : f[4], f[4].isEmpty() ? "" : f[5]));
             }
         }
         catch (IOException e)

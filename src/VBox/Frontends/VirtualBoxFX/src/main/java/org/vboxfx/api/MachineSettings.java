@@ -1,6 +1,7 @@
 package org.vboxfx.api;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * A machine's editable settings as plain values. Enum-typed settings are kept
@@ -12,8 +13,20 @@ public record MachineSettings(General general, SystemSettings system, Display di
                               Audio audio, List<Adapter> network, String usbController,
                               List<SharedFolder> sharedFolders, List<UsbFilter> usbFilters,
                               List<SerialPort> serialPorts, RemoteDisplay remoteDisplay, Recording recording,
-                              WindowSettings window, List<BandwidthGroup> bandwidthGroups)
+                              WindowSettings window, List<BandwidthGroup> bandwidthGroups,
+                              DiskEncryption encryption)
 {
+    /** With the disks not encrypted. */
+    public MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
+                           Audio audio, List<Adapter> network, String usbController,
+                           List<SharedFolder> sharedFolders, List<UsbFilter> usbFilters,
+                           List<SerialPort> serialPorts, RemoteDisplay remoteDisplay, Recording recording,
+                           WindowSettings window, List<BandwidthGroup> bandwidthGroups)
+    {
+        this(general, system, display, storage, audio, network, usbController, sharedFolders, usbFilters, serialPorts,
+             remoteDisplay, recording, window, bandwidthGroups, DiskEncryption.NONE);
+    }
+
     /** Without bandwidth groups. */
     public MachineSettings(General general, SystemSettings system, Display display, List<Controller> storage,
                            Audio audio, List<Adapter> network, String usbController,
@@ -49,57 +62,68 @@ public record MachineSettings(General general, SystemSettings system, Display di
     public MachineSettings withGeneral(General g)
     {
         return new MachineSettings(g, system, display, storage, audio, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, window, bandwidthGroups);
+                                   usbFilters, serialPorts, remoteDisplay, recording, window,
+                                   bandwidthGroups, encryption);
     }
 
     public MachineSettings withSystem(SystemSettings s)
     {
         return new MachineSettings(general, s, display, storage, audio, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, window, bandwidthGroups);
+                                   usbFilters, serialPorts, remoteDisplay, recording, window,
+                                   bandwidthGroups, encryption);
     }
 
     public MachineSettings withDisplay(Display d)
     {
         return new MachineSettings(general, system, d, storage, audio, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, window, bandwidthGroups);
+                                   usbFilters, serialPorts, remoteDisplay, recording, window,
+                                   bandwidthGroups, encryption);
     }
 
     public MachineSettings withStorage(List<Controller> s)
     {
         return new MachineSettings(general, system, display, List.copyOf(s), audio, network, usbController,
                                    sharedFolders, usbFilters, serialPorts, remoteDisplay, recording, window,
-                                   bandwidthGroups);
+                                   bandwidthGroups, encryption);
     }
 
     public MachineSettings withAudio(Audio a)
     {
         return new MachineSettings(general, system, display, storage, a, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, window, bandwidthGroups);
+                                   usbFilters, serialPorts, remoteDisplay, recording, window,
+                                   bandwidthGroups, encryption);
     }
 
     public MachineSettings withNetwork(List<Adapter> n)
     {
         return new MachineSettings(general, system, display, storage, audio, List.copyOf(n), usbController,
                                    sharedFolders, usbFilters, serialPorts, remoteDisplay, recording, window,
-                                   bandwidthGroups);
+                                   bandwidthGroups, encryption);
     }
 
     public MachineSettings withUsbController(String usb)
     {
         return new MachineSettings(general, system, display, storage, audio, network, usb, sharedFolders, usbFilters,
-                                   serialPorts, remoteDisplay, recording, window, bandwidthGroups);
+                                   serialPorts, remoteDisplay, recording, window, bandwidthGroups, encryption);
     }
 
     public MachineSettings withWindow(WindowSettings w)
     {
         return new MachineSettings(general, system, display, storage, audio, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, w, bandwidthGroups);
+                                   usbFilters, serialPorts, remoteDisplay, recording, w, bandwidthGroups, encryption);
     }
 
     public MachineSettings withBandwidthGroups(List<BandwidthGroup> groups)
     {
         return new MachineSettings(general, system, display, storage, audio, network, usbController, sharedFolders,
-                                   usbFilters, serialPorts, remoteDisplay, recording, window, List.copyOf(groups));
+                                   usbFilters, serialPorts, remoteDisplay, recording, window,
+                                   List.copyOf(groups), encryption);
+    }
+
+    public MachineSettings withEncryption(DiskEncryption e)
+    {
+        return new MachineSettings(general, system, display, storage, audio, network, usbController, sharedFolders,
+                                   usbFilters, serialPorts, remoteDisplay, recording, window, bandwidthGroups, e);
     }
 
     /**
@@ -262,11 +286,23 @@ public record MachineSettings(General general, SystemSettings system, Display di
      *                      format its file extension names (VDI, VMDK, VHD)
      * @param newDiskFixed  that new disk takes its full size at once
      * @param bandwidthGroup the hard disk's bandwidth group, "" for none
+     * @param hostDrive     the medium is a drive of the host, not an image
+     * @param passthrough   the guest talks to a host drive in this optical
+     *                      drive directly, so it can write discs
      */
     public record Attachment(int port, int device, String type, String mediumLocation, String mediumName,
                              boolean nonRotational, boolean hotPluggable, boolean tempEject, long newDiskBytes,
-                             boolean newDiskFixed, String bandwidthGroup)
+                             boolean newDiskFixed, String bandwidthGroup, boolean hostDrive, boolean passthrough)
     {
+        /** An image, or a host drive without passthrough. */
+        public Attachment(int port, int device, String type, String mediumLocation, String mediumName,
+                          boolean nonRotational, boolean hotPluggable, boolean tempEject, long newDiskBytes,
+                          boolean newDiskFixed, String bandwidthGroup)
+        {
+            this(port, device, type, mediumLocation, mediumName, nonRotational, hotPluggable, tempEject,
+                 newDiskBytes, newDiskFixed, bandwidthGroup, false, false);
+        }
+
         /** Without a bandwidth group; a new disk is dynamically allocated. */
         public Attachment(int port, int device, String type, String mediumLocation, String mediumName,
                           boolean nonRotational, boolean hotPluggable, boolean tempEject, long newDiskBytes)
@@ -294,25 +330,41 @@ public record MachineSettings(General general, SystemSettings system, Display di
         public Attachment withSlot(int newPort, int newDevice)
         {
             return new Attachment(newPort, newDevice, type, mediumLocation, mediumName, nonRotational, hotPluggable,
-                                  tempEject, newDiskBytes, newDiskFixed, bandwidthGroup);
+                                  tempEject, newDiskBytes, newDiskFixed, bandwidthGroup, hostDrive, passthrough);
         }
 
+        /** Another image in the device, or none. */
         public Attachment withMedium(String location, String name)
         {
+            return withMedium(location, name, false);
+        }
+
+        /**
+         * Another medium in the device. Passthrough stays as it is: Main keeps
+         * it with the drive whatever is in it, and uses it only for a host drive.
+         */
+        public Attachment withMedium(String location, String name, boolean isHostDrive)
+        {
             return new Attachment(port, device, type, location, name, nonRotational, hotPluggable, tempEject, 0,
-                                  false, bandwidthGroup);
+                                  false, bandwidthGroup, isHostDrive, passthrough);
         }
 
         public Attachment withFlags(boolean ssd, boolean hotPlug, boolean liveCd)
         {
             return new Attachment(port, device, type, mediumLocation, mediumName, ssd, hotPlug, liveCd, newDiskBytes,
-                                  newDiskFixed, bandwidthGroup);
+                                  newDiskFixed, bandwidthGroup, hostDrive, passthrough);
         }
 
         public Attachment withBandwidthGroup(String group)
         {
             return new Attachment(port, device, type, mediumLocation, mediumName, nonRotational, hotPluggable,
-                                  tempEject, newDiskBytes, newDiskFixed, group);
+                                  tempEject, newDiskBytes, newDiskFixed, group, hostDrive, passthrough);
+        }
+
+        public Attachment withPassthrough(boolean on)
+        {
+            return new Attachment(port, device, type, mediumLocation, mediumName, nonRotational, hotPluggable,
+                                  tempEject, newDiskBytes, newDiskFixed, bandwidthGroup, hostDrive, on);
         }
     }
 
@@ -345,12 +397,30 @@ public record MachineSettings(General general, SystemSettings system, Display di
      * A network adapter. promiscuous is a NetworkAdapterPromiscModePolicy
      * name (Deny, AllowNetwork, AllowAll). portForwards are its NAT engine's
      * rules, kept whatever the attachment, as Main keeps them.
-     * bandwidthGroup is the adapter's bandwidth group, "" for none.
+     * bandwidthGroup is the adapter's bandwidth group, "" for none. For the
+     * Generic attachment networkName is the driver (such as UDPTunnel);
+     * genericProperties are that driver's settings, kept whatever the
+     * attachment, as Main keeps them.
      */
     public record Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
                           String mac, boolean cableConnected, String promiscuous, List<PortForward> portForwards,
-                          String bandwidthGroup)
+                          String bandwidthGroup, Map<String, String> genericProperties)
     {
+        public Adapter
+        {
+            portForwards = List.copyOf(portForwards);
+            genericProperties = Map.copyOf(genericProperties);
+        }
+
+        /** Without generic driver settings. */
+        public Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
+                       String mac, boolean cableConnected, String promiscuous, List<PortForward> portForwards,
+                       String bandwidthGroup)
+        {
+            this(slot, enabled, attachment, networkName, adapterType, mac, cableConnected, promiscuous, portForwards,
+                 bandwidthGroup, Map.of());
+        }
+
         /** Without a bandwidth group. */
         public Adapter(long slot, boolean enabled, String attachment, String networkName, String adapterType,
                        String mac, boolean cableConnected, String promiscuous, List<PortForward> portForwards)
@@ -369,7 +439,7 @@ public record MachineSettings(General general, SystemSettings system, Display di
         public Adapter withAttachment(String newAttachment, String newNetworkName)
         {
             return new Adapter(slot, enabled, newAttachment, newNetworkName, adapterType, mac, cableConnected,
-                               promiscuous, portForwards, bandwidthGroup);
+                               promiscuous, portForwards, bandwidthGroup, genericProperties);
         }
     }
 
@@ -400,10 +470,21 @@ public record MachineSettings(General general, SystemSettings system, Display di
      * A USB device filter, in the order Main tries them. The ID fields and
      * port take Main's filter expressions (hex values and ranges, e.g.
      * "046d" or "0-ff,1a2b"); empty matches anything. remote is "" (any),
-     * "yes" or "no".
+     * "yes" or "no". maskedInterfaces has a bit set for each interface
+     * number of a matching device that the guest is not given (bit 0 for
+     * interface 0); 0 gives it all.
      */
     public record UsbFilter(String name, boolean active, String vendorId, String productId, String revision,
-                            String manufacturer, String product, String serialNumber, String port, String remote) {}
+                            String manufacturer, String product, String serialNumber, String port, String remote,
+                            long maskedInterfaces)
+    {
+        /** A filter that gives the guest every interface. */
+        public UsbFilter(String name, boolean active, String vendorId, String productId, String revision,
+                         String manufacturer, String product, String serialNumber, String port, String remote)
+        {
+            this(name, active, vendorId, productId, revision, manufacturer, product, serialNumber, port, remote, 0);
+        }
+    }
 
     /**
      * Serial port slot (0 is COM1's place). hostMode is a PortMode name
@@ -423,30 +504,118 @@ public record MachineSettings(General general, SystemSettings system, Display di
         }
     }
 
-    /** The remote display (VRDE) server. ports is Main's "TCP/Ports" (e.g. "3389" or "5000-5010,5050"). */
+    /**
+     * The remote display (VRDE) server and the properties its server takes:
+     * ports is "TCP/Ports" (e.g. "3389" or "5000-5010,5050"), address
+     * "TCP/Address" ("" listens on every host address), securityMethod
+     * "Security/Method" (TLS, RDP or NEGOTIATE; TLS when unset, as Main
+     * then sets it), and videoChannel and videoQuality (10 to 100) the
+     * "VideoChannel/" ones, which send video in the guest as compressed
+     * frames.
+     */
     public record RemoteDisplay(boolean enabled, String ports, String authType, long authTimeoutMs,
-                                boolean multipleConnections)
+                                boolean multipleConnections, String securityMethod, String address,
+                                boolean videoChannel, long videoQuality)
     {
         /** Off, with Main's defaults. */
         public static final RemoteDisplay OFF = new RemoteDisplay(false, "3389", "Null", 5000, false);
+
+        /** With Main's defaults for the other properties. */
+        public RemoteDisplay(boolean enabled, String ports, String authType, long authTimeoutMs,
+                             boolean multipleConnections)
+        {
+            this(enabled, ports, authType, authTimeoutMs, multipleConnections, "TLS", "", false, 75);
+        }
     }
 
     /**
      * Recording of the machine's screens to a WebM file. Like the Qt GUI,
      * every screen shares the file, size, rate and features; screens says
-     * which monitors are recorded.
+     * which monitors are recorded. audioProfile is the Qt GUI's audio
+     * quality: "low" (8 kHz mono), "med" (22.05 kHz stereo) or "high"
+     * (48 kHz stereo). Recording stops after maxSeconds or once the file has
+     * maxMb megabytes; 0 is no limit. scaling is how a screen of another
+     * size fits the frame (RecordingVideoScalingMode): "None" crops or
+     * centres it; NearestNeighbor, Bilinear and Bicubic scale it.
      */
     public record Recording(boolean enabled, boolean video, boolean audio, String file, long width, long height,
-                            long fps, long videoKbps, List<Boolean> screens)
+                            long fps, long videoKbps, List<Boolean> screens, String audioProfile, long maxSeconds,
+                            long maxMb, String scaling)
     {
         /** Off, with Main's defaults for one monitor. */
         public static final Recording OFF = new Recording(false, true, false, "", 1024, 768, 25, 512,
                                                           List.of(true));
 
+        public Recording
+        {
+            screens = List.copyOf(screens);
+        }
+
+        /** Medium audio quality and no limits. */
+        public Recording(boolean enabled, boolean video, boolean audio, String file, long width, long height,
+                         long fps, long videoKbps, List<Boolean> screens)
+        {
+            this(enabled, video, audio, file, width, height, fps, videoKbps, screens, "med", 0, 0);
+        }
+
+        /** No scaling. */
+        public Recording(boolean enabled, boolean video, boolean audio, String file, long width, long height,
+                         long fps, long videoKbps, List<Boolean> screens, String audioProfile, long maxSeconds,
+                         long maxMb)
+        {
+            this(enabled, video, audio, file, width, height, fps, videoKbps, screens, audioProfile, maxSeconds, maxMb,
+                 "None");
+        }
+
         /** The same options, on or off. */
         public Recording withEnabled(boolean on)
         {
-            return new Recording(on, video, audio, file, width, height, fps, videoKbps, screens);
+            return new Recording(on, video, audio, file, width, height, fps, videoKbps, screens, audioProfile,
+                                 maxSeconds, maxMb, scaling);
+        }
+    }
+
+    /**
+     * Encryption of the machine's hard disks, as the Qt GUI's Disk
+     * Encryption tab: on when any of them is encrypted. cipher is Main's
+     * name (one of CIPHERS), "" when the disks differ. passwordIds are the
+     * ids of the passwords the encrypted disks take (the Qt GUI names them
+     * after the machine). For a change, newPassword is the password to
+     * encrypt with ("" keeps each disk's own) and currentPasswords has the
+     * password for each of passwordIds, which Main needs to read the disks;
+     * both are empty when read. toString leaves the passwords out.
+     */
+    public record DiskEncryption(boolean enabled, String cipher, List<String> passwordIds, String newPassword,
+                                 Map<String, String> currentPasswords)
+    {
+        /** No disk encrypted. */
+        public static final DiskEncryption NONE = new DiskEncryption(false, "", List.of(), "", Map.of());
+        /** The ciphers Main encrypts disks with, the default first. */
+        public static final List<String> CIPHERS = List.of("AES-XTS256-PLAIN64", "AES-XTS128-PLAIN64");
+
+        public DiskEncryption
+        {
+            passwordIds = List.copyOf(passwordIds);
+            currentPasswords = Map.copyOf(currentPasswords);
+        }
+
+        /**
+         * Whether to has the disks encrypted otherwise than this: switched on
+         * or off, with another cipher ("" keeps each disk's) or a new password.
+         */
+        public boolean changedBy(DiskEncryption to)
+        {
+            if (enabled != to.enabled)
+                return true;
+            return to.enabled && (!to.cipher.isEmpty() && !to.cipher.equals(cipher) || !to.newPassword.isEmpty());
+        }
+
+        @Override
+        public String toString()
+        {
+            return "DiskEncryption[enabled=" + enabled + ", cipher=" + cipher + ", passwordIds=" + passwordIds
+                   + ", newPassword=" + (newPassword.isEmpty() ? "none" : "set") + ", currentPasswords="
+                   + currentPasswords.keySet() + "]";
         }
     }
 }

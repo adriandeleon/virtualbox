@@ -86,14 +86,19 @@ import org.vboxfx.api.SnapshotInfo;
 import org.vboxfx.api.VBoxApiException;
 import org.vboxfx.api.VBoxClient;
 import org.vboxfx.api.VmEvent;
+import org.vboxfx.api.UpdateCheck;
 import org.vboxfx.api.VmState;
 import org.vboxfx.api.WindowSettings;
 import org.vboxfx.model.ActivityColumn;
 import org.vboxfx.model.FolderCommand;
+import org.vboxfx.model.FileKind;
 import org.vboxfx.model.DetailsLayout;
+import org.vboxfx.model.DesktopShortcut;
 import org.vboxfx.model.GroupDefinitions;
 import org.vboxfx.model.GroupDefinitions.Child;
 import org.vboxfx.model.GroupMoves;
+import org.vboxfx.model.InstallProgress;
+import org.vboxfx.model.LogViewerOptions;
 import org.vboxfx.model.MachineAction;
 import org.vboxfx.model.Operation;
 import org.vboxfx.model.PreferencesCheck;
@@ -138,8 +143,13 @@ public final class ManagerView extends BorderPane
     private final Button refreshBtn = new Button();
     private final MenuButton toolsBtn = new MenuButton("Tools");
     private ToolsWindow tools;
+    /** Log windows by the ids of their machines, joined by commas. */
     private final Map<String, LogViewer> logViewers = new HashMap<>();
     private LogViewer serviceLog;
+    private LogViewer installLog;
+    /** The log windows' View options (GUI/LogViewerOptions), read once, saved when changed. */
+    private final ObjectProperty<LogViewerOptions> logOptions = new SimpleObjectProperty<>(LogViewerOptions.DEFAULT);
+    private CompletableFuture<Void> logOptionsRead;
     /** The Qt manager's shortcuts, by action ID; the menus and the log windows follow them. */
     private final ObjectProperty<Map<String, String>> shortcuts =
             new SimpleObjectProperty<>(Shortcuts.read(Shortcuts.Pool.MANAGER, ""));
@@ -207,6 +217,7 @@ public final class ManagerView extends BorderPane
                     p -> client.editSnapshot(vm.id(), s.id(), name, description));
             }
         });
+        PaneKeys.install(snapshots, shortcuts, snapshots.keyedButtons());
 
         details = new DetailsPane(() -> client, new DetailsPane.Actions()
         {
@@ -428,9 +439,14 @@ public final class ManagerView extends BorderPane
                 else
                 {
                     model.remove(r.machineId());
-                    LogViewer v = logViewers.remove(r.machineId());
-                    if (v != null)
-                        v.close();
+                    /* Also a window that shows it among other machines. */
+                    logViewers.entrySet().removeIf(w ->
+                    {
+                        boolean gone = List.of(w.getKey().split(",")).contains(r.machineId());
+                        if (gone)
+                            w.getValue().close();
+                        return gone;
+                    });
                 }
             }
             case VmEvent.DataChanged d -> refetch(d.machineId());
@@ -688,6 +704,79 @@ public final class ManagerView extends BorderPane
         return run("Adding " + new File(path).getName(), null, p -> client.addMachine(path)).thenAccept(this::showNew);
     }
 
+    /**
+     * Opens the files given on the command line or by a file manager, one
+     * after another, as the Qt manager does (see FileKind). Call it on the FX
+     * thread once connected.
+     */
+    public void openFiles(List<String> paths)
+    {
+        CompletableFuture<Void> previous = CompletableFuture.completedFuture(null);
+        for (String path : paths)
+            /* handle: a file that fails has said so and does not stop the next. */
+            previous = previous.handleAsync((v, t) -> openFile(new File(path).getAbsoluteFile()), Platform::runLater)
+                               .thenCompose(f -> f);
+    }
+
+    /** Completes when the file's questions are answered; what they started can go on. */
+    private CompletableFuture<Void> openFile(File file)
+    {
+        CompletableFuture<Void> done = CompletableFuture.completedFuture(null);
+        if (!file.isFile())
+        {
+            errorAlert("Could not open " + file.getName(),
+                       new IllegalArgumentException("There is no file " + file + ".")).showAndWait();
+            return done;
+        }
+        switch (FileKind.of(file.getName()))
+        {
+            case MACHINE -> openMachineFile(file);
+            case APPLIANCE -> { return importAppliance(file); }
+            case EXTENSION_PACK ->
+            {
+                return openTools(ToolsWindow.EXTENSION_PACKS)
+                        .thenComposeAsync(window -> window.extPacks().install(file.getPath()), Platform::runLater);
+            }
+            case ISO -> { return newVm(file.getPath()); }
+            case OTHER -> errorAlert("Could not open " + file.getName(), new IllegalArgumentException(
+                    "VirtualBoxFX opens machines (.vbox, .xml), appliances (.ova, .ovf), extension packs "
+                    + "(.vbox-extpack) and installer images (.iso).")).showAndWait();
+        }
+        return done;
+    }
+
+    /** A machine in the list is shown when it runs, else started; another is added. */
+    private void openMachineFile(File file)
+    {
+        VmItem vm = model.items().stream()
+                         .filter(i -> isSameFile(file, i.settingsFileProperty().get())).findFirst().orElse(null);
+        if (vm == null)
+        {
+            addMachine(file.getPath());
+            return;
+        }
+        tree.select(GroupDefinitions.itemDefinition(false, vm.id()));
+        if (canDo(MachineAction.SHOW, vm))
+            showWindow(vm);
+        else if (canDo(MachineAction.START, vm))
+            start(vm, "gui");
+        else
+            errorAlert("Could not start " + vm.nameProperty().get(), new IllegalStateException(
+                    "The machine cannot be started or shown in its present state.")).showAndWait();
+    }
+
+    private static boolean isSameFile(File file, String other)
+    {
+        try
+        {
+            return !other.isEmpty() && Files.isSameFile(file.toPath(), Path.of(other));
+        }
+        catch (java.io.IOException e)
+        {
+            return false; /* The other machine's file is gone or out of reach. */
+        }
+    }
+
     private void moveVm(VmItem vm)
     {
         client.defaultMachineFolder().thenAcceptAsync(f ->
@@ -742,11 +831,84 @@ public final class ManagerView extends BorderPane
         });
     }
 
+    /** Machine > Create Shortcut on Desktop, for each chosen machine; each says in Activity where it went. */
+    private void createShortcuts()
+    {
+        for (VmItem vm : tree.selectedMachines())
+        {
+            Operation op = operations.start("Creating a desktop shortcut for " + vm.nameProperty().get());
+            try
+            {
+                java.nio.file.Path file = writeShortcut(vm);
+                op.messageProperty().set("Created " + file + ".");
+                op.succeed();
+            }
+            catch (java.io.IOException | RuntimeException e)
+            {
+                op.fail(describe(e));
+                activityToggle.setSelected(true);
+            }
+        }
+    }
+
+    private static java.nio.file.Path writeShortcut(VmItem vm) throws java.io.IOException
+    {
+        java.nio.file.Path home = java.nio.file.Path.of(System.getProperty("user.home"));
+        java.nio.file.Path folder = DesktopShortcut.desktopFolder(System.getenv(), home, p ->
+        {
+            try
+            {
+                return java.nio.file.Files.readAllLines(p);
+            }
+            catch (java.io.IOException | RuntimeException e)
+            {
+                return null;
+            }
+        });
+        if (!java.nio.file.Files.isDirectory(folder))
+            throw new IllegalStateException("There is no desktop folder " + folder + ".");
+        String vboxHome = System.getProperty("vbox.home", "");
+        java.nio.file.Path runner = vboxHome.isEmpty() ? null
+                : DesktopShortcut.runner(java.nio.file.Path.of(vboxHome), java.nio.file.Files::isExecutable);
+        if (runner == null)
+            throw new IllegalStateException("VirtualBoxVM, which the shortcut would start, is not in " + vboxHome
+                                            + ".");
+        String name = vm.nameProperty().get();
+        java.nio.file.Path file = DesktopShortcut.target(folder, name, vm.id(), p ->
+        {
+            try
+            {
+                return java.nio.file.Files.isRegularFile(p) ? java.nio.file.Files.readString(p) : null;
+            }
+            catch (java.io.IOException | RuntimeException e)
+            {
+                /* Unreadable: not ours to overwrite. */
+                return "";
+            }
+        });
+        java.nio.file.Files.writeString(file, DesktopShortcut.entry(name, vm.id(), runner.toString()));
+        /* Desktops start an entry on the desktop only if it can be run, as Qt also sets. */
+        java.util.Set<java.nio.file.attribute.PosixFilePermission> perms =
+                new java.util.HashSet<>(java.nio.file.Files.getPosixFilePermissions(file));
+        perms.add(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE);
+        java.nio.file.Files.setPosixFilePermissions(file, perms);
+        return file;
+    }
+
     private void newVm()
     {
-        if (client == null)
-            return;
-        prepareNewVmDialog().thenAccept(dialog -> dialog.showAndWait().ifPresent(this::create))
+        if (client != null)
+            newVm("");
+    }
+
+    /** New VM, with an installer ISO filled in unless iso is "". Completes once the dialog is closed. */
+    private CompletableFuture<Void> newVm(String iso)
+    {
+        return prepareNewVmDialog().thenAccept(dialog ->
+                {
+                    dialog.setIso(iso);
+                    dialog.showAndWait().ifPresent(this::create);
+                })
                 .exceptionally(t ->
                 {
                     Platform.runLater(() -> showError("Could not read the guest OS types", t));
@@ -766,8 +928,55 @@ public final class ManagerView extends BorderPane
                     /* As the Qt manager does: an unattended installation starts at once. */
                     if (spec.unattended() != null)
                         run("Starting " + spec.name(), model.get(id),
-                            p -> client.start(id, spec.unattended().headless() ? "headless" : "gui", p));
+                            p -> client.start(id, spec.unattended().headless() ? "headless" : "gui", p))
+                                .thenRun(() -> Platform.runLater(() ->
+                                {
+                                    if (spec.unattended().installAdditions())
+                                        followInstallation(id, spec.name());
+                                }));
                 }, Platform::runLater));
+    }
+
+    /**
+     * An Activity entry for an unattended installation that ends when the
+     * Guest Additions start in the new system (see InstallProgress); it
+     * looks every 15 seconds until then, while this window is open.
+     */
+    private void followInstallation(String id, String name)
+    {
+        Operation op = operations.start("Installing the OS on " + name);
+        long started = System.currentTimeMillis();
+        op.messageProperty().set(InstallProgress.step(VmState.RUNNING, "", 0).message());
+        javafx.animation.Timeline poll = new javafx.animation.Timeline();
+        poll.getKeyFrames().add(new javafx.animation.KeyFrame(javafx.util.Duration.millis(InstallProgress.POLL_MS), e ->
+        {
+            VmItem vm = model.get(id);
+            if (client == null || vm == null)
+            {
+                poll.stop();
+                op.fail(InstallProgress.step(null, "", 0).message());
+                return;
+            }
+            client.additionsRunLevel(id).whenComplete((level, t) -> Platform.runLater(() ->
+            {
+                if (op.statusProperty().get() != Operation.Status.RUNNING)
+                    return;
+                VmItem now = model.get(id);
+                InstallProgress.Step s = InstallProgress.step(now == null ? null : now.stateProperty().get(),
+                                                              t == null ? level : "",
+                                                              System.currentTimeMillis() - started);
+                op.messageProperty().set(s.message());
+                if (!s.finished())
+                    return;
+                poll.stop();
+                if (s.failed())
+                    op.fail(s.message());
+                else
+                    op.succeed();
+            }));
+        }));
+        poll.setCycleCount(javafx.animation.Animation.INDEFINITE);
+        poll.play();
     }
 
     /* ------------------------------------------------------------------ */
@@ -852,10 +1061,15 @@ public final class ManagerView extends BorderPane
                 new javafx.stage.FileChooser.ExtensionFilter("Appliances (OVA, OVF)", "*.ova", "*.ovf"),
                 new javafx.stage.FileChooser.ExtensionFilter("All files", "*"));
         java.io.File file = chooser.showOpenDialog(getScene().getWindow());
-        if (file == null)
-            return;
+        if (file != null)
+            importAppliance(file);
+    }
+
+    /** Reads the appliance and asks what to import; completes once the dialog is closed. */
+    private CompletableFuture<Void> importAppliance(File file)
+    {
         String name = file.getName();
-        prepareImportDialog(file.getPath(), "Reading " + name).thenAccept(prepared ->
+        return prepareImportDialog(file.getPath(), "Reading " + name).thenAccept(prepared ->
         {
             /* As Qt: a signature Main cannot verify is shown first, and the user may stop there. */
             if (!ImportDialog.acceptSignature(getScene().getWindow(), prepared.certificate()))
@@ -974,14 +1188,25 @@ public final class ManagerView extends BorderPane
 
     /**
      * Saves the Settings dialog's changes in the Activity panel, then rereads
-     * the machine. access is what the dialog was opened with.
+     * the machine. access is what the dialog was opened with. A change of
+     * disk encryption follows as an operation of its own, once the rest is
+     * saved (so new disks are encrypted too): it rewrites every disk.
      */
     CompletableFuture<Void> saveSettings(VmItem vm, MachineSettings before, MachineSettings after,
                                          SettingsOptions.Access access)
     {
-        return run("Saving the settings of " + vm.nameProperty().get(), vm,
-                   p -> applySettings(vm, before, after, access, Set.of()))
-                .thenRun(() -> refetch(vm.id()));
+        String name = vm.nameProperty().get();
+        MachineSettings.DiskEncryption e0 = before.encryption(), e1 = after.encryption();
+        CompletableFuture<Void> saved = run("Saving the settings of " + name, vm,
+                                            p -> applySettings(vm, before, after, access, Set.of()));
+        if (!e0.changedBy(e1))
+            return saved.thenRun(() -> refetch(vm.id()));
+        String title = !e1.enabled() ? "Decrypting the disks of " + name
+                       : e0.enabled() ? "Encrypting the disks of " + name + " anew"
+                       : "Encrypting the disks of " + name;
+        return saved.thenComposeAsync(v -> run(title, vm, p -> client.changeEncryption(vm.id(), e0, e1, p)),
+                                      Platform::runLater)
+                    .whenComplete((v, t) -> refetch(vm.id()));
     }
 
     /** Saves the settings; asks whether to force each disc the guest has locked, as the Qt GUI does. */
@@ -1186,8 +1411,13 @@ public final class ManagerView extends BorderPane
         grid.setHgap(12);
         grid.setVgap(10);
         grid.setPadding(new Insets(12, 16, 4, 16));
-        grid.addRow(0, new Label("Name"), name);
-        grid.addRow(1, new Label("Description"), description);
+        Label nameLabel = new Label("Name");
+        Label descriptionLabel = new Label("Description");
+        /* The text area would otherwise take the labels' room and leave them as "...". */
+        for (Label l : List.of(nameLabel, descriptionLabel))
+            l.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        grid.addRow(0, nameLabel, name);
+        grid.addRow(1, descriptionLabel, description);
 
         Dialog<ButtonType> dialog = new Dialog<>();
         dialog.initOwner(getScene().getWindow());
@@ -1280,7 +1510,7 @@ public final class ManagerView extends BorderPane
     }
 
     /** The Qt scale factor editor's limit: 100% plus 100% per device pixel of the densest screen. */
-    private static int maxScale()
+    static int maxScale()
     {
         double dpr = javafx.stage.Screen.getScreens().stream().mapToDouble(javafx.stage.Screen::getOutputScaleX)
                                         .max().orElse(1);
@@ -1302,32 +1532,77 @@ public final class ManagerView extends BorderPane
     /* Logs                                                               */
     /* ------------------------------------------------------------------ */
 
-    private void withLogMachine(VmAction action)
+    /** The selected machines whose logs can be shown: all of them, if only accessible machines are selected. */
+    private List<VmItem> logMachines()
     {
-        VmItem vm = tree.selectedMachine();
-        if (vm != null && client != null && vm.accessibleProperty().get())
-            action.run(vm);
+        List<VmItem> vms = tree.selectedMachines();
+        if (client == null || !tree.onlyMachines() || vms.isEmpty()
+            || !vms.stream().allMatch(vm -> vm.accessibleProperty().get()))
+            return List.of();
+        return vms;
     }
 
-    private void showLog(VmItem vm)
+    private void showLogs()
     {
-        openLog(vm);
+        List<VmItem> vms = logMachines();
+        if (!vms.isEmpty())
+            openLog(vms);
     }
 
-    /** Shows the machine's log window, reading its logs again; one window per machine. */
     CompletableFuture<LogViewer> openLog(VmItem vm)
     {
+        return openLog(List.of(vm));
+    }
+
+    /**
+     * Shows the log window of these machines, reading their logs again: one
+     * window per machine, or per set of machines shown together as the Qt
+     * manager's Logs tool shows the selected ones.
+     */
+    CompletableFuture<LogViewer> openLog(List<VmItem> vms)
+    {
         javafx.stage.Window owner = getScene().getWindow();
-        LogViewer v = logViewers.get(vm.id());
-        if (v == null || v.getOwner() != owner)
+        String key = String.join(",", vms.stream().map(VmItem::id).toList());
+        return readLogOptions().thenCompose(x ->
         {
-            if (v != null)
-                v.close();
-            v = new LogViewer(owner, LogViewer.Source.ofMachine(client, vm.id(), vm.nameProperty().get()), this::keysFor,
-                              darkProperty());
-            logViewers.put(vm.id(), v);
-        }
-        return show(v);
+            LogViewer v = logViewers.get(key);
+            if (v == null || v.getOwner() != owner)
+            {
+                if (v != null)
+                    v.close();
+                v = new LogViewer(owner, vms.stream().map(vm -> LogViewer.Source.ofMachine(
+                                          client, vm.id(), vm.nameProperty().get())).toList(),
+                                  this::keysFor, darkProperty(), logOptions);
+                logViewers.put(key, v);
+            }
+            return show(v);
+        });
+    }
+
+    /**
+     * Reads the log windows' options once; from then on a change in any log
+     * window is saved in the global extra data, where the Qt viewer reads it.
+     */
+    private CompletableFuture<Void> readLogOptions()
+    {
+        if (logOptionsRead != null)
+            return logOptionsRead;
+        logOptionsRead = ToolsWindow.onFx(client.globalExtraData(LogViewerOptions.KEY), (m, t) ->
+        {
+            if (t == null)
+                logOptions.set(LogViewerOptions.parse(m.get(LogViewerOptions.KEY)));
+            logOptions.addListener((o, was, now) ->
+            {
+                if (client != null)
+                    client.setGlobalExtraData(Map.of(LogViewerOptions.KEY, now.format())).whenComplete((v, e) ->
+                    {
+                        if (e != null)
+                            Platform.runLater(() -> operations.start("Saving the log windows' options")
+                                                              .fail(describe(e)));
+                    });
+            });
+        });
+        return logOptionsRead;
     }
 
     /** Help > VBoxSVC Log: the service's own logs, in the same kind of window. */
@@ -1340,9 +1615,26 @@ public final class ManagerView extends BorderPane
         {
             if (serviceLog != null)
                 serviceLog.close();
-            serviceLog = new LogViewer(owner, LogViewer.Source.ofService(client), this::keysFor, darkProperty());
+            serviceLog = new LogViewer(owner, List.of(LogViewer.Source.ofService(client)), this::keysFor,
+                                       darkProperty(), logOptions);
         }
-        return show(serviceLog);
+        return readLogOptions().thenCompose(x -> show(serviceLog));
+    }
+
+    /** Help > Installation Logs: what VirtualBox's Linux installer and kernel module setup wrote. */
+    CompletableFuture<LogViewer> openInstallationLogs()
+    {
+        if (client == null)
+            return CompletableFuture.failedFuture(new IllegalStateException("Not connected"));
+        javafx.stage.Window owner = getScene().getWindow();
+        if (installLog == null || installLog.getOwner() != owner)
+        {
+            if (installLog != null)
+                installLog.close();
+            installLog = new LogViewer(owner, List.of(LogViewer.Source.ofInstallation(client)), this::keysFor,
+                                       darkProperty(), logOptions);
+        }
+        return readLogOptions().thenCompose(x -> show(installLog));
     }
 
     private static CompletableFuture<LogViewer> show(LogViewer viewer)
@@ -1792,9 +2084,15 @@ public final class ManagerView extends BorderPane
         clone.setOnAction(e -> withMachine(this::cloneVm));
         MenuItem showLog = new MenuItem("Show Log…", Icons.of(Material2OutlinedAL.ARTICLE));
         withKeys(showLog, "ToolsMachineLogViewer");
-        showLog.setOnAction(e -> withLogMachine(this::showLog));
+        showLog.setOnAction(e -> showLogs());
         Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
         MenuItem record = new MenuItem("Start Recording", Icons.of(Material2OutlinedMZ.VIDEOCAM));
+        MenuItem shortcut = new MenuItem("Create Shortcut on Desktop",
+                                         Icons.of(Material2OutlinedAL.ADD_TO_HOME_SCREEN));
+        withKeys(shortcut, "CreateVMAlias");
+        shortcut.setOnAction(e -> createShortcuts());
+        /* Qt writes .lnk files on Windows and aliases on macOS, which this does not do yet. */
+        shortcut.setVisible(DesktopShortcut.supported(System.getProperty("os.name", "")));
         Menu machine = new Menu("Machine", null,
                                 withKeys(startItem(), "StartVMNormal"),
                                 withKeys(startItems().get(0), "StartVMHeadless"),
@@ -1817,6 +2115,7 @@ public final class ManagerView extends BorderPane
                                 showLog,
                                 item("Show in File Manager", Material2OutlinedAL.FOLDER_OPEN, "ShowVMInFileManager",
                                      folderBtn),
+                                shortcut,
                                 new SeparatorMenuItem(),
                                 item("Remove…", Material2OutlinedAL.DELETE, "RemoveVM", removeBtn));
         machine.setOnShowing(e ->
@@ -1825,7 +2124,8 @@ public final class ManagerView extends BorderPane
             snapshot.setDisable(!(vm != null && client != null && !busy.contains(vm.id())
                                   && vm.accessibleProperty().get()));
             clone.setDisable(snapshot.isDisable());
-            showLog.setDisable(vm == null || client == null || !vm.accessibleProperty().get());
+            showLog.setDisable(logMachines().isEmpty());
+            shortcut.setDisable(!tree.onlyMachines() || tree.selectedMachines().isEmpty());
             updateRecordItem(record);
             fillMoveMenu(moveTo);
         });
@@ -1862,7 +2162,14 @@ public final class ManagerView extends BorderPane
         MenuItem service = new MenuItem("VBoxSVC Log…", Icons.of(Material2OutlinedAL.ARTICLE));
         service.setOnAction(e -> openServiceLog());
         service.disableProperty().bind(newBtn.disableProperty());
-        Menu help = new Menu("Help", null, service, new SeparatorMenuItem(), withKeys(about, "About"));
+        MenuItem installation = new MenuItem("Installation Logs…", Icons.of(Material2OutlinedAL.ARTICLE));
+        installation.setOnAction(e -> openInstallationLogs());
+        installation.disableProperty().bind(newBtn.disableProperty());
+        MenuItem update = new MenuItem("Check for Updates…", Icons.of(Material2OutlinedMZ.UPDATE));
+        update.setOnAction(e -> checkForUpdates());
+        update.disableProperty().bind(newBtn.disableProperty());
+        Menu help = new Menu("Help", null, service, installation, new SeparatorMenuItem(), withKeys(update, "Update"),
+                             withKeys(about, "About"));
 
         MenuBar bar = new MenuBar(file, machine, groupMenu, toolsMenu, view, help);
         bar.getStyleClass().add("app-menu-bar");
@@ -1908,7 +2215,8 @@ public final class ManagerView extends BorderPane
         {
             if (tools != null)
                 tools.close();
-            tools = new ToolsWindow(owner, client, this::runTool, darkProperty(), model.items(), this::showActivity);
+            tools = new ToolsWindow(owner, client, this::runTool, darkProperty(), model.items(), this::showActivity,
+                                    shortcuts);
         }
         ToolsWindow window = tools;
         return window.showTab(tab).thenApply(v -> window);
@@ -1995,6 +2303,51 @@ public final class ManagerView extends BorderPane
                        item("Start Detachable", Material2OutlinedMZ.OPEN_IN_NEW, null, detachableBtn));
     }
 
+    /** Help > Check for Updates: the check runs in Activity, and its answer comes in a dialog, as in Qt. */
+    private void checkForUpdates()
+    {
+        if (client == null)
+            return;
+        run("Checking for a new version of VirtualBox", null, p -> client.checkForUpdates(p))
+                .thenAccept(r -> Platform.runLater(() -> showUpdate(r)));
+    }
+
+    private void showUpdate(UpdateCheck r)
+    {
+        Alert a = new Alert(Alert.AlertType.INFORMATION);
+        a.initOwner(getScene().getWindow());
+        a.setTitle("Check for Updates");
+        if (!r.available())
+        {
+            a.setHeaderText(r.state().equals("NotAvailable") ? "Nothing to update" : "No answer");
+            a.setContentText(r.state().equals("NotAvailable")
+                             ? "You are already running the most recent version of VirtualBox."
+                             : "The update server's answer could not be read (" + r.state() + ").");
+            a.showAndWait();
+            return;
+        }
+        a.setHeaderText("New version found");
+        a.setGraphic(dialogIcon(Material2OutlinedMZ.UPDATE, Styles.ACCENT));
+        Label text = new Label("VirtualBox " + r.version() + " has been released. You can download it here:");
+        text.setWrapText(true);
+        javafx.scene.control.Hyperlink link = new javafx.scene.control.Hyperlink(r.downloadUrl());
+        link.setOnAction(e ->
+        {
+            try
+            {
+                new ProcessBuilder(FolderCommand.forUrl(System.getProperty("os.name", ""), r.downloadUrl()))
+                        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                        .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            }
+            catch (java.io.IOException ex)
+            {
+                operations.start("Opening " + r.downloadUrl()).fail(describe(ex));
+            }
+        });
+        a.getDialogPane().setContent(new VBox(6, text, link));
+        a.showAndWait();
+    }
+
     private void showAbout()
     {
         Alert a = new Alert(Alert.AlertType.INFORMATION);
@@ -2042,7 +2395,7 @@ public final class ManagerView extends BorderPane
         MenuItem remove = new MenuItem("Remove…", Icons.of(Material2OutlinedAL.DELETE));
         remove.setOnAction(e -> removeBtn.fire());
         MenuItem showLog = new MenuItem("Show Log…", Icons.of(Material2OutlinedAL.ARTICLE));
-        showLog.setOnAction(e -> withLogMachine(this::showLog));
+        showLog.setOnAction(e -> showLogs());
         Menu moveTo = new Menu("Move to Group", Icons.of(Material2OutlinedAL.FOLDER));
         MenuItem renameItem = new MenuItem("Rename Group…", Icons.of(Material2OutlinedAL.EDIT));
         renameItem.setOnAction(e -> { if (selectedGroupNode() != null) renameGroup(selectedGroupNode()); });
@@ -2054,8 +2407,8 @@ public final class ManagerView extends BorderPane
         MenuItem shutDown = item("Shut Down", Material2OutlinedMZ.POWER_SETTINGS_NEW, null, acpiBtn);
         MenuItem save = item("Save State", Material2OutlinedMZ.SAVE, null, saveBtn);
         MenuItem powerOff = item("Power Off", Material2OutlinedMZ.POWER_OFF, null, powerOffBtn);
-        List<MenuItem> oneMachineItems = List.of(settings, clone, move, snapshot, record, showLog, folder);
-        List<MenuItem> machineItems = List.of(moveTo, remove);
+        List<MenuItem> oneMachineItems = List.of(settings, clone, move, snapshot, record, folder);
+        List<MenuItem> machineItems = List.of(moveTo, showLog, remove);
         List<MenuItem> groupItems = List.of(renameItem, ungroupItem);
         List<MenuItem> severalItems = List.of(shutDown, save, powerOff);
         ContextMenu menu = new ContextMenu(start, headless, detachable, pause, reset, shutDown, save, powerOff, discard,
@@ -2088,7 +2441,7 @@ public final class ManagerView extends BorderPane
             clone.setDisable(snapshot.isDisable());
             settings.setDisable(settingsBtn.isDisabled());
             remove.setDisable(removeBtn.isDisabled());
-            showLog.setDisable(vm == null || client == null || !vm.accessibleProperty().get());
+            showLog.setDisable(logMachines().isEmpty());
             updateRecordItem(record);
             fillMoveMenu(moveTo);
         });
@@ -2194,11 +2547,16 @@ public final class ManagerView extends BorderPane
 
     private static void showError(String header, Throwable t)
     {
+        errorAlert(header, t).show();
+    }
+
+    private static Alert errorAlert(String header, Throwable t)
+    {
         Alert alert = new Alert(Alert.AlertType.ERROR);
         alert.setTitle("VirtualBoxFX");
         alert.setHeaderText(header);
         alert.setContentText(describe(t));
-        alert.show();
+        return alert;
     }
 
     static String describe(Throwable t)

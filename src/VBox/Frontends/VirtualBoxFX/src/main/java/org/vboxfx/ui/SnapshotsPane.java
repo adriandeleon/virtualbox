@@ -471,4 +471,11 @@ final class SnapshotsPane extends BorderPane
             }
         }
     }
+
+    /** The buttons Qt's Snapshot Pane keys work, by action ID, for PaneKeys. */
+    java.util.Map<String, Button> keyedButtons()
+    {
+        return java.util.Map.of("TakeSnapshot", takeBtn, "DeleteSnapshot", deleteBtn, "RestoreSnapshot", restoreBtn,
+                                "CloneSnapshot", cloneBtn);
+    }
 }

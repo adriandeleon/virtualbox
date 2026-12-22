@@ -1,8 +1,16 @@
 package org.vboxfx.model;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -11,6 +19,9 @@ import java.util.regex.Pattern;
  * wizard checks them (UIUserNamePasswordEditor, UIHostnameDomainNameEditor,
  * UIWizardNewVMUnattendedPage) plus Main's own rule for the hostname
  * (IUnattended::hostname needs a name and a domain, without a trailing dot).
+ * The further options (locale, country, time zone, full name, proxy, a
+ * command to run) are checked as IUnattended checks them, and for what would
+ * break the answer files: Main puts most of them in unquoted.
  * Every check returns what is wrong in words, or "" when nothing is.
  */
 public final class UnattendedCheck
@@ -23,6 +34,11 @@ public final class UnattendedCheck
     private static final Pattern DOMAIN = Pattern.compile(
             "^(?=.{1,253}$)[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$");
     private static final Pattern KEY = Pattern.compile("^[A-Z0-9]{25}$");
+    /** IUnattended::locale: two lower-case letters, '_', two capitals. */
+    private static final Pattern LOCALE = Pattern.compile("^[a-z]{2}_[A-Z]{2}$");
+    private static final Pattern COUNTRY = Pattern.compile("^[A-Z]{2}$");
+    /** The time zones IUnattended knows, with their Windows names ("" for none); see timezones.txt. */
+    private static Map<String, String> timeZones;
 
     /** The Qt wizard's default domain. */
     public static final String DEFAULT_DOMAIN = "myguest.virtualbox.org";
@@ -134,6 +150,159 @@ public final class UnattendedCheck
         return h.length() < 2 ? "vbox-guest" : h;
     }
 
+    /** The locale, "" for the host's. */
+    public static String localeProblem(String locale)
+    {
+        if (!locale.isEmpty() && !LOCALE.matcher(locale).matches())
+            return "The locale is two lower-case letters, '_' and two capitals, such as en_US.";
+        return "";
+    }
+
+    /** The country, "" for the host's. */
+    public static String countryProblem(String country)
+    {
+        if (!country.isEmpty() && !COUNTRY.matcher(country).matches())
+            return "The country is two capitals, such as US.";
+        return "";
+    }
+
+    /** The names of the time zones VirtualBox knows, in its order (by name). */
+    public static List<String> timeZoneNames()
+    {
+        return List.copyOf(timeZones().keySet());
+    }
+
+    /** Whether VirtualBox knows the time zone, as IPRT looks it up: capitals do not matter. */
+    public static boolean knownTimeZone(String zone)
+    {
+        return windowsZone(zone) != null;
+    }
+
+    /** The zone's Windows name; "" when it has none, null when VirtualBox does not know the zone. */
+    private static String windowsZone(String zone)
+    {
+        for (Map.Entry<String, String> e : timeZones().entrySet())
+            if (e.getKey().equalsIgnoreCase(zone))
+                return e.getValue();
+        return null;
+    }
+
+    /**
+     * The time zone the guest gets: zone, or the host's (hostZone) when it
+     * is "". Main only logs a zone it does not know and passes it on as it
+     * is, which a Windows guest cannot read; for a zone without a Windows
+     * name it gives a Windows guest GMT.
+     */
+    public static String timeZoneProblem(String zone, String hostZone, String familyId)
+    {
+        String z = zone.isEmpty() ? hostZone : zone;
+        if (z.isEmpty())
+            return "";
+        String windows = windowsZone(z);
+        if (windows == null)
+            return zone.isEmpty() ? "" : "VirtualBox does not know the time zone " + zone + ".";
+        if (windows.isEmpty() && familyId.toLowerCase(Locale.ROOT).contains("windows"))
+        {
+            String alias = windowsAlias(z);
+            return "Windows has no time zone for " + z + "; it would get GMT. "
+                 + (alias.isEmpty() ? "Choose another name for the place" : "Choose " + alias + " (the same place)")
+                 + (zone.isEmpty() ? " in More options." : ".");
+        }
+        return "";
+    }
+
+    /**
+     * Another name in VirtualBox's table for the same place that has a
+     * Windows name, such as Asia/Calcutta for Asia/Kolkata: the zones'
+     * whole history must match (tzdb links), not just today's offset.
+     * "" when there is none or Java does not know the zone.
+     */
+    public static String windowsAlias(String zone)
+    {
+        java.time.zone.ZoneRules rules = rules(zone);
+        if (rules == null)
+            return "";
+        for (Map.Entry<String, String> e : timeZones().entrySet())
+            if (!e.getValue().isEmpty() && !e.getKey().equalsIgnoreCase(zone) && rules.equals(rules(e.getKey())))
+                return e.getKey();
+        return "";
+    }
+
+    private static java.time.zone.ZoneRules rules(String zone)
+    {
+        try
+        {
+            return java.time.ZoneId.of(zone).getRules();
+        }
+        catch (java.time.DateTimeException e)
+        {
+            return null;
+        }
+    }
+
+    /** The full name, "" for the user name. Shell scripts and preseed files take it unquoted, on one line. */
+    public static String fullNameProblem(String fullName)
+    {
+        if (fullName.chars().anyMatch(c -> "\"'\\$`\r\n".indexOf(c) >= 0))
+            return "The full name cannot contain quotes, \\, $, ` or a line break.";
+        return "";
+    }
+
+    /** The proxy, "" for none. The scripts put it between double quotes, unescaped. */
+    public static String proxyProblem(String proxy)
+    {
+        if (proxy.chars().anyMatch(c -> "\"'\\$` \t\r\n".indexOf(c) >= 0))
+            return "The proxy is an address such as http://proxy.example.com:3128, without spaces, quotes, \\, "
+                 + "$ or `.";
+        return "";
+    }
+
+    /** The command to run after the installation: one line, inserted as it is. */
+    public static String commandProblem(String command)
+    {
+        if (command.indexOf('\n') >= 0 || command.indexOf('\r') >= 0)
+            return "The command to run after the installation must be one line.";
+        return "";
+    }
+
+    /** The further options' problems, in the order of their fields. */
+    public static List<String> moreProblems(String fullName, String locale, String country, String timeZone,
+                                            String hostZone, String familyId, String proxy, String command)
+    {
+        List<String> out = new ArrayList<>();
+        for (String p : List.of(fullNameProblem(fullName), localeProblem(locale), countryProblem(country),
+                                timeZoneProblem(timeZone, hostZone, familyId), proxyProblem(proxy),
+                                commandProblem(command)))
+            if (!p.isEmpty())
+                out.add(p);
+        return out;
+    }
+
+    private static synchronized Map<String, String> timeZones()
+    {
+        if (timeZones != null)
+            return timeZones;
+        Map<String, String> m = new LinkedHashMap<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                Objects.requireNonNull(UnattendedCheck.class.getResourceAsStream("timezones.txt")),
+                StandardCharsets.UTF_8)))
+        {
+            for (String line = r.readLine(); line != null; line = r.readLine())
+            {
+                if (line.isBlank() || line.startsWith("#"))
+                    continue;
+                int bar = line.indexOf('|');
+                m.put(line.substring(0, bar), line.substring(bar + 1));
+            }
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(e);
+        }
+        timeZones = java.util.Collections.unmodifiableMap(m);
+        return timeZones;
+    }
+
     /** All problems of the form, in the order of its fields. */
     public static List<String> problems(String user, String familyId, String password, String repeat,
                                         String hostname, String domain, String productKey, boolean keyRequired,
@@ -147,5 +316,22 @@ public final class UnattendedCheck
             if (!p.isEmpty())
                 out.add(p);
         return out;
+    }
+
+    /**
+     * Extra kernel parameters for the installer. Main writes them as they
+     * are into the ISO's isolinux and GRUB menus, where GRUB would take a
+     * ";" as the end of the command, "$" and quotes for its own, and a line
+     * break as the next line.
+     */
+    public static List<String> kernelParametersProblem(String parameters)
+    {
+        if (parameters.contains("\n") || parameters.contains("\r"))
+            return List.of("Write the kernel parameters on one line.");
+        for (String c : List.of(";", "$", "`", "\\", "\"", "'", "{", "}", "#"))
+            if (parameters.contains(c))
+                return List.of("The kernel parameters cannot contain \"" + c + "\": they go into the boot menus "
+                               + "as they are.");
+        return List.of();
     }
 }

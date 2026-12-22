@@ -7,6 +7,8 @@
         kmk -C src/libs/xpcom18a4
     Then:
         mvn -q compile exec:exec
+    or, for a folder that runs on its own (target/VirtualBoxFX, see the README):
+        mvn -q package
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -47,6 +49,11 @@
         <vboxfx.snapshotPick></vboxfx.snapshotPick>
         <vboxfx.snapshotActions></vboxfx.snapshotActions>
         <vboxfx.trace>false</vboxfx.trace>
+
+        <!-- The modules linked into the package's own Java runtime (with what they
+             require): all the app needs but itself and the bridge, which has no
+             module descriptor and has to match the VirtualBox it talks to. -->
+        <vboxfx.runtime.modules>javafx.controls,atlantafx.base,org.kordamp.ikonli.javafx,org.kordamp.ikonli.material2,java.desktop,java.prefs</vboxfx.runtime.modules>
     </properties>
 
     <dependencies>
@@ -101,6 +108,18 @@
                     <include>os_*.png</include>
                 </includes>
             </resource>
+            <!-- VirtualBox's own icon for the windows, as the Linux installer ships it. -->
+            <resource>
+                <directory>${project.basedir}/../../Artwork/OSE</directory>
+                <targetPath>org/vboxfx/app</targetPath>
+                <includes>
+                    <include>virtualbox-16px.png</include>
+                    <include>virtualbox-32px.png</include>
+                    <include>virtualbox-48px.png</include>
+                    <include>virtualbox-64px.png</include>
+                    <include>virtualbox-128px.png</include>
+                </includes>
+            </resource>
         </resources>
         <plugins>
             <plugin>
@@ -117,6 +136,77 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.7.0</version>
+            </plugin>
+            <plugin>
+                <!-- JavaFX's native libraries, for the package's runtime: linked from a jar,
+                     JavaFX would otherwise copy them to ~/.openjfx on first start. -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <version>3.8.1</version>
+                <executions>
+                    <execution>
+                        <id>dist-natives</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>unpack-dependencies</goal>
+                        </goals>
+                        <configuration>
+                            <includeGroupIds>org.openjfx</includeGroupIds>
+                            <includes>*.so</includes>
+                            <outputDirectory>${project.build.directory}/javafx-natives</outputDirectory>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <!-- package: target/VirtualBoxFX, the app with a Java runtime made by
+                     jlink and a launcher (src/main/dist). -->
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-antrun-plugin</artifactId>
+                <version>3.2.0</version>
+                <executions>
+                    <execution>
+                        <id>dist</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>run</goal>
+                        </goals>
+                        <configuration>
+                            <target>
+                                <property name="dist" location="${project.build.directory}/VirtualBoxFX"/>
+                                <property name="dist.modules" refid="maven.runtime.classpath"/>
+                                <property name="dist.vbox" location="${vbox.bin}"/>
+                                <delete dir="${dist}"/>
+                                <exec executable="${java.home}/bin/jlink" failonerror="true">
+                                    <arg value="--module-path"/>
+                                    <arg value="${dist.modules}"/>
+                                    <arg value="--add-modules"/>
+                                    <arg value="${vboxfx.runtime.modules}"/>
+                                    <arg value="--strip-debug"/>
+                                    <arg value="--no-header-files"/>
+                                    <arg value="--no-man-pages"/>
+                                    <arg value="--compress=zip-6"/>
+                                    <arg value="--output"/>
+                                    <arg value="${dist}/runtime"/>
+                                </exec>
+                                <copy todir="${dist}/runtime/lib">
+                                    <fileset dir="${project.build.directory}/javafx-natives" includes="*.so"/>
+                                </copy>
+                                <copy file="${project.build.directory}/${project.build.finalName}.jar"
+                                      tofile="${dist}/lib/virtualboxfx.jar"/>
+                                <copy todir="${dist}">
+                                    <fileset dir="${project.basedir}/src/main/dist"/>
+                                    <filterset>
+                                        <filter token="VBOX_BIN" value="${dist.vbox}"/>
+                                    </filterset>
+                                </copy>
+                                <copy file="${project.basedir}/../../Artwork/OSE/virtualbox.svg"
+                                      tofile="${dist}/share/icons/virtualboxfx.svg"/>
+                                <chmod file="${dist}/bin/VirtualBoxFX" perm="a+rx"/>
+                            </target>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>

@@ -58,8 +58,15 @@ launches the existing Qt `VirtualBoxVM` window via
     folder".
   - *Show in File Manager*, and *File > Add Machine…* (Ctrl+A) for an
     existing `.vbox` file.
+  - *Create Shortcut on Desktop* (Phase 29, Linux and other X11 hosts): a
+    `.desktop` file in the desktop folder (`XDG_DESKTOP_DIR` from
+    `user-dirs.dirs`, else `~/Desktop`) that starts the machine as Qt's does,
+    `VirtualBoxVM --comment "name" --startvm "uuid"`, with quotes, `$`, `` ` ``,
+    `\` and `%` escaped. A file of that name for another machine is kept, and
+    the shortcut is named "name (2)" instead.
 - **Snapshots** tab: tree with Current State, **Take / Restore / Delete /
-  Clone** and the selected snapshot's details (Phase 14, below).
+  Clone** and the selected snapshot's details (Phase 14, below). Phase 29:
+  the Qt *Snapshot Pane* shortcuts (Ctrl+Shift+T, D, R, C) work there.
 - **New VM** dialog: name, folder, OS family/type (host architecture only),
   memory, CPUs, optional new VDI and installer ISO. Uses
   `IMachine::applyDefaults`, then attaches the disk and ISO on the OS type's
@@ -74,6 +81,29 @@ launches the existing Qt `VirtualBoxVM` window via
   `constructMedia` and `reconfigureVM` and starts the machine, the order
   the Qt manager uses. The fields are checked as the Qt wizard checks them
   (user names by guest family, host name, domain, product key).
+  - Phase 28, a *More options* tab with what only `VBoxManage unattended`
+    offered: the full name, locale, country, time zone (VirtualBox's own
+    list, with the place's names), a proxy, a command to run at the end,
+    a minimal installation and no updates from the network. Left empty, each
+    keeps Main's default, which the field shows: the user name, and this
+    host's locale, country and time zone. Main sets most of them into the
+    answer files without quoting, so quotes, `$`, `\` and line breaks are
+    refused before it is asked. A Windows guest gets GMT for a zone Windows
+    has no name for (136 of the 594, Asia/Kolkata and UTC among them); the
+    dialog says so and, for 128 of them, names the same place's other name
+    that Windows has (Asia/Calcutta).
+  - Phase 29 adds the installer's language, for a Windows ISO with several
+    (`IUnattended::language`, which only the Windows answer file uses), and
+    kernel parameters for a Linux installer. Main's `extraInstallKernelParameters`
+    replaces the installer's own, which it knows only after `prepare`, so FX
+    prepares a first time to read them and adds what was typed before the
+    trailing `--`. Characters that would break the boot menus are refused.
+  - Following the installation (Phase 28): with the Guest Additions chosen,
+    the Activity panel keeps an entry until they report from the new system
+    (`IGuest::additionsRunLevel` Userland or Desktop), the one sign the host
+    gets that the installation is done; it fails if the machine stops first,
+    and gives up after four hours. Without the Guest Additions there is
+    nothing to follow: the installer's own log is inside the guest.
 - **Settings** (Phase 2): General (name, OS type, description, shared
   clipboard, drag and drop), System
   (memory, CPUs, firmware, boot order, TPM, UTC clock), Display (controller,
@@ -98,7 +128,13 @@ launches the existing Qt `VirtualBoxVM` window via
     the Qt Virtual Media Manager:
     - *Copy…*: a hard disk to a new VDI, VMDK or VHD (by extension),
       dynamic or pre-allocated; a snapshot image is copied with its
-      parents merged into one base disk.
+      parents merged into one base disk. Phase 26 adds, as Qt's copy
+      wizard: *Split into files of up to 2 GB* (VMDK only, also when a
+      disk is created), *Make the copy bigger* (Main's
+      `resizeAndCloneTo`; the extra space is unpartitioned), and copies of
+      optical and floppy images, byte for byte into a RAW image with a
+      new UUID (`.iso` or `.cdr`; `.img`, `.ima`, `.dsk`, `.flp` or
+      `.vfd`).
     - *Move…*: any image to a new folder or name; machines keep it.
     - *Compact…*: VDI and VHD disks (Main's only formats that compact)
       give zeroed blocks back to the host.
@@ -109,10 +145,42 @@ launches the existing Qt `VirtualBoxVM` window via
       image, a disk used by several machines, Immutable or Multi-attach
       while attached, Writethrough or Shareable with snapshots, Shareable
       on a dynamic disk.
+    - Phase 29: the Qt *Media Manager* shortcuts (Ctrl+Shift+A, C, O, M, R,
+      L and F) work in this tab, not while a text field has the focus.
+      Phase 31: F5 as well, Qt's second key for *Refresh*.
   - *Networks*: create, change and remove NAT networks (name, IPv4 prefix,
     DHCP); create, change (address, mask, DHCP server) and remove host-only
-    interfaces.
-  - *Extension Packs*: the installed packs and whether they are usable.
+    interfaces. Phase 26 adds, as Qt's network manager: a NAT network's
+    IPv6 (on or off, the /64 prefix, *Advertise the default IPv6 route*)
+    on its *General* tab, and its port-forwarding rules, IPv4 and IPv6, on
+    a *Port Forwarding* tab, with the same Add, Copy, Edit and Remove as a
+    NAT adapter's rules. On a NAT network each rule needs the guest's
+    address (in the network, for IPv4); the IPv6 prefix is checked as Main
+    checks it (/64, unicast, its last 64 bits zero). An empty prefix is the
+    one derived from the IPv4 prefix, shown as the field's hint (see Open
+    questions). The list shows each network's IPv6 prefix and rule count.
+    Phase 29 adds a *Loopback* tab: the host loopback addresses machines on
+    the network reach at the network's address plus an offset
+    (`addLocalMapping`, VBoxManage's `--loopback-4`; Qt has no page for
+    them). Offsets 1 (the gateway) and 3 (the DNS proxy) and offsets outside
+    the network are refused in words. Main cannot remove a mapping yet (see
+    Open questions); FX says which it kept.
+    Phase 31: the Qt *Network Manager* shortcuts (Ctrl+Shift+C, R, P and F,
+    and F5) work in this tab, on the NAT or the host-only section, whichever
+    had the focus last; *Properties* opens the editor.
+  - *Extension Packs*: the installed packs and whether they are usable (the
+    whole reason, and a long description, show when the pointer rests on
+    them). Phase 32 adds *Install…* (Ctrl+Shift+I) and *Uninstall…*
+    (Ctrl+Shift+U), as Qt's Extension Pack Manager has them. Installing
+    opens the `.vbox-extpack` file through Main first and refuses one Main
+    cannot use, with Main's reason; then it asks, as Qt does, to install,
+    upgrade, downgrade or reinstall, with both versions (compared as IPRT's
+    `RTStrVersionCompare` does); then it shows the pack's license, which can
+    be agreed to once read to its end. It shows the license's plain text
+    version where the pack has one, else its HTML one as text (Qt shows the
+    HTML). Main installs and removes packs through its helper program, which
+    asks for administrator rights (pkexec, gksu or kdesudo) unless the
+    VirtualBox is a build of the user's own.
   Mistakes are listed in words before anything is sent. Results show in the
   window's status line and the Activity panel.
 - **Clone, export, import** (Phase 4), with the Qt manager's shortcuts:
@@ -176,6 +244,34 @@ launches the existing Qt `VirtualBoxVM` window via
     *Move Left* and *Move Right* in their context menu).
   - The mini toolbar of the full-screen and seamless modes, at the top or the
     bottom.
+  - Phase 27, a *Behaviour* tab with the extra data the Qt runtime window
+    reads but sets only from its View menu, or not at all:
+    - The scale factor (`GUI/ScaleFactor`), 100% up to the limit of the
+      Qt editor, in steps of 25. As in Qt, the first screen's factor also
+      stands for screens the list leaves out; a list whose screens differ is
+      replaced by one factor, and the tab says so first. *Preferences* has
+      the global one, which a machine's own wins over.
+    - Resizing the guest screen with the window (`GUI/AutoresizeGuest`),
+      turning guest screens on and off as host screens are given to them in
+      full-screen and seamless mode (`GUI/AutomountGuestScreens`), and
+      scaling for speed (`GUI/Scaling/Optimization`, `Performance`).
+    - Mouse capture (`GUI/MouseCapturePolicy`): on a click or with the host
+      key, with the host key only, or never.
+    - What closing the window does without asking (`GUI/DefaultCloseAction`)
+      and which actions the close dialog offers
+      (`GUI/RestrictedCloseActions`). Qt reads that list name by name; it
+      has no `All`. FX checks what Qt would get wrong silently: with
+      neither *Save the machine state* nor *Power off the machine* offered
+      the dialog is empty and closing the window does nothing, and a
+      default action the dialog does not offer is ignored. Each tab
+      scrolls on its own.
+    - Phase 29: a program to run on closing instead of the dialog
+      (`GUI/CloseActionHook`; Qt starts it with the machine's UUID), with a
+      note when this host has no such program, and what the window does on
+      a guru meditation (`GUI/GuruMeditationHandler`: ask whether to power
+      off, power off, or nothing). Qt reads both but offers neither.
+      Where a global close hook is set, one machine cannot have none: Qt
+      treats an empty value as unset, so FX says so instead of saving it.
 
   Only what changed is written, after the machine's settings. Names that FX
   does not know are kept. Where the global extra data says otherwise, the
@@ -305,7 +401,12 @@ launches the existing Qt `VirtualBoxVM` window via
     (Main's `Built-in-VBoxVRDP`), or none. *Recording*: on or off,
     video and/or audio, file, frame size, frame rate, video bitrate,
     screens. Main adds `-screenN.webm` to the file name, one
-    file per screen; the tab says so.
+    file per screen; the tab says so. Phase 27 adds *Scaling*, how a
+    screen of another size fits the frame (`videoScalingMode`: none, which
+    crops or centres it, nearest neighbour, bilinear or bicubic). Main
+    offers the three scaling modes only in debug builds
+    (`ISystemProperties::supportedRecordingVSModes`), so release builds
+    show the row only for a machine that already has one set.
 - **Recording, hot-plugging and locked discs while a machine runs**
   (Phase 15):
   - *Machine > Start Recording* / *Stop Recording* (also in the context
@@ -405,6 +506,41 @@ launches the existing Qt `VirtualBoxVM` window via
     (`Machine::setCPUExecutionCap`); the *Processor* tab says so and keeps
     the rest greyed. If Main refuses the rest of the save, the old cap is
     put back on the running machine.
+- **Settings leftovers** (Phase 25), as the Qt GUI has them, with Main's
+  own checks made first so that a mistake changes nothing:
+  - *General > Disk Encryption*: encrypt every hard disk of the machine
+    (AES-XTS256 or AES-XTS128), change the cipher or the password, or
+    decrypt, as Qt's tab. A new password is typed twice; any change of an
+    encrypted machine needs the current password (one per password id when
+    the disks have several), and it is checked before any disk is touched.
+    The password id is the machine's name, as in Qt. After the other
+    settings are saved, each disk is rewritten in turn as one Activity
+    operation ("Encrypting the disks of X"); if one fails, the message
+    names the disks done already. Only while powered off. Main refuses a
+    disk shared with another machine or whose snapshots branch; one line
+    of snapshots is fine (every image in it is rewritten). FX always
+    passes a cipher: the Qt GUI passes none when only the password
+    changes, which Main refuses (see Open questions).
+  - *Storage*: a host DVD drive has *Passthrough* (the guest may send it
+    any command, to burn discs), as in Qt; only while powered off. It stays
+    with the drive when the disc in it changes, as in Main.
+  - *Network*: *Generic Driver* is always offered, with the driver
+    (UDPTunnel, which VirtualBox always has, and those Main lists; any name
+    may be typed) and *Driver settings*, one `name=value` per line, for
+    example `dest=192.0.2.10`, `dport=10001`, `sport=10002` for UDPTunnel.
+    A line without `=`, a name twice or an empty value is a problem. A
+    setting taken away is erased in Main. The page scrolls when the
+    adapter is too tall.
+  - *USB filter*: *Hidden interfaces*, the filter's masked interfaces, a
+    hexadecimal bitmask (empty for none); anything else is a problem and
+    OK is greyed.
+  - *Display > Remote Display*: *Server address* (empty for every host
+    address), *Security* (TLS, RDP, or Negotiate; Main uses TLS when it is
+    not set), *Send video as a compressed stream* and its *Video quality*
+    (10–100 %), stored as VRDE properties as Qt and VBoxManage store them.
+  - *Display > Recording*: *Audio quality* (Low 8 kHz mono, Medium
+    22 kHz stereo, High 48 kHz stereo, Qt's three profiles) and *Stop
+    after* N seconds or M MB (0: no limit), for every screen.
 - **Snapshot details, clone from a snapshot** (Phase 14), as the Qt GUI's
   snapshot pane:
   - Below the tree, the selected snapshot's name and description can be
@@ -480,6 +616,25 @@ launches the existing Qt `VirtualBoxVM` window via
     and go away when the file becomes another run's log.
   - *Help > VBoxSVC Log…* (Phase 21) shows VBoxSVC.log and its older copies
     from the VirtualBox home folder in the same kind of window.
+  - Phase 28: *Show Log* with several machines selected opens one window with
+    a list to switch between them, as the Qt manager's Logs tool does; each
+    keeps its own bookmarks. *View* wraps lines, hides the line numbers and
+    sets the font size (6 to 44 pt; also Ctrl+plus, Ctrl+minus and Ctrl+0)
+    for every log window, kept where the Qt log viewer keeps them
+    (`GUI/LogViewerOptions`), so either reads the other's choice. The font is
+    the one Qt stored when it is installed, else the system's monospace.
+    Phase 29: *View > Font* chooses the family among this host's fixed-width
+    fonts (measured, as JavaFX does not say which are); a family Qt stored
+    that this host lacks is shown and kept. Phase 33: *View > Font Style*
+    offers the styles that family has, by its own names (*Oblique* in one,
+    *Italic* in another), as Qt stores them.
+  - *Help > Installation Logs…* (Phase 28) shows what VirtualBox's Linux
+    installer and its kernel module setup wrote in /var/log
+    (`vbox-setup.log` and its older copies, `vbox-install.log`).
+- *Help > Check for Updates…* (Phase 29, Qt's *Update* shortcut) asks Main's
+  update agent (`IHost::updateHost`, `checkFor`) and says whether a newer
+  version is out, with a link to its download page. It runs in the Activity
+  panel; a failure (no network) shows there.
 - **Remove**: Remove Only, or Delete All Files (settings, logs, snapshots, hard
   disks, and ISO or floppy images inside the machine's own folder; images
   elsewhere are kept, as in the Qt GUI). Running machines cannot be removed.
@@ -496,6 +651,8 @@ launches the existing Qt `VirtualBoxVM` window via
 - Icons: Material Design 2 (outlined) icons from Ikonli for actions, tabs,
   detail rows, snapshots and activity status; they follow the theme's colours.
   Machines show the Qt GUI's own guest OS images, with a state badge.
+  Every window has VirtualBox's own icon (Phase 31, from
+  `src/VBox/Artwork/OSE`, as the Linux installer ships it).
 
 ## Prerequisites
 
@@ -524,10 +681,76 @@ launches the existing Qt `VirtualBoxVM` window via
 ```bash
 mvn -q test              # unit tests (formats and checks)
 mvn -q compile exec:exec # run the manager
+mvn -q package           # target/VirtualBoxFX, a folder that runs on its own
 ```
 
 The app runs as the named module `org.vboxfx` on the module path, with
 `vboxjxpcom` as an automatic module.
+
+### The package (Phase 30)
+
+`mvn package` makes `target/VirtualBoxFX` (about 75 MB), which can be copied
+anywhere and needs neither Maven nor a JDK:
+
+```
+bin/VirtualBoxFX   the launcher (src/main/dist/bin)
+lib/               virtualboxfx.jar, the app
+runtime/           a Java runtime made by jlink: the JDK modules the app uses,
+                   JavaFX with its native libraries, AtlantaFX and Ikonli
+```
+
+The Java XPCOM bridge is not in it: `vboxjxpcom.jar` and `libvboxjxpcom.so`
+have to come from the VirtualBox whose VBoxSVC the manager talks to, built with
+`VBOX_WITH_JXPCOM := 1` (VirtualBox's own packages do not build it). The
+launcher takes them from the first of `--vbox-home DIR`, `$VBOXFX_VBOX_HOME`,
+the build output the package was made from (`vbox.bin`), `/usr/lib/virtualbox`
+and `/opt/VirtualBox` that has them, and says so when none has.
+
+```bash
+target/VirtualBoxFX/bin/VirtualBoxFX --vbox-home ~/src/vbox/out/linux.amd64/debug/bin -Dvboxfx.theme=dark
+```
+
+Other arguments are files to open (Phase 33), one after another once
+VirtualBox answers, as the Qt manager does: a machine's `.vbox` (or `.xml`) is
+started, or shown when it runs, and added when it is not in the list; `.ova`
+and `.ovf` open the Import dialog; `.vbox-extpack` opens *Extension Packs* and
+asks to install; `.iso` opens New VM with the installer filled in. Unlike Qt,
+which passes over them in silence, a missing file or another kind is reported,
+and several appliances are all offered.
+
+```bash
+target/VirtualBoxFX/bin/VirtualBoxFX --vbox-home ~/src/vbox/out/linux.amd64/debug/bin ~/Downloads/server.ova
+```
+
+Arguments starting with `-D` or `-X` go to Java, so the properties below work
+as `-Dvboxfx.theme=dark` and so on; `$VBOXFX_JAVA_OPTIONS` adds more Java
+options. The launcher can be linked to from elsewhere (`~/bin`). The runtime
+has only English locale data (`jdk.localedata` is left out), which is what the
+manager shows. Linux only, as the launcher is a shell script and the bridge
+here is XPCOM.
+
+`--install-desktop-entry` (Phase 31) puts VirtualBoxFX in the desktop's
+application menu for this user: it writes
+`$XDG_DATA_HOME/applications/virtualboxfx.desktop` (by default under
+`~/.local/share`), which starts this launcher, with `--vbox-home` when one is
+given, and shows VirtualBox's icon (`share/icons/virtualboxfx.svg` in the
+package). `--remove-desktop-entry` takes it away. Neither replaces nor
+removes a file of that name that VirtualBoxFX did not write. A package in a
+folder with `%` in its path is refused: GLib looks for the program before it
+reads `%%`, so GNOME could not start it.
+
+With `--file-types` as well (Phase 33), the entry also opens machines,
+appliances and extension packs from the file manager. That is a switch of its
+own because a user's entry comes before the system's: with it, VirtualBoxFX
+becomes the program a double click uses for these files, instead of an
+installed VirtualBox (until another is chosen under *Open With*). Installing
+the entry again without `--file-types` gives them back. The types of
+`.vbox` and `.vbox-extpack` files come from an installed VirtualBox's MIME
+package; without one, file managers do not know them.
+
+```bash
+target/VirtualBoxFX/bin/VirtualBoxFX --vbox-home ~/src/vbox/out/linux.amd64/debug/bin --install-desktop-entry
+```
 
 Options (Maven properties passed through to the app):
 
@@ -581,12 +804,13 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    VmInfo / VmEvent / VmState / SnapshotInfo / OsTypeInfo /
                    NewVmSpec / MachineSettings / SettingsOptions / MediumInfo /
                    MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
+                   ExtPackFileInfo /
                    CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
                    RecordingState / MediumLockedException /
                    MachineDetails / ScreenImage / VmActivity / HostActivity /
                    WindowSettings / MediumChoice /
                    GlobalPreferences / LogFile / LogText / IsoInfo /
-                   UnattendedSpec
+                   UnattendedSpec / UpdateCheck
                    are plain values for the UI.
                    VmStatistics: reads the counters of IMachineDebugger (unit-tested)
                    OvfDescriptor: which systems of an appliance VirtualBox exported (unit-tested)
@@ -603,8 +827,12 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    HostKey: the host key combination, on each host (unit-tested)
                    Shortcuts: the Qt GUI's actions (shortcuts.txt) and stored keys (unit-tested)
                    QtKeys: Qt key sequences to and from JavaFX (unit-tested)
-                   UnattendedCheck: the Qt wizard's unattended checks (unit-tested)
+                   UnattendedCheck: the Qt wizard's unattended checks, and Main's for
+                   the further options (unit-tested; timezones.txt is IPRT's table)
+                   InstallProgress: following an unattended installation (unit-tested)
+                   LogViewerOptions: the Qt log viewer's GUI/LogViewerOptions (unit-tested)
                    MachineFilter: the tree's search (unit-tested)
+                   FileKind: what to do with a file given to the manager (unit-tested)
                    MachineAction: what can be done in which state, and the questions (unit-tested)
                    StorageCheck: the Storage page's checks, slot and controller names (unit-tested)
                    FolderCommand: how to open the host's file manager (unit-tested)
@@ -614,11 +842,16 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    ActivityMetric / ActivityHistory: what is charted, rates and scales (unit-tested)
                    ActivityColumn: the overview's columns and Qt's names for them (unit-tested)
                    SettingLabels: names of Main's values, for Settings and Details
+                   DesktopShortcut: the desktop folder and the .desktop file (unit-tested)
+                   VersionCompare: IPRT's RTStrVersionCompare (unit-tested)
+                   ExtPackChoice: install, upgrade, downgrade or reinstall (unit-tested)
+                   LicenseText: an HTML license as plain text (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SelectionPane, ScreenPreview, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    WindowPage, QuickEditor,
-                   MediaPane, NetworksPane, CloneDialog, ExportDialog,
+                   MediaPane, NetworksPane, ExtPacksPane, CloneDialog, ExportDialog,
                    ImportDialog, PreferencesDialog, HostKeyField, ShortcutsEditor, LogViewer,
+                   LoopbackEditor, PaneKeys,
                    ActivityPane, ActivityChart, ActivityOverviewPane,
                    WindowActivator, DevCapture
 ```
@@ -631,6 +864,239 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 33 (2026-12-22), in the Phase 29 sandbox (its own VBoxSVC, debug build,
+no vboxdrv), on the package:
+
+| Check | Result |
+|---|---|
+| The launcher with a stub in Java's place: files between `-D`, `-X` and `--vbox-home`, names with spaces, `$`, `"`, `\` and backticks, an empty one | Java's options come before the module, the files after it, each as given |
+| `--foo`; `--file-types` alone | Refused with the usage; refused (exit 2 for both) |
+| `--install-desktop-entry` with and without `--file-types` | `desktop-file-validate` passes; only with it do the entry's `MimeType` and `%F` appear and `gio mime` name VirtualBoxFX as the default; `gio launch` passes two files on; removing the entry gives the default back to the installed VirtualBox |
+| Started with a missing file, a `.txt`, a `.vbox` not in the list, an `.ova`, a `.vbox-extpack` and an `.iso` | Two errors, then the machine added and selected, the Import dialog, *Extension Packs* with the install question and license, New VM with the ISO recognised. The errors did not wait for each other at first; fixed, and checked with the first two files and the machine |
+| The same `.vbox`, now in the list, by a path through a symbolic link | Recognised and started (it stops without the driver, as it must here; the Activity pane has Main's reason) |
+| Log *View > Font Style*, DejaVu Sans Mono | Book, Oblique, Bold, Bold Oblique; each shown at once and stored by that name, Book as `noFontStyleName` |
+| `Liberation Mono,Italic,9` stored before the start | Shown in italic; the menu has that family's Regular, Italic, Bold, Bold Italic |
+| `mvn package` | 189 tests pass (2 new) |
+
+Not tested: showing a running machine by its file (nothing runs without the
+driver), a double click in a file manager (`gio launch` stood in for it), and
+the Qt log window with a style stored here.
+
+Phase 32 (2026-12-21), in the Phase 29 sandbox (its own VBoxSVC, debug build,
+no vboxdrv), on the package, with handmade test packs: "VBoxFX Test" 7.3.0
+r100 and 7.3.1 r200 (a plain text and an HTML license, a main module that is
+not a real one), 7.3.2 with only an HTML license, and a file that is not a
+pack. They were installed into the build's `bin/ExtensionPacks`, which held
+only the DTrace pack before and after.
+
+| Check | Result |
+|---|---|
+| Ctrl+Shift+I in the tab | The file chooser |
+| The file that is not a pack | "cannot be installed" with Main's reason (`VERR_TAR_UNEXPECTED_EOS`); nothing changes |
+| A pack with `_` in its name, one whose tar holds a file the manifest lacks | Refused with Main's reasons ("Invalid name", "Manifest mismatch") |
+| 7.3.0 | *Install* question with version and description; the license, *I Agree* off until it is read to its end; installed into `ExtensionPacks/VBoxFX_Test`; the list shows it as not usable, with Main's reason in a tooltip, and the status line Main's error about the module |
+| 7.3.1 over it | *Upgrade*, both versions; installed, the list shows 7.3.1 r200 |
+| 7.3.0, then 7.3.1 again | *Downgrade* and *Reinstall* questions, both versions shown; Cancel leaves 7.3.1 |
+| 7.3.2 (HTML license only) | The license as text (heading, paragraphs, bullets, `&amp;` decoded); it fits, so *I Agree* is on at once; *I Disagree* installs nothing |
+| Ctrl+Shift+U, the pack selected | The Remove question; removed, the folder is gone |
+| Escape in the NAT editor with its Name field focused and edited (Phase 31's open question) | Closes it without saving. The Phase 31 test desktop had not given the new dialog the keyboard focus, so it was not a bug |
+| `mvn package` | 187 tests pass (3 new) |
+
+Not tested: a real pack (Oracle's, or one whose module loads), the
+administrator prompt of an installed VirtualBox (this build's helper belongs
+to its user, so Main does not ask), a pack in use by a running machine.
+
+Phase 31 (2026-12-21), in the Phase 29 sandbox (its own VBoxSVC, debug build,
+no vboxdrv), on the package:
+
+| Check | Result |
+|---|---|
+| Networks tab, a NAT network selected, Ctrl+Shift+P | Its editor opens |
+| A NAT network added with VBoxManage, then F5 | It is listed |
+| The host-only section focused (it has no networks), Ctrl+Shift+P | Nothing opens: the keys follow that section, whose Edit is off |
+| The added NAT network selected, Ctrl+Shift+R | The Remove question for it; removed |
+| Media tab: a disk added with VBoxManage, no key, then F5 | Not listed, then listed |
+| The windows' icon (`_NET_WM_ICON`) | VirtualBox's icon, 128 px, on the manager, the Tools window and the NAT editor |
+| `--install-desktop-entry` from a folder with spaces, `$`, `"`, `\` and backticks in its path, with `--vbox-home` | `desktop-file-validate` passes; `gio launch` of the entry gives the launcher that exact path and the arguments (a stub in the launcher's place printed them) |
+| The same from a folder with `%` | Refused (exit 1) |
+| A `virtualboxfx.desktop` that VirtualBoxFX did not write | Kept by both install and remove (exit 1) |
+| `--remove-desktop-entry` twice | Removed, then "There is no …" (exit 0) |
+| `mvn package` | 184 tests pass (1 new) |
+
+Not tested: the entry in a desktop's application menu (the test desktop is
+headless and refuses screenshots), the *Create* key on the host-only section
+(it would make a host interface), desktops other than GNOME.
+
+Phase 30 (2026-12-21), in the Phase 29 sandbox (its own VBoxSVC, debug build,
+no vboxdrv):
+
+| Check | Result |
+|---|---|
+| `mvn package` | `target/VirtualBoxFX`, about 75 MB (jlink with `zip-6`); the whole build with the tests takes seconds |
+| The launcher with no bridge (`VBOXFX_VBOX_HOME=/nonexistent`), an unknown argument, `--help` | The message naming `VBOX_WITH_JXPCOM` (exit 1), the usage (exit 2), the usage (exit 0) |
+| The package as built | Starts on its own runtime; JavaFX's libraries load from `runtime/lib`, not `~/.openjfx` |
+| The package copied elsewhere, started through a symlink, with `--vbox-home` and `-D` values with spaces and quotes | The arguments reach Java as given; dark theme |
+| The bridge with `Cleaner`: 3 rounds of 100 guest OS type lists (228 objects), a GC after each, finalization off | 684 native releases (`finalizeProxy`, counted in gdb); the old bridge: none |
+| The same, finalization on | 228 releases for one round with either bridge; none twice |
+| The app on the new bridge, finalization off, 40 s of selecting machines and tabs, two GCs | 66 releases; no exception; the app keeps running |
+| `kmk` of `vboxjxpcom.jar` in a worktree of fork `main` | Builds; the 5 compiler warnings are the ones the old code has |
+| `mvn test` | 183 tests pass |
+
+Not tested: the package on another Linux, a VirtualBox installed in
+`/usr/lib/virtualbox` with the bridge (none here has it), and the bridge built
+with Java 8 or older (it then keeps `finalize()`).
+
+Phase 29 (2026-12-21), in a new driverless sandbox (its own VBoxSVC, debug
+build, no network) with the Phase 28 ISO that Main takes for a Debian 13
+netinst. Driven through `VBoxClient` from a separate test program, which read
+back the `.vbox` files and the menus Main wrote; then in the app with real
+mouse and keyboard input, with a made-up desktop folder:
+
+| Check | Result |
+|---|---|
+| NAT network with 127.0.0.1=2 and 127.0.1.1=4; then 127.0.1.1 at 5 and 127.0.0.53 at 6 added | Read back as saved |
+| Removing 127.0.0.1 | "VirtualBox kept the loopback mapping 127.0.0.1: Main cannot remove a mapping yet."; still there (Main's bug, see Open questions) |
+| A mapping at offset 300 on a /24 | "Main refused the loopback mapping …" (the dialog refuses it before, in words) |
+| Unattended with kernel parameters `nomodeset console=ttyS0` | `isolinux-txt.cfg`: Main's own parameters, then `nomodeset console=ttyS0 --`; without them the same menu as before |
+| Close hook `/bin/true`, guru *Power off* | `GUI/CloseActionHook` and `GUI/GuruMeditationHandler=PowerOff` in the `.vbox` |
+| With a global close hook, the machine's cleared | Refused in words; with the global one gone, cleared |
+| Guru *Default* over a global `Ignore` | Written out as `Default` |
+| Check for updates (no network) | Fails in the Activity panel: `VERR_HTTP_HOST_NOT_FOUND` |
+| Desktop shortcut for `Fx 29 "q" $x` | `desktop-file-validate` passes; the shell reads `Exec` back as the exact arguments |
+| In the app: *Create Shortcut on Desktop* | `Fx29.desktop`, executable, in the made-up desktop folder |
+| In the app: Ctrl+Shift+T on the snapshot tree; Ctrl+Shift+A in *Media* | *Take Snapshot*; *Add Hard Disks* (both cancelled) |
+| In the app: NAT network *Loopback* tab, a mapping at offset 3 | "offset 3 is the network's DNS address; use 2 or 4 and up."; *Save* greyed (cancelled) |
+| In the app: *Behaviour*, a hook that does not exist | "There is no program vm-close-hook on this host; …" (cancelled) |
+| In the app: New VM, Debian ISO, *More options* | *Language* greyed (one language), *Kernel parameters* on; `quiet; reboot` refused, `nomodeset` accepted (cancelled) |
+| In the app: log *View > Font*, DejaVu Sans Mono | Shown at once; stored as `DejaVu Sans Mono,noFontStyleName,9` |
+| `mvn test` | 183 tests pass (8 new) |
+
+Not tested: a NAT network's mappings from a running guest, a Windows ISO's
+languages, the update check's answer from Oracle's server (it was not
+contacted), the close hook and guru handler in the Qt runtime window (this
+sandbox runs no machines), and the shortcut on a desktop.
+
+Phase 28 (2026-12-21), in a new driverless sandbox (its own VBoxSVC, debug
+build) with an ISO made there that Main takes for a Debian 13 netinst (a
+`.disk/info` line, isolinux and grub menus; it installs nothing). Machines
+were created and prepared but never started. Driven through `VBoxClient`
+from a separate test program, which read the answer files Main wrote; then
+in the app with real mouse and keyboard input on made-up `VBox.log` files,
+and with `vboxfx.snapshot` (dark):
+
+| Check | Result |
+|---|---|
+| Log options written: 14 pt, wrapped, no numbers | `Monospace,noFontStyleName,14,WrapLines,showLineNumbersDisabled`, as Qt writes it; read back |
+| This host's installation logs | `vbox-setup.log` and `.1` to `.4` (no `vbox-install.log` here); readable |
+| Every further option: Ada Lovelace, de_DE, DE, Europe/Berlin, a proxy, `touch /target/root/fx done`, minimal, no updates | Preseed: `time/zone string Europe/Berlin`, `locale string de_DE`, `user-fullname string Ada Lovelace`, `pkgsel/include string openssh-server`, `use_mirror boolean false`; post-install script: the proxy, and `log_command touch /target/root/fx done` |
+| Nothing set | The host's zone (America/Mexico_City), the user name as full name, no proxy line, no command |
+| Additions run level of a machine that is off | Empty |
+| In the app: two machines, *Show Log* | One window, *2 Machines — Logs*; the list switches to the second machine's log |
+| The stored options at 14 pt, wrapped | Long lines wrap at the window's edge; short lines one row high |
+| *View*: numbers on, wrapping off, size down to 11 | Shown at once; stored as `Monospace,noFontStyleName,11`; still so after a restart |
+| *Help > Installation Logs…* | This host's `/var/log/vbox-setup.log` |
+| New VM with the ISO, *More options* | Host defaults as prompts; `de-DE` refused in words; valid answers enable *Create and Install* (not pressed) |
+| The same with the OS family Windows and Asia/Kolkata | "Windows has no time zone for Asia/Kolkata; it would get GMT. Choose Asia/Calcutta (the same place)." |
+| Dark | Wrapped lines, numbers and the toolbar readable; nothing cut off |
+| `mvn test` | 175 tests pass (15 new) |
+
+Not tested: following a real installation (no machine was started: this
+sandbox has no vboxdrv, and the Additions only report from a running guest),
+a Windows ISO's answer files, `vbox-install.log` (this host has none), and
+the Qt log viewer reading what was stored here.
+
+Phase 27 (2026-12-21), on a machine made by VBoxManage in a new driverless
+sandbox (its own VBoxSVC, debug build), with the global extra data
+`GUI/ScaleFactor=1.5` and `GUI/DefaultCloseAction=PowerOff`. Driven through
+`VBoxClient` from a separate test program, then in the app with real mouse
+and keyboard input and `vboxfx.snapshotSettings` (light and dark). The
+results were read back with `VBoxManage getextradata` and from the `.vbox`
+file:
+
+| Check | Result |
+|---|---|
+| A machine with no extra data of its own | 150% and Power off, from the global extra data; the rest Qt's defaults |
+| Scaling modes offered | None, nearest neighbour, bilinear, bicubic (a debug Main) |
+| One save: 200%, no resizing, screens turned on and off, fast scaling, host key only, ask on closing, Detach and restoring the snapshot hidden; recording bilinear | `2`, `false`, `true`, `Performance`, `HostComboOnly`, `Ask` (the global would say Power off), `Detach,PowerOffRestoringSnapshot`; `videoScalingMode="2"` in the `.vbox` |
+| Back to the defaults, Save State on closing; bicubic | The keys removed; `SaveState`; bicubic |
+| VBoxSVC restarted | Still bicubic, Save State and 200% |
+| Scaling back to none | No `videoScalingMode` in the `.vbox` |
+| Neither Save State nor Power off offered, and the default hidden | Two problems; *Save* greyed |
+| In the app: Save State hidden, then Power off | The problem lines one by one; *Save* greyed; both gone when ticked again |
+| In the app: mouse capture *Never*, saved | `GUI/MouseCapturePolicy=Disabled` |
+| Light and dark | Notes wrap; each tab scrolls to its end |
+| `mvn test` | 160 tests pass (6 new) |
+
+Not tested: the Qt runtime window with these values (this sandbox runs no
+machines), recording with a scaling mode, a release build (where only
+*None* is offered), Windows and macOS hosts.
+
+Phase 26 (2026-12-21), in the same driverless sandbox as Phase 21, on disks
+and images made there (a 3000 MB VDI, a 3 MB file added as an ISO, a 1.44 MB
+floppy image). Driven through `VBoxClient` from a separate test program, then
+in the app with real mouse and keyboard input and `vboxfx.snapshotSettings`
+(light and dark). The results were read back from the files and with
+`VBoxManage natnetwork list`:
+
+| Check | Result |
+|---|---|
+| New 5 GB VMDK, split | `sp.vmdk` and three 2 GB parts |
+| The VDI copied to a split VMDK | Two parts, the same size |
+| Copies made bigger: VDI and VMDK (split) to 4 and 5 GB, VHD pre-allocated to 4 GB | The new sizes; the VHD fixed |
+| ISO and floppy image copied | Registered as RAW with new UUIDs; the files equal byte for byte |
+| A copy onto an existing file | Refused before Main is asked |
+| NAT network with IPv6, a prefix, the default route, two IPv4 rules (one name with a `:`) and an IPv6 rule | Read back as saved |
+| One rule changed, one dropped, one added; IPv6 and the route off | Read back; the prefix kept |
+| A rule taking over the name and host port another gives up | Saved (removals go first) |
+| A new network on 10.0.9.0/24 with IPv6 and no prefix | fd17:625c:f037:9::/64 |
+| Prefix fe80::/64 | Main refuses ("not unicast"); the old prefix kept. The dialog says so first |
+| Renamed with its rules; removed | Rules kept; gone |
+| In the app: d.vdi to a split VMDK made 6 GB | "Copying d.vdi to gui.vmdk: done"; four parts |
+| In the app: an ISO to `x.vdi`, then to `gui.iso` | "must end in .iso or .cdr" and Copy greyed; then copied, equal byte for byte |
+| In the app: NAT network Lab on 10.0.7.0/24 with IPv6, a rule to 10.0.2.15, then fixed to 10.0.7.15, and an IPv6 rule | The problem line first; then created as typed (`VBoxManage`: prefix fd17:625c:f037:7::/64, both rules); the list shows the prefix and 2 rules |
+| Edit: the IPv4 rule removed | Only the IPv6 rule left |
+| A NAT adapter's rules dialog (now shared with NAT networks) | Unchanged; an IPv6 rule shows in full |
+| Light and dark | Nothing cut off; the dialog as wide as its rules |
+| `mvn test` | 154 tests pass (5 new) |
+
+Not tested: changes to a NAT network that a running machine uses (Main
+refuses the addresses and IPv6 then and takes the rules at once; this
+sandbox runs no machines), traffic through the rules, a copy of a disk in
+use by a running machine, a real DVD (only a file of random bytes), Windows
+and macOS hosts.
+
+Phase 25 (2026-12-21), on three machines made by VBoxManage (128 MB each, the
+interpreter engine, in the same driverless sandbox as Phase 21): Enc with a
+SATA disk, an IDE DVD drive, OHCI and two adapters; Snap with snapshots that
+branch; Line with one line of two snapshots. Driven through `VBoxClient` from
+a separate test program, then in the app with real mouse and keyboard input
+and `vboxfx.snapshotSettings` (light and dark). The results were read back
+with `VBoxManage showvminfo` and `showmediuminfo`:
+
+| Check | Result |
+|---|---|
+| Defaults read | Not encrypted; TLS, no address, no video channel, quality 75; Medium audio, no limits |
+| One save: adapter 2 Generic UDPTunnel with three settings, a filter with hidden interfaces 0x6, RDP security on 127.0.0.1 with video at 60 %, High audio, 120 s and 50 MB, passthrough on the DVD drive | All read back as saved; `nic2="Generic"`, `vrdeproperty[Security/Method]="RDP"` and the others |
+| One generic setting changed, one taken away | Read back without it |
+| NAT again; passthrough off | NAT, the generic settings kept as Main keeps them; passthrough off |
+| A new disk in the same save as encryption on (AES-XTS128) | Both disks encrypted, id "Enc"; progress to 100 % |
+| No current password; a wrong one | The dialog's check, and the API's: nothing changed |
+| Snapshots that branch | Refused before any disk is touched |
+| One line of snapshots | Encrypted (base and differencing images), then decrypted |
+| The password alone, then the cipher alone (AES-XTS256) | Each read back; the old password no longer works |
+| Decrypted | `Encryption: disabled`; still a VDI |
+| In the app: encrypted Enc, box unticked, current password, Save | The Activity panel: "Saving the settings of Enc", then "Decrypting the disks of Enc", done; the disk decrypted |
+| *Hidden interfaces* `zz` | The problem line and OK greyed; the dialog grows to show it |
+| Generic adapter in the dialog | Driver, settings in the box; the page scrolls |
+| Light and dark | Nothing cut off |
+| `mvn test` | 149 tests pass (5 new) |
+
+Not tested: a real host DVD drive (this host has none, so the *Passthrough*
+box was not seen; the API sets it on a drive with no disc), traffic through
+UDPTunnel or VDE, the remote display server running with the new properties
+(no extension pack), a recording with the new limits, a machine started from
+encrypted disks, Windows and macOS hosts.
 
 Phase 24 (2026-12-21), on two machines made by VBoxManage (128 MB each, the
 interpreter engine, in the same driverless sandbox as Phase 21): Web with a
@@ -1300,15 +1766,32 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 ## Open questions
 
 - Is the bridge safe to call from several threads? All calls stay on one thread.
-- `finalize()`-based cleanup in the bridge will break once the JDK removes
-  finalization; it needs `Cleaner` or explicit release before that.
+- The bridge released the XPCOM object behind each Java proxy from the
+  proxy's `finalize()`. With finalization turned off
+  (`--finalization=disabled`, and once the JDK removes it) none was released.
+  Phase 30 changes `XPCOMJavaProxy` to release them through
+  `java.lang.ref.Cleaner` on Java 9 and later (fork PR #121, against
+  `main`, not yet in this branch); the manager needs no change for it.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
-- Settings not yet: host drives (passthrough), disk encryption, a USB
-  filter's masked interfaces, recording limits (time, size) and per-screen
-  options, remote display properties other than the ports, a Generic
-  attachment's driver properties, and releasing a
-  medium from a running machine in the media manager (it takes a write
-  lock, which Main refuses).
+- Settings not yet: per-screen recording options (Qt has none either),
+  encryption of the whole machine (its settings
+  file; Qt has none), secure boot in Details (reading it takes a lock), and
+  releasing a medium from a running machine in the media manager (it takes
+  a write lock, which Main refuses).
+- Disk encryption: a disk added later while the encryption stays as it is
+  is not encrypted, as in Qt; tick the box off and on again (or change the
+  cipher) to rewrite it.
+- Qt: when only the encryption password changes, `UIMachineSettingsGeneral`
+  passes an empty cipher to `IMedium::changeEncryption`, which Main takes as
+  "decrypt" and refuses because a password is given ("The password and
+  password identifier must be empty if the output should be unencrypted").
+  FX passes the disk's own cipher.
+- Main: `MachineConfigFile` reads a recording screen's `audioHz` (16-bit),
+  `audioBits` and `audioChannels` (8-bit) through 32-bit stores, so a rate
+  other than the default zeroes the bits and channels next to it when the
+  machine loads. A Low or High profile then reads back as Medium in Qt
+  after VBoxSVC restarts; FX goes by the rate when the channels read 0. To
+  fix in Main itself (its own change).
 - Main: `WebMWriter::writeSeekHeader` asserts that a recording is longer
   than 0 ms. One with a single video packet is not, unless its time stamp
   is 0, so in a debug build stopping it can end the machine's process.
@@ -1321,16 +1804,16 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   state. A debug VBoxSVC stops on an assertion then. Fixed in fork PR #82
   (merged into `main`, not yet into this branch).
 - Machine actions not yet: closing only the window of a detachable machine
-  from the manager (Qt has the item but not the code), a desktop shortcut,
-  and raising a VM window on Windows.
+  from the manager (Qt has the item but not the code), a desktop shortcut on
+  Windows and macOS (Qt makes a `.lnk` and an alias there), and raising a VM
+  window on Windows.
 - Java bindings: `IPerformanceCollector.queryMetricsData` of the XPCOM glue
   always fails (`IUnknown` has no constructor for what `Helper.wrap2` passes).
   FX calls the generated interface below it instead.
 - VM activity not yet: cloud machines, and the Qt runtime window's own
   activity page stays as it is.
 - Details not yet: secure boot (reading it takes a lock).
-- User interface not yet: the runtime window's other extra data (scale
-  factor, close actions, guest screen resizing) and macOS's Window menu.
+- User interface not yet: macOS's Window menu.
 - Main: a hard disk attached and detached again before the settings are
   saved keeps its reference to the machine until VBoxSVC restarts
   (`Machine::i_commitMedia` drops only disks attached before), so it can
@@ -1343,10 +1826,26 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   (`0-ff`, `zz`) made a debug VBoxSVC stop on an assertion; fixed in
   fork PR #61 (merged into `main`, not yet into this branch). The Qt
   GUI's field pattern still lets such values through.
-- Tools not yet: copying optical or floppy images, a VMDK split into 2 GB
-  files, resizing while copying, NAT port forwarding and IPv6, host-only
-  networks on macOS (`IHostOnlyNetwork`), installing extension packs (it
-  needs administrator rights through a helper), cloud profiles.
+- Tools not yet: host-only networks on macOS (`IHostOnlyNetwork`) and cloud
+  profiles. A NAT network's `localhostReachable`,
+  `forwardBroadcast`, MTU and MRU are `E_NOTIMPL` in Main, and the IPv6
+  loopback offset is stored but not read by the NAT service, so FX offers
+  none of them.
+- Main: a NAT network's loopback mapping could not be removed:
+  `NATNetwork::addLocalMapping` with offset 0 erased an empty range, and
+  VBoxManage's `natnetwork modify --loopback-4 delete` went through the list
+  of mappings to add. Fixed in fork PR #120 (merged into `main`, not yet into
+  this branch); until then FX says which mappings Main kept.
+- Main: a NAT network's IPv6 prefix is derived from its IPv4 prefix only
+  when the network is made (`NATNetwork::init`, from the default
+  10.0.2.0/24), and not when the IPv4 prefix changes; so a network made
+  with 10.0.9.0/24 gets fd17:625c:f037:2::/64. FX works the prefix out
+  from the chosen IPv4 prefix (fd17:625c:f037:9::/64) when the field is
+  left empty.
+- Qt (from reading the code, not run): `UIDetailsWidgetNATNetwork::prepareTabForwarding`
+  connects the IPv4 rules table's change signal to the IPv6 handler too,
+  and the IPv6 table's to nothing, so a change to the IPv6 rules alone is
+  not noticed (Apply stays greyed) until an IPv4 rule changes as well.
 - Host-only interface changes (create, edit, remove) are untested here: this
   build cannot load the vboxnetadp driver.
 - Clone, export, import not yet: cloud import/export; moving a disk to
@@ -1365,18 +1864,22 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   layout until the Qt manager saves it; both managers ignore it.
 - Drag and drop: whether Ctrl is held counts when the drag starts. Qt also
   follows it during the drag, but JavaFX does not report keys then.
-- Preferences not yet: checking for updates now.
 - Shortcuts: the list in `shortcuts.txt` was taken from the Qt sources
   (`globals/UIActionPool*.cpp`) and has to follow them by hand. The debugger's
   and the macOS Dock's actions are not in it; keys stored for them are kept.
-  Qt's *Snapshot Pane* and *Media Manager* shortcuts and the like can be set,
-  but this manager has no keys for those pages yet.
-- Logs not yet: the installer's log, several machines in one window, line
-  wrapping and the font size.
+  Qt's *Snapshot Pane* and *Media Manager* shortcuts work (Phase 29), the
+  *Network Manager* ones (Phase 31) and the *Extension Pack Manager* ones
+  (Phase 32); the *Cloud* ones can be set, but there are no cloud pages here.
+- Files: dropping them on the manager's window, which Qt opens in the same
+  way as those on its command line, is not offered.
+- Logs: choosing another font family goes back to its regular style. A style
+  that is neither bold nor italic (Light, say), stored by Qt, is kept but
+  drawn as the regular one.
 - The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and
   `glue-java.xsl` (fork PR #22, merged into `main`, not yet into this branch); the
   workaround here stays correct with or without it.
-- Unattended installation not yet: options only `VBoxManage unattended`
-  offers (time zone, locale, proxy, a post-install command), the Validation
-  Kit, and following the installation's progress.
-- Not yet: translations, packaging (jlink).
+- Unattended installation not yet: the Validation Kit. Main's country goes only
+  into Ubuntu's answer file, and FreeBSD's takes the full name unquoted, so
+  by reading the template a name with a space would break it; those are
+  Main's templates.
+- Not yet: translations; a package for Windows or macOS.

@@ -54,9 +54,11 @@ import org.vboxfx.model.ToolsCheck;
  * The Media tab: registered hard disks, optical and floppy images, like the
  * Qt Virtual Media Manager. Differencing disks made by snapshots are shown
  * under their parent. A medium can be removed only once nothing uses it;
- * Release detaches it from the current state of every machine first. Disks
- * can be copied (to VDI, VMDK or VHD), moved, compacted (VDI and VHD) and
- * resized; any medium's type and description are edited in the details.
+ * Release detaches it from the current state of every machine first. Any
+ * medium can be copied (a disk to VDI, VMDK or VHD, also split into 2 GB
+ * files or made bigger; an image byte for byte) and moved; disks can be
+ * compacted (VDI and VHD) and resized. Any medium's type and description
+ * are edited in the details.
  */
 final class MediaPane extends ToolsWindow.ToolPane
 {
@@ -117,6 +119,7 @@ final class MediaPane extends ToolsWindow.ToolPane
     private final Button compactBtn = button("Compact…", Material2OutlinedMZ.UNFOLD_LESS, this::compact);
     private final Button releaseBtn = button("Release…", Material2OutlinedAL.LINK_OFF, this::release);
     private final Button removeBtn = button("Remove…", Material2OutlinedAL.DELETE, this::remove);
+    private final Button refreshBtn;
 
     MediaPane(VBoxClient client, ToolsWindow.Runner runner)
     {
@@ -146,7 +149,7 @@ final class MediaPane extends ToolsWindow.ToolPane
             kind = (Kind) now.getUserData();
             show(null);
         });
-        Button refreshBtn = button(null, Material2OutlinedMZ.REFRESH, this::refresh);
+        refreshBtn = button(null, Material2OutlinedMZ.REFRESH, this::refresh);
         refreshBtn.getStyleClass().add(Styles.BUTTON_ICON);
         refreshBtn.setTooltip(new Tooltip("Read the list again"));
         HBox kindRow = new HBox(kindBox);
@@ -282,7 +285,7 @@ final class MediaPane extends ToolsWindow.ToolPane
         boolean disks = kind == Kind.HARD_DISK;
         boolean usable = sel.isPresent() && !inaccessible(sel.get());
         createBtn.setDisable(!disks);
-        copyBtn.setDisable(!(disks && usable));
+        copyBtn.setDisable(!usable);
         moveBtn.setDisable(!usable);
         resizeBtn.setDisable(!(disks && usable));
         compactBtn.setDisable(!(disks && usable && ToolsCheck.canCompact(sel.get().format())));
@@ -371,13 +374,14 @@ final class MediaPane extends ToolsWindow.ToolPane
     }
 
     /** What the Create Hard Disk dialog gives back. */
-    record NewDisk(String path, long bytes, boolean fixed) {}
+    record NewDisk(String path, long bytes, boolean fixed, boolean split) {}
 
     private void create()
     {
         createDialog().showAndWait()
                       .ifPresent(d -> after(runner.run("Creating " + new File(d.path()).getName(),
-                                                       p -> client.createDisk(d.path(), d.bytes(), d.fixed(), p))));
+                                                       p -> client.createDisk(d.path(), d.bytes(), d.fixed(),
+                                                                              d.split(), p))));
     }
 
     Dialog<NewDisk> createDialog()
@@ -402,53 +406,107 @@ final class MediaPane extends ToolsWindow.ToolPane
         HBox.setHgrow(path, Priority.ALWAYS);
         Spinner<Integer> size = SettingsDialog.intSpinner(1, 64 * 1024, 20, 1);
         CheckBox fixed = new CheckBox("Pre-allocate the full size");
+        CheckBox split = splitBox(path);
         GridPane g = ToolsWindow.grid();
         ToolsWindow.row(g, 0, "File", new HBox(8, path, browse));
         ToolsWindow.row(g, 1, "Size", ToolsWindow.withUnit(size, "GB"));
         ToolsWindow.row(g, 2, "", new VBox(4, fixed, ToolsWindow.note(
                 "Pre-allocated disks take longer to create and use their full size at once.")));
-        ToolsWindow.row(g, 3, "", ToolsWindow.note(
+        ToolsWindow.row(g, 3, "", split);
+        ToolsWindow.row(g, 4, "", ToolsWindow.note(
                 "The format follows the extension: .vdi (VirtualBox), .vmdk (VMware), .vhd (Hyper-V)."));
         return ToolsWindow.form(window(), "Create Hard Disk", Material2OutlinedMZ.NOTE_ADD, "Create", g,
                                 () -> ToolsCheck.newDisk(path.getText(), size.getValue() * 1024L,
                                                          exists(path.getText())),
-                                () -> new NewDisk(path.getText().strip(), size.getValue() * GB, fixed.isSelected()),
+                                () -> new NewDisk(path.getText().strip(), size.getValue() * GB, fixed.isSelected(),
+                                                  split.isSelected() && ToolsCheck.canSplit(path.getText())),
                                 path.textProperty(), size.valueProperty());
     }
 
-    /** What the Copy dialog gives back. */
-    record DiskCopy(String path, boolean fixed) {}
+    /**
+     * The "Split into files of up to 2 GB" box, which only a .vmdk path can
+     * use (Main's CreateSplit2G); it stays ticked while greyed out, and
+     * counts only for a .vmdk.
+     */
+    private static CheckBox splitBox(TextField path)
+    {
+        CheckBox split = new CheckBox("Split into files of up to 2 GB (VMDK only)");
+        split.disableProperty().bind(javafx.beans.binding.Bindings.createBooleanBinding(
+                () -> !ToolsCheck.canSplit(path.getText()), path.textProperty()));
+        return split;
+    }
+
+    /** What the Copy dialog gives back; newSize 0 keeps the disk's size. */
+    record DiskCopy(String path, boolean fixed, boolean split, long newSize) {}
 
     private void copy()
     {
         MediumInfo m = selected().orElseThrow();
         copyDialog(m).showAndWait().ifPresent(c -> after(runner.run(
                 "Copying " + m.name() + " to " + new File(c.path()).getName(),
-                p -> client.copyMedium(m.id(), c.path(), ToolsCheck.formatFor(c.path()), c.fixed(), p))));
+                p -> client.copyMedium(m.id(), m.deviceType(), c.path(), ToolsCheck.formatFor(c.path()), c.fixed(),
+                                       c.split(), c.newSize(), p))));
     }
 
     Dialog<DiskCopy> copyDialog(MediumInfo m)
     {
+        boolean disk = m.deviceType().equals("HardDisk");
         File source = new File(m.location());
         String base = source.getName().replaceFirst("\\.[^.]*$", "");
-        File proposed = new File(source.getParentFile(), base + "_copy.vdi");
+        /* An image keeps its extension when RAW takes it (.iso, .img and the like), as the format stays RAW. */
+        List<String> extensions = ToolsCheck.imageExtensions(m.deviceType());
+        String own = source.getName().contains(".")
+                     ? source.getName().substring(source.getName().lastIndexOf('.')).toLowerCase(java.util.Locale.ROOT)
+                     : "";
+        String ext = disk ? ".vdi" : extensions.contains(own) ? own : extensions.getFirst();
+        File proposed = new File(source.getParentFile(), base + "_copy" + ext);
         for (int i = 2; proposed.exists(); i++)
-            proposed = new File(source.getParentFile(), base + "_copy" + i + ".vdi");
+            proposed = new File(source.getParentFile(), base + "_copy" + i + ext);
         TextField path = new TextField(proposed.getPath());
-        Button browse = browseButton(path, "Copy " + m.name() + " to", true);
+        Button browse = browseButton(path, "Copy " + m.name() + " to", disk);
         HBox.setHgrow(path, Priority.ALWAYS);
-        CheckBox fixed = new CheckBox("Pre-allocate the full size (" + size(m.logicalSize()) + ")");
         GridPane g = ToolsWindow.grid();
-        ToolsWindow.row(g, 0, "Disk", new Label(m.name() + "  ·  " + size(m.logicalSize())));
+        ToolsWindow.row(g, 0, disk ? "Disk" : "Image", new Label(m.name() + "  ·  " + size(m.logicalSize())));
         ToolsWindow.row(g, 1, "Copy to", new HBox(8, path, browse));
+        String title = disk ? "Copy Hard Disk" : kind == Kind.OPTICAL ? "Copy Optical Disk Image"
+                                                                     : "Copy Floppy Disk Image";
+        if (!disk)
+        {
+            ToolsWindow.row(g, 2, "", ToolsWindow.note(
+                    "The image is copied byte for byte. The copy gets its own UUID; it is not attached to "
+                    + "any machine."));
+            return ToolsWindow.form(window(), title, Material2OutlinedAL.CONTENT_COPY, "Copy", g,
+                                    () -> ToolsCheck.copyImage(path.getText(), m.location(), exists(path.getText()),
+                                                               m.deviceType()),
+                                    () -> new DiskCopy(path.getText().strip(), true, false, 0), path.textProperty());
+        }
+        CheckBox fixed = new CheckBox("Pre-allocate the full size");
+        CheckBox split = splitBox(path);
+        CheckBox bigger = new CheckBox("Make the copy bigger");
+        Spinner<Integer> size = SettingsDialog.intSpinner(1, 64 * 1024, m.logicalSize() / GB + 1, 1);
+        HBox sizeRow = ToolsWindow.withUnit(size, "GB");
+        sizeRow.disableProperty().bind(bigger.selectedProperty().not());
         ToolsWindow.row(g, 2, "", fixed);
-        ToolsWindow.row(g, 3, "", ToolsWindow.note(
+        ToolsWindow.row(g, 3, "", split);
+        ToolsWindow.row(g, 4, "", new HBox(12, bigger, sizeRow));
+        ToolsWindow.row(g, 5, "", ToolsWindow.note(
                 "The format follows the extension: .vdi (VirtualBox), .vmdk (VMware), .vhd (Hyper-V). "
                 + (m.differencing() ? "This snapshot image is copied with its parents merged into one disk. " : "")
+                + "A bigger copy has the extra space unpartitioned. "
                 + "The copy is a new disk with its own UUID; it is not attached to any machine."));
-        return ToolsWindow.form(window(), "Copy Hard Disk", Material2OutlinedAL.CONTENT_COPY, "Copy", g,
-                                () -> ToolsCheck.copy(path.getText(), m.location(), exists(path.getText())),
-                                () -> new DiskCopy(path.getText().strip(), fixed.isSelected()), path.textProperty());
+        return ToolsWindow.form(window(), title, Material2OutlinedAL.CONTENT_COPY, "Copy", g,
+                                () ->
+                                {
+                                    List<String> p = new java.util.ArrayList<>(
+                                            ToolsCheck.copy(path.getText(), m.location(), exists(path.getText())));
+                                    if (bigger.isSelected())
+                                        p.addAll(ToolsCheck.copySize(m.logicalSize(), size.getValue() * GB));
+                                    return p;
+                                },
+                                () -> new DiskCopy(path.getText().strip(), fixed.isSelected(),
+                                                   split.isSelected() && ToolsCheck.canSplit(path.getText()),
+                                                   bigger.isSelected() ? size.getValue() * GB : 0),
+                                path.textProperty(), bigger.selectedProperty(), size.valueProperty());
     }
 
     private void move()
@@ -647,5 +705,13 @@ final class MediaPane extends ToolsWindow.ToolPane
         c.setPrefWidth(width);
         c.setCellValueFactory(cd -> new ReadOnlyStringWrapper(value.apply(cd.getValue().getValue())));
         return c;
+    }
+
+    /** The buttons Qt's Media Manager keys work, by action ID, for PaneKeys. */
+    java.util.Map<String, Button> keyedButtons()
+    {
+        return java.util.Map.of("AddMedium", addBtn, "CreateMedium", createBtn, "CopyMedium", copyBtn,
+                                "MoveMedium", moveBtn, "RemoveMedium", removeBtn, "ReleaseMedium", releaseBtn,
+                                "RefreshMedia", refreshBtn);
     }
 }
