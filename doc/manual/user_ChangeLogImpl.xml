@@ -100,6 +100,12 @@ Rules for adding a changelog entry to make them look more uniform:
     <itemizedlist>
 
       <listitem>
+        <para>Java XPCOM bindings: Release the objects behind Java proxies through
+          java.lang.ref.Cleaner instead of finalization with Java 9 and later, so
+          they are no longer leaked when finalization is disabled</para>
+      </listitem>
+
+      <listitem>
         <para>NVMe: Fixed the controller getting stuck or failing when the guest
           resets it during disk I/O, and a VM reset hanging afterwards</para>
       </listitem>
@@ -129,6 +135,13 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>3D: Fixed guests using the VMSVGA graphics controller being told that
+          the graphics commands were completed before the host GPU had finished
+          them, which could make the VM hang and caused wrong results of timer
+          queries</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed compute shaders started with indirect arguments
           (DispatchIndirect) doing nothing in guests using the VMSVGA graphics
           controller</para>
@@ -148,6 +161,12 @@ Rules for adding a changelog entry to make them look more uniform:
       <listitem>
         <para>3D: Fixed textures in the R11G11B10 floating-point format not
           working in Linux guests using the VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
+        <para>3D: Fixed rendering to or reading from multisampled array
+          textures in guests using the VMSVGA graphics controller, which could
+          hang the virtual machine</para>
       </listitem>
 
       <listitem>

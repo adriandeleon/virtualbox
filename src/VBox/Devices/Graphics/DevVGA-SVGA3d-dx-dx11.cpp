@@ -102,7 +102,22 @@ typedef struct DXDEVICE
     D3D11BLITTER                Blitter;               /* Blits one texture to another. */
 
     RTLISTANCHOR                listPendingQueries;    /* Pending queries (DXQUERY::nodePendingQuery). */
+
+    RTLISTANCHOR                listPendingFences;     /* Guest fences, oldest first (DXGPUFENCE::nodeFence). */
+    RTLISTANCHOR                listFreeFences;        /* Fences for reuse (DXGPUFENCE::nodeFence). */
+    uint32_t                    cPendingFences;        /* Number of elements in listPendingFences. */
 } DXDEVICE;
+
+/* Guest fence which is signalled when the host GPU reaches it. */
+typedef struct DXGPUFENCE
+{
+    RTLISTNODE                  nodeFence;             /* DXDEVICE::listPendingFences or listFreeFences. */
+    ID3D11Query                *pQuery;                /* D3D11_QUERY_EVENT */
+    uint32_t                    u32FenceId;            /* The guest fence. */
+} DXGPUFENCE;
+
+/* The guest can submit fences faster than the host GPU completes them. Limit the number of tracked fences. */
+#define DX_MAX_PENDING_FENCES 1024
 
 /* Kind of a texture view. */
 typedef enum VMSVGA3DBACKVIEWTYPE
@@ -1553,6 +1568,9 @@ static int dxDeviceCreate(PVMSVGA3DBACKEND pBackend, DXDEVICE *pDXDevice)
         rc = VERR_NOT_SUPPORTED;
 
     RTListInit(&pDXDevice->listPendingQueries);
+    RTListInit(&pDXDevice->listPendingFences);
+    RTListInit(&pDXDevice->listFreeFences);
+    pDXDevice->cPendingFences = 0;
 
     if (SUCCEEDED(hr))
     {
@@ -1571,9 +1589,28 @@ static int dxDeviceCreate(PVMSVGA3DBACKEND pBackend, DXDEVICE *pDXDevice)
 }
 
 
+static void dxDestroyFences(PRTLISTANCHOR pList)
+{
+    DXGPUFENCE *pFence, *pNext;
+    RTListForEachSafe(pList, pFence, pNext, DXGPUFENCE, nodeFence)
+    {
+        RTListNodeRemove(&pFence->nodeFence);
+        D3D_RELEASE(pFence->pQuery);
+        RTMemFree(pFence);
+    }
+}
+
+
 static void dxDeviceDestroy(PVMSVGA3DBACKEND pBackend, DXDEVICE *pDevice)
 {
     RT_NOREF(pBackend);
+
+    if (pDevice->listPendingFences.pNext) /* The lists are not initialized if the device creation failed early. */
+    {
+        dxDestroyFences(&pDevice->listPendingFences);
+        dxDestroyFences(&pDevice->listFreeFences);
+        pDevice->cPendingFences = 0;
+    }
 
     BlitRelease(&pDevice->Blitter);
 
@@ -2301,12 +2338,20 @@ static HRESULT dxRenderTargetViewCreate(PVGASTATECC pThisCC, SVGACOTableDXRTView
             }
             else
             {
-                desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
-                                   ? D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY
-                                   : D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
-                desc.Texture2DArray.MipSlice = pEntry->desc.tex.mipSlice;
-                desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
-                desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                /* The multisample array view has no mip slice, so its fields are in other places. */
+                if (pSurface->surfaceDesc.multisampleCount > 1)
+                {
+                    desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMSARRAY;
+                    desc.Texture2DMSArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DMSArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
+                else
+                {
+                    desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+                    desc.Texture2DArray.MipSlice = pEntry->desc.tex.mipSlice;
+                    desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE3D:
@@ -2382,13 +2427,21 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
             }
             else
             {
-                desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
-                                   ? D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY
-                                   : D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-                desc.Texture2DArray.MostDetailedMip = pEntry->desc.tex.mostDetailedMip;
-                desc.Texture2DArray.MipLevels = pEntry->desc.tex.mipLevels;
-                desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
-                desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                /* The multisample array view has no mip range, so its fields are in other places. */
+                if (pSurface->surfaceDesc.multisampleCount > 1)
+                {
+                    desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMSARRAY;
+                    desc.Texture2DMSArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DMSArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
+                else
+                {
+                    desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+                    desc.Texture2DArray.MostDetailedMip = pEntry->desc.tex.mostDetailedMip;
+                    desc.Texture2DArray.MipLevels = pEntry->desc.tex.mipLevels;
+                    desc.Texture2DArray.FirstArraySlice = pEntry->desc.tex.firstArraySlice;
+                    desc.Texture2DArray.ArraySize = pEntry->desc.tex.arraySize;
+                }
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE3D:
@@ -2527,12 +2580,20 @@ static HRESULT dxDepthStencilViewCreate(PVGASTATECC pThisCC, SVGACOTableDXDSView
             }
             else
             {
-                desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
-                                   ? D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY
-                                   : D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
-                desc.Texture2DArray.MipSlice = pEntry->mipSlice;
-                desc.Texture2DArray.FirstArraySlice = pEntry->firstArraySlice;
-                desc.Texture2DArray.ArraySize = pEntry->arraySize;
+                /* The multisample array view has no mip slice, so its fields are in other places. */
+                if (pSurface->surfaceDesc.multisampleCount > 1)
+                {
+                    desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMSARRAY;
+                    desc.Texture2DMSArray.FirstArraySlice = pEntry->firstArraySlice;
+                    desc.Texture2DMSArray.ArraySize = pEntry->arraySize;
+                }
+                else
+                {
+                    desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+                    desc.Texture2DArray.MipSlice = pEntry->mipSlice;
+                    desc.Texture2DArray.FirstArraySlice = pEntry->firstArraySlice;
+                    desc.Texture2DArray.ArraySize = pEntry->arraySize;
+                }
             }
             break;
         case SVGA3D_RESOURCE_TEXTURECUBE:
@@ -4293,6 +4354,97 @@ static DECLCALLBACK(int) vmsvga3dBackSurfaceBlitToScreen(PVGASTATECC pThisCC, VM
 }
 
 
+/* Send results of the completed queries to the guest. */
+static void dxProcessPendingQueries(PVGASTATECC pThisCC, DXDEVICE *pDXDevice)
+{
+    DXQUERY *pDXQuery, *pNext;
+    RTListForEachSafe(&pDXDevice->listPendingQueries, pDXQuery, pNext, DXQUERY, nodePendingQuery)
+    {
+        Assert(pDXQuery->u32QueryFlags & DX_QUERY_F_PENDING);
+        if (dxCheckQueryCompletion(pThisCC, pDXQuery) == VINF_TRY_AGAIN)
+            continue;
+
+        RTListNodeRemove(&pDXQuery->nodePendingQuery);
+        pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PENDING;
+    }
+}
+
+
+/** @interface_method_impl{VMSVGA3DBACKENDFUNCS3D,pfnGpuFenceInsert} */
+static DECLCALLBACK(int) vmsvga3dBackGpuFenceInsert(PVGASTATECC pThisCC, uint32_t u32FenceId)
+{
+    PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
+    AssertReturn(pState && pState->pBackend, VERR_INVALID_STATE);
+
+    DXDEVICE *pDXDevice = &pState->pBackend->dxDevice;
+    if (!pDXDevice->pDevice)
+        return VERR_INVALID_STATE;
+
+    if (pDXDevice->cPendingFences >= DX_MAX_PENDING_FENCES)
+        return VERR_TOO_MUCH_DATA;
+
+    DXGPUFENCE *pFence = RTListRemoveFirst(&pDXDevice->listFreeFences, DXGPUFENCE, nodeFence);
+    if (!pFence)
+    {
+        pFence = (DXGPUFENCE *)RTMemAllocZ(sizeof(*pFence));
+        if (!pFence)
+            return VERR_NO_MEMORY;
+
+        D3D11_QUERY_DESC qd;
+        RT_ZERO(qd);
+        qd.Query = D3D11_QUERY_EVENT;
+        HRESULT hr = pDXDevice->pDevice->CreateQuery(&qd, &pFence->pQuery);
+        if (FAILED(hr))
+        {
+            RTMemFree(pFence);
+            return VERR_NO_MEMORY;
+        }
+    }
+
+    pFence->u32FenceId = u32FenceId;
+    pDXDevice->pImmediateContext->End(pFence->pQuery);
+    /* The guest might wait for the fence, so the GPU has to start working on the commands now. */
+    pDXDevice->pImmediateContext->Flush();
+
+    RTListAppend(&pDXDevice->listPendingFences, &pFence->nodeFence);
+    ++pDXDevice->cPendingFences;
+    return VINF_SUCCESS;
+}
+
+
+/** @interface_method_impl{VMSVGA3DBACKENDFUNCS3D,pfnGpuFencePoll} */
+static DECLCALLBACK(int) vmsvga3dBackGpuFencePoll(PVGASTATECC pThisCC, bool fForce, uint32_t *pu32FenceId)
+{
+    PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
+    if (!pState || !pState->pBackend || !pState->pBackend->dxDevice.pDevice)
+        return VERR_NOT_FOUND;
+
+    DXDEVICE *pDXDevice = &pState->pBackend->dxDevice;
+    DXGPUFENCE *pFence = RTListGetFirst(&pDXDevice->listPendingFences, DXGPUFENCE, nodeFence);
+    if (!pFence)
+        return VERR_NOT_FOUND;
+
+    if (!fForce)
+    {
+        /* A failure means that the device is lost, i.e. there is nothing to wait for. */
+        BOOL queryData = FALSE;
+        HRESULT hr = pDXDevice->pImmediateContext->GetData(pFence->pQuery, &queryData, sizeof(queryData),
+                                                           D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (hr == S_FALSE)
+            return VINF_TRY_AGAIN;
+
+        /* The guest expects that queries before the fence are completed when the fence is signalled. */
+        dxProcessPendingQueries(pThisCC, pDXDevice);
+    }
+
+    *pu32FenceId = pFence->u32FenceId;
+    RTListNodeRemove(&pFence->nodeFence);
+    --pDXDevice->cPendingFences;
+    RTListAppend(&pDXDevice->listFreeFences, &pFence->nodeFence);
+    return VINF_SUCCESS;
+}
+
+
 static DECLCALLBACK(void) vmsvga3dBackProcessPendingTasks(PVGASTATE pThis, PVGASTATECC pThisCC)
 {
     PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
@@ -4310,16 +4462,7 @@ static DECLCALLBACK(void) vmsvga3dBackProcessPendingTasks(PVGASTATE pThis, PVGAS
         dxProcessPendingUpdates(pThisCC, pScreen);
     }
 
-    DXQUERY *pDXQuery, *pNext;
-    RTListForEachSafe(&pDXDevice->listPendingQueries, pDXQuery, pNext, DXQUERY, nodePendingQuery)
-    {
-        Assert(pDXQuery->u32QueryFlags & DX_QUERY_F_PENDING);
-        if (dxCheckQueryCompletion(pThisCC, pDXQuery) == VINF_TRY_AGAIN)
-            continue;
-
-        RTListNodeRemove(&pDXQuery->nodePendingQuery);
-        pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PENDING;
-    }
+    dxProcessPendingQueries(pThisCC, pDXDevice);
 }
 
 
@@ -10243,6 +10386,12 @@ static DECLCALLBACK(int) vmsvga3dBackDXEndQuery(PVGASTATECC pThisCC, PVMSVGA3DDX
             pDXQuery->u32QueryFlags |= DX_QUERY_F_PENDING;
         }
     }
+    else if (pDXQuery->u32QueryFlags & DX_QUERY_F_PENDING)
+    {
+        /* The guest has restarted a pending timestamp query and it is already finished. */
+        RTListNodeRemove(&pDXQuery->nodePendingQuery);
+        pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PENDING;
+    }
     return rc;
 }
 
@@ -14954,6 +15103,8 @@ static DECLCALLBACK(int) vmsvga3dBackQueryInterface(PVGASTATECC pThisCC, char co
                 p->pfnProcessPendingTasks      = vmsvga3dBackProcessPendingTasks;
                 p->pfnCreateOutputTarget       = vmsvga3dBackCreateOutputTarget;
                 p->pfnDestroyOutputTarget      = vmsvga3dBackDestroyOutputTarget;
+                p->pfnGpuFenceInsert           = vmsvga3dBackGpuFenceInsert;
+                p->pfnGpuFencePoll             = vmsvga3dBackGpuFencePoll;
             }
         }
         else

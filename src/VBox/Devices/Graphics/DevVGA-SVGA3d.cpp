@@ -1510,6 +1510,48 @@ void vmsvga3dProcessPendingTasks(PVGASTATE pThis, PVGASTATECC pThisCC)
 }
 
 
+/**
+ * Inserts a guest fence after the commands which have been passed to the host GPU so far.
+ *
+ * @returns VBox status code. On failure the backend does not track the fence and the caller must signal it.
+ * @param   pThisCC     The VGA/VMSVGA state for the current context.
+ * @param   u32FenceId  The guest fence. vmsvga3dGpuFencePoll returns it when the host GPU has reached it.
+ * @thread  FIFO
+ */
+int vmsvga3dGpuFenceInsert(PVGASTATECC pThisCC, uint32_t u32FenceId)
+{
+    PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
+
+    if (pThisCC->svga.p3dState && pSvgaR3State->pFuncs3D && pSvgaR3State->pFuncs3D->pfnGpuFenceInsert)
+        return pSvgaR3State->pFuncs3D->pfnGpuFenceInsert(pThisCC, u32FenceId);
+    return VERR_NOT_SUPPORTED;
+}
+
+
+/**
+ * Removes the oldest inserted guest fence if the host GPU has reached it.
+ *
+ * The results of the queries which precede the fence have been written to the guest memory on return, unless fForce is set.
+ *
+ * @returns VBox status code.
+ * @retval  VINF_SUCCESS if a fence has been removed, *pu32FenceId is valid.
+ * @retval  VINF_TRY_AGAIN if the host GPU has not reached the oldest fence yet.
+ * @retval  VERR_NOT_FOUND if there are no fences.
+ * @param   pThisCC     The VGA/VMSVGA state for the current context.
+ * @param   fForce      Remove the fence even if the host GPU has not reached it.
+ * @param   pu32FenceId Where to store the guest fence.
+ * @thread  FIFO
+ */
+int vmsvga3dGpuFencePoll(PVGASTATECC pThisCC, bool fForce, uint32_t *pu32FenceId)
+{
+    PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
+
+    if (pThisCC->svga.p3dState && pSvgaR3State->pFuncs3D && pSvgaR3State->pFuncs3D->pfnGpuFencePoll)
+        return pSvgaR3State->pFuncs3D->pfnGpuFencePoll(pThisCC, fForce, pu32FenceId);
+    return VERR_NOT_FOUND;
+}
+
+
 int vmsvga3dCreateOutputTarget(PVGASTATE pThis, PVGASTATECC pThisCC, VMSVGAOUTPUTTARGET *pOutputTarget)
 {
     PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
