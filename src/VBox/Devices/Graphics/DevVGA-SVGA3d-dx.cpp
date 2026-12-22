@@ -1364,8 +1364,15 @@ static int dxEndQuery(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3d
 {
     PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
 
+    /* Timestamp query has no Begin, the guest just ends it again in order to get a new timestamp. */
+    bool const fTimestampRestart =    pEntry->type == SVGA3D_QUERYTYPE_TIMESTAMP
+                                   && (   pEntry->state == SVGADX_QDSTATE_PENDING
+                                       || pEntry->state == SVGADX_QDSTATE_FINISHED);
+
     int rc = VINF_SUCCESS;
-    if (pEntry->state == SVGADX_QDSTATE_ACTIVE || pEntry->state == SVGADX_QDSTATE_IDLE)
+    if (   pEntry->state == SVGADX_QDSTATE_ACTIVE
+        || pEntry->state == SVGADX_QDSTATE_IDLE
+        || fTimestampRestart)
     {
         uint32_t u32QueryState;
 
@@ -1374,7 +1381,7 @@ static int dxEndQuery(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3d
             /* Backend will write the result back when is it ready. */
             if (pEntry->type == SVGA3D_QUERYTYPE_TIMESTAMP)
             {
-                ASSERT_GUEST(pEntry->state == SVGADX_QDSTATE_IDLE); /* Timestamp query has no Begin. */
+                ASSERT_GUEST(pEntry->state != SVGADX_QDSTATE_ACTIVE); /* Timestamp query has no Begin. */
 
                 u32QueryState = SVGA3D_QUERYSTATE_PENDING;
                 dxMobWrite(pSvgaR3State, pEntry->mobid, pEntry->offset, &u32QueryState, sizeof(u32QueryState));

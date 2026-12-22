@@ -129,6 +129,13 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>3D: Fixed guests using the VMSVGA graphics controller being told that
+          the graphics commands were completed before the host GPU had finished
+          them, which could make the VM hang and caused wrong results of timer
+          queries</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed compute shaders started with indirect arguments
           (DispatchIndirect) doing nothing in guests using the VMSVGA graphics
           controller</para>
