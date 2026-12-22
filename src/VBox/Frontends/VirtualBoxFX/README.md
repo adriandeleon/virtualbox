@@ -865,8 +865,10 @@ never blocked for a whole operation. Results reach the FX thread through
 
 ## Test results
 
-Fork `main` merged in (2026-12-22, up to PR #120), checked against a debug
-build of that `main`, in a sandbox of its own without vboxdrv:
+Fork `main` merged in (2026-12-22, up to PR #122), checked against a debug
+build of `main` as of PR #120, in a sandbox of its own without vboxdrv; then
+again with the Java bridge of PR #121 in it and `--finalization=disabled`,
+with the same results:
 
 | Check | Result |
 |---|---|
@@ -878,7 +880,7 @@ build of that `main`, in a sandbox of its own without vboxdrv:
 | `vboxfx.snapshot` on the package | All 44 captures, no errors |
 
 Not tested: the fixes that need a running machine (PR #79's recordings, PR
-#82's saved states).
+#82's saved states, the 3D graphics of PRs #116 and #122).
 
 Phase 33 (2026-12-22), in the Phase 29 sandbox (its own VBoxSVC, debug build,
 no vboxdrv), on the package:
@@ -1784,9 +1786,8 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - The bridge released the XPCOM object behind each Java proxy from the
   proxy's `finalize()`. With finalization turned off
   (`--finalization=disabled`, and once the JDK removes it) none was released.
-  Phase 30 changes `XPCOMJavaProxy` to release them through
-  `java.lang.ref.Cleaner` on Java 9 and later (fork PR #121, against
-  `main`, not yet in this branch); the manager needs no change for it.
+  Fixed in this branch (fork PR #121): `XPCOMJavaProxy` releases them through
+  `java.lang.ref.Cleaner` on Java 9 and later; the manager needed no change.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
 - Settings not yet: per-screen recording options (Qt has none either),
   encryption of the whole machine (its settings
