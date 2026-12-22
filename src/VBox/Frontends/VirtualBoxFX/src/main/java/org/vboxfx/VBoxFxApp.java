@@ -1,5 +1,6 @@
 package org.vboxfx;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.prefs.Preferences;
 
@@ -8,7 +9,9 @@ import javafx.application.ColorScheme;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
+import javafx.collections.ListChangeListener;
 import javafx.scene.Scene;
+import javafx.scene.image.Image;
 import javafx.scene.control.Label;
 import javafx.scene.control.MenuBar;
 import javafx.scene.layout.BorderPane;
@@ -16,6 +19,7 @@ import javafx.scene.layout.HeaderBar;
 import javafx.scene.layout.HeaderDragType;
 import javafx.stage.Stage;
 import javafx.stage.StageStyle;
+import javafx.stage.Window;
 import javafx.util.Subscription;
 
 import org.vboxfx.ui.DevCapture;
@@ -47,6 +51,19 @@ public class VBoxFxApp extends Application
     @Override
     public void start(Stage primary)
     {
+        /* VirtualBox's icon (src/VBox/Artwork/OSE) on every window and dialog of the app. */
+        List<Image> icons = List.of(16, 32, 48, 64, 128).stream()
+                .map(px -> new Image(Objects.requireNonNull(
+                        getClass().getResource("app/virtualbox-" + px + "px.png")).toExternalForm()))
+                .toList();
+        Window.getWindows().addListener((ListChangeListener<Window>) c ->
+        {
+            while (c.next())
+                for (Window w : c.getAddedSubList())
+                    if (w instanceof Stage s && s.getIcons().isEmpty())
+                        s.getIcons().setAll(icons);
+        });
+
         /* -Dvboxfx.theme wins; otherwise the theme last chosen with the Dark toggle. */
         String theme = System.getProperty("vboxfx.theme", "");
         boolean dark = theme.isBlank() ? prefs.getBoolean("dark", false) : "dark".equalsIgnoreCase(theme);

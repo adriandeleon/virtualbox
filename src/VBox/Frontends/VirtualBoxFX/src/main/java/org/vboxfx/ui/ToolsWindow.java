@@ -111,6 +111,7 @@ final class ToolsWindow extends Stage
         media = new MediaPane(client, runner);
         PaneKeys.install(media, shortcuts, media.keyedButtons());
         networks = new NetworksPane(client, runner);
+        PaneKeys.install(networks, shortcuts, networks::keyedButtons);
         activity = new ActivityOverviewPane(client, machines, openActivity, this::showsActivity);
         tabs.getTabs().addAll(tab(MEDIA, Material2OutlinedMZ.STORAGE, media),
                               tab(NETWORKS, Material2OutlinedAL.DEVICE_HUB, networks),

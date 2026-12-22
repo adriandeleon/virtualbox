@@ -146,7 +146,8 @@ launches the existing Qt `VirtualBoxVM` window via
       while attached, Writethrough or Shareable with snapshots, Shareable
       on a dynamic disk.
     - Phase 29: the Qt *Media Manager* shortcuts (Ctrl+Shift+A, C, O, M, R,
-      L and F5) work in this tab, not while a text field has the focus.
+      L and F) work in this tab, not while a text field has the focus.
+      Phase 31: F5 as well, Qt's second key for *Refresh*.
   - *Networks*: create, change and remove NAT networks (name, IPv4 prefix,
     DHCP); create, change (address, mask, DHCP server) and remove host-only
     interfaces. Phase 26 adds, as Qt's network manager: a NAT network's
@@ -164,6 +165,9 @@ launches the existing Qt `VirtualBoxVM` window via
     them). Offsets 1 (the gateway) and 3 (the DNS proxy) and offsets outside
     the network are refused in words. Main cannot remove a mapping yet (see
     Open questions); FX says which it kept.
+    Phase 31: the Qt *Network Manager* shortcuts (Ctrl+Shift+C, R, P and F,
+    and F5) work in this tab, on the NAT or the host-only section, whichever
+    had the focus last; *Properties* opens the editor.
   - *Extension Packs*: the installed packs and whether they are usable.
   Mistakes are listed in words before anything is sent. Results show in the
   window's status line and the Activity panel.
@@ -633,6 +637,8 @@ launches the existing Qt `VirtualBoxVM` window via
 - Icons: Material Design 2 (outlined) icons from Ikonli for actions, tabs,
   detail rows, snapshots and activity status; they follow the theme's colours.
   Machines show the Qt GUI's own guest OS images, with a state badge.
+  Every window has VirtualBox's own icon (Phase 31, from
+  `src/VBox/Artwork/OSE`, as the Linux installer ships it).
 
 ## Prerequisites
 
@@ -696,6 +702,20 @@ options. The launcher can be linked to from elsewhere (`~/bin`). The runtime
 has only English locale data (`jdk.localedata` is left out), which is what the
 manager shows. Linux only, as the launcher is a shell script and the bridge
 here is XPCOM.
+
+`--install-desktop-entry` (Phase 31) puts VirtualBoxFX in the desktop's
+application menu for this user: it writes
+`$XDG_DATA_HOME/applications/virtualboxfx.desktop` (by default under
+`~/.local/share`), which starts this launcher, with `--vbox-home` when one is
+given, and shows VirtualBox's icon (`share/icons/virtualboxfx.svg` in the
+package). `--remove-desktop-entry` takes it away. Neither replaces nor
+removes a file of that name that VirtualBoxFX did not write. A package in a
+folder with `%` in its path is refused: GLib looks for the program before it
+reads `%%`, so GNOME could not start it.
+
+```bash
+target/VirtualBoxFX/bin/VirtualBoxFX --vbox-home ~/src/vbox/out/linux.amd64/debug/bin --install-desktop-entry
+```
 
 Options (Maven properties passed through to the app):
 
@@ -804,6 +824,27 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 31 (2026-12-21), in the Phase 29 sandbox (its own VBoxSVC, debug build,
+no vboxdrv), on the package:
+
+| Check | Result |
+|---|---|
+| Networks tab, a NAT network selected, Ctrl+Shift+P | Its editor opens |
+| A NAT network added with VBoxManage, then F5 | It is listed |
+| The host-only section focused (it has no networks), Ctrl+Shift+P | Nothing opens: the keys follow that section, whose Edit is off |
+| The added NAT network selected, Ctrl+Shift+R | The Remove question for it; removed |
+| Media tab: a disk added with VBoxManage, no key, then F5 | Not listed, then listed |
+| The windows' icon (`_NET_WM_ICON`) | VirtualBox's icon, 128 px, on the manager, the Tools window and the NAT editor |
+| `--install-desktop-entry` from a folder with spaces, `$`, `"`, `\` and backticks in its path, with `--vbox-home` | `desktop-file-validate` passes; `gio launch` of the entry gives the launcher that exact path and the arguments (a stub in the launcher's place printed them) |
+| The same from a folder with `%` | Refused (exit 1) |
+| A `virtualboxfx.desktop` that VirtualBoxFX did not write | Kept by both install and remove (exit 1) |
+| `--remove-desktop-entry` twice | Removed, then "There is no …" (exit 0) |
+| `mvn package` | 184 tests pass (1 new) |
+
+Not tested: the entry in a desktop's application menu (the test desktop is
+headless and refuses screenshots), the *Create* key on the host-only section
+(it would make a host interface), desktops other than GNOME.
 
 Phase 30 (2026-12-21), in the Phase 29 sandbox (its own VBoxSVC, debug build,
 no vboxdrv):
@@ -1745,9 +1786,12 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Shortcuts: the list in `shortcuts.txt` was taken from the Qt sources
   (`globals/UIActionPool*.cpp`) and has to follow them by hand. The debugger's
   and the macOS Dock's actions are not in it; keys stored for them are kept.
-  Qt's *Snapshot Pane* and *Media Manager* shortcuts work (Phase 29); the
-  *Network Manager*, *Extension Pack Manager* and *Cloud* ones can be set,
-  but this manager has no keys for those pages yet.
+  Qt's *Snapshot Pane* and *Media Manager* shortcuts work (Phase 29), and
+  the *Network Manager* ones (Phase 31); the *Extension Pack Manager* and
+  *Cloud* ones can be set, but those pages have no such actions here yet.
+- Escape does not close the NAT network editor while one of its text fields
+  has the focus (seen in Phase 31; other form dialogs probably alike). The
+  field keeps the key; why is not known yet.
 - Logs: the font's style (bold, italic) is not offered; choosing a family
   drops the style Qt stored.
 - The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and
@@ -1757,5 +1801,4 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   into Ubuntu's answer file, and FreeBSD's takes the full name unquoted, so
   by reading the template a name with a space would break it; those are
   Main's templates.
-- Not yet: translations; a package for Windows or macOS, a `.desktop` entry
-  and icon for the manager itself.
+- Not yet: translations; a package for Windows or macOS.

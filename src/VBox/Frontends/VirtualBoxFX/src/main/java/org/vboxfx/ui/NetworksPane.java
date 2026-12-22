@@ -2,6 +2,7 @@ package org.vboxfx.ui;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -51,6 +52,11 @@ final class NetworksPane extends ToolsWindow.ToolPane
     private final Button natRemove = button("Remove…", Material2OutlinedAL.DELETE, this::removeNat);
     private final Button hostEdit = button("Edit…", Material2OutlinedAL.EDIT, this::editHostOnly);
     private final Button hostRemove = button("Remove…", Material2OutlinedAL.DELETE, this::removeHostOnly);
+    private final Button natCreate = button("Create…", Material2OutlinedAL.ADD, this::createNat);
+    private final Button hostCreate = button("Create", Material2OutlinedAL.ADD, this::createHostOnly);
+    private final Button refreshBtn = button("Refresh", Material2OutlinedMZ.REFRESH, this::refresh);
+    /** The section the Network Manager keys work on: the one whose table or buttons had the focus last. */
+    private boolean hostOnlyKeys;
 
     NetworksPane(VBoxClient client, ToolsWindow.Runner runner)
     {
@@ -82,19 +88,35 @@ final class NetworksPane extends ToolsWindow.ToolPane
         VBox box = new VBox(8,
                 section("NAT Networks", Material2OutlinedAL.DEVICE_HUB,
                         "Machines on the same NAT network reach each other, and the outside through the host."),
-                ToolsWindow.toolbar(button("Create…", Material2OutlinedAL.ADD, this::createNat), natEdit, natRemove,
-                                    null, button("Refresh", Material2OutlinedMZ.REFRESH, this::refresh)),
+                ToolsWindow.toolbar(natCreate, natEdit, natRemove, null, refreshBtn),
                 nat,
                 section("Host-only Networks", Material2OutlinedMZ.ROUTER,
                         "A network between the host and its machines only, with no outside access."),
-                ToolsWindow.toolbar(button("Create", Material2OutlinedAL.ADD, this::createHostOnly), hostEdit,
-                                    hostRemove),
+                ToolsWindow.toolbar(hostCreate, hostEdit, hostRemove),
                 hostOnly);
         VBox.setVgrow(nat, Priority.ALWAYS);
         VBox.setVgrow(hostOnly, Priority.ALWAYS);
         box.setPadding(new Insets(12));
         setCenter(box);
         updateActions();
+        for (javafx.scene.Node n : List.of(nat, natCreate, natEdit, natRemove))
+            n.focusedProperty().addListener((o, was, now) -> hostOnlyKeys &= !now);
+        for (javafx.scene.Node n : List.of(hostOnly, hostCreate, hostEdit, hostRemove))
+            n.focusedProperty().addListener((o, was, now) -> hostOnlyKeys |= now);
+    }
+
+    /**
+     * The buttons of Qt's Network Manager actions, for PaneKeys: those of the NAT section, or of
+     * the host-only section when that was used last. Qt's Properties shows the details beside the
+     * list; here it opens the editor.
+     */
+    Map<String, Button> keyedButtons()
+    {
+        return hostOnlyKeys
+               ? Map.of("CreateNetwork", hostCreate, "RemoveNetwork", hostRemove,
+                        "ToggleNetworkProperties", hostEdit, "RefreshNetworks", refreshBtn)
+               : Map.of("CreateNetwork", natCreate, "RemoveNetwork", natRemove,
+                        "ToggleNetworkProperties", natEdit, "RefreshNetworks", refreshBtn);
     }
 
     @Override

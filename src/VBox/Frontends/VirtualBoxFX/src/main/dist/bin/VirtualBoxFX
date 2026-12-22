@@ -14,16 +14,38 @@
 # Arguments starting with -D or -X go to Java, e.g. -Dvboxfx.theme=dark;
 # $VBOXFX_JAVA_OPTIONS adds more Java options.
 #
+# --install-desktop-entry adds VirtualBoxFX to the desktop's application menu
+# for this user (a .desktop file in $XDG_DATA_HOME/applications that starts
+# this launcher, with --vbox-home if one is given); --remove-desktop-entry
+# takes it away again.
+#
 
 usage()
 {
     echo "Usage: $0 [--vbox-home DIR] [-Dproperty=value ...]"
+    echo "       $0 [--vbox-home DIR] --install-desktop-entry"
+    echo "       $0 --remove-desktop-entry"
+}
+
+# A .desktop file value. As an Exec argument ($2 = arg) it is put in double
+# quotes, inside which \ " ` and $ get a backslash; then, as in any value,
+# each backslash is doubled. (A % would be written %%, but GLib looks for the
+# program before it reads %%, so install refuses paths with a % instead.)
+desktop_value()
+{
+    if [ "$2" = arg ]; then
+        printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g')"
+    else
+        printf '%s' "$1" | sed -e 's/\\/\\\\/g'
+    fi
 }
 
 self=$(readlink -f "$0" 2>/dev/null || echo "$0")
 here=$(cd "$(dirname "$self")/.." && pwd) || exit 1
 
 vbox_home=${VBOXFX_VBOX_HOME:-}
+vbox_home_arg=
+desktop=
 # Goes through the arguments once, putting the Java ones back at the end.
 count=$#
 while [ "$count" -gt 0 ]; do
@@ -34,11 +56,19 @@ while [ "$count" -gt 0 ]; do
         --vbox-home)
             [ "$count" -gt 0 ] || { usage >&2; exit 2; }
             vbox_home=$1
+            vbox_home_arg=$1
             shift
             count=$((count - 1))
             ;;
         --vbox-home=*)
             vbox_home=${arg#--vbox-home=}
+            vbox_home_arg=$vbox_home
+            ;;
+        --install-desktop-entry)
+            desktop=install
+            ;;
+        --remove-desktop-entry)
+            desktop=remove
             ;;
         -D*|-X*)
             set -- "$@" "$arg"
@@ -54,6 +84,56 @@ while [ "$count" -gt 0 ]; do
             ;;
     esac
 done
+
+entry=${XDG_DATA_HOME:-$HOME/.local/share}/applications/virtualboxfx.desktop
+# Both replace or remove only a file this launcher wrote.
+if [ -n "$desktop" ] && [ -e "$entry" ] && ! grep -q '^X-VirtualBoxFX=true$' "$entry"; then
+    echo "$0: $entry was not made by VirtualBoxFX; it is kept." >&2
+    exit 1
+fi
+if [ "$desktop" = remove ]; then
+    if [ ! -f "$entry" ]; then
+        echo "There is no $entry."
+        exit 0
+    fi
+    rm -f -- "$entry" || exit 1
+    echo "Removed $entry."
+    exit 0
+fi
+if [ "$desktop" = install ]; then
+    if [ -n "$vbox_home_arg" ]; then
+        vbox_home_arg=$(cd "$vbox_home_arg" && pwd) || exit 1
+    fi
+    case "$here$vbox_home_arg" in
+        *%*)
+            echo "$0: GNOME cannot start a program from a folder with % in its path; move the package." >&2
+            exit 1
+            ;;
+    esac
+    exec_line=$(desktop_value "$here/bin/VirtualBoxFX" arg)
+    if [ -n "$vbox_home_arg" ]; then
+        exec_line="$exec_line --vbox-home $(desktop_value "$vbox_home_arg" arg)"
+    fi
+    mkdir -p "$(dirname "$entry")" || exit 1
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=VirtualBoxFX"
+        echo "GenericName=Virtual Machine Manager"
+        echo "Comment=Create and manage VirtualBox virtual machines"
+        printf 'Exec=%s\n' "$exec_line" # Not echo: dash's echo would take the backslashes.
+        printf 'Icon=%s\n' "$(desktop_value "$here/share/icons/virtualboxfx.svg")"
+        echo "Terminal=false"
+        echo "Categories=Emulator;System;"
+        echo "StartupWMClass=org.vboxfx.VBoxFxApp" # JavaFX names the windows after the Application class.
+        echo "X-VirtualBoxFX=true"
+    } > "$entry" || exit 1
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q "$(dirname "$entry")"
+    fi
+    echo "Wrote $entry."
+    exit 0
+fi
 
 bridge=sdk/bindings/xpcom/java/vboxjxpcom.jar
 if [ -z "$vbox_home" ]; then

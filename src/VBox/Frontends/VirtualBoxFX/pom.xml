@@ -108,6 +108,18 @@
                     <include>os_*.png</include>
                 </includes>
             </resource>
+            <!-- VirtualBox's own icon for the windows, as the Linux installer ships it. -->
+            <resource>
+                <directory>${project.basedir}/../../Artwork/OSE</directory>
+                <targetPath>org/vboxfx/app</targetPath>
+                <includes>
+                    <include>virtualbox-16px.png</include>
+                    <include>virtualbox-32px.png</include>
+                    <include>virtualbox-48px.png</include>
+                    <include>virtualbox-64px.png</include>
+                    <include>virtualbox-128px.png</include>
+                </includes>
+            </resource>
         </resources>
         <plugins>
             <plugin>
@@ -188,6 +200,8 @@
                                         <filter token="VBOX_BIN" value="${dist.vbox}"/>
                                     </filterset>
                                 </copy>
+                                <copy file="${project.basedir}/../../Artwork/OSE/virtualbox.svg"
+                                      tofile="${dist}/share/icons/virtualboxfx.svg"/>
                                 <chmod file="${dist}/bin/VirtualBoxFX" perm="a+rx"/>
                             </target>
                         </configuration>
