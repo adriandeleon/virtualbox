@@ -661,10 +661,41 @@ launches the existing Qt `VirtualBoxVM` window via
 ```bash
 mvn -q test              # unit tests (formats and checks)
 mvn -q compile exec:exec # run the manager
+mvn -q package           # target/VirtualBoxFX, a folder that runs on its own
 ```
 
 The app runs as the named module `org.vboxfx` on the module path, with
 `vboxjxpcom` as an automatic module.
+
+### The package (Phase 30)
+
+`mvn package` makes `target/VirtualBoxFX` (about 75 MB), which can be copied
+anywhere and needs neither Maven nor a JDK:
+
+```
+bin/VirtualBoxFX   the launcher (src/main/dist/bin)
+lib/               virtualboxfx.jar, the app
+runtime/           a Java runtime made by jlink: the JDK modules the app uses,
+                   JavaFX with its native libraries, AtlantaFX and Ikonli
+```
+
+The Java XPCOM bridge is not in it: `vboxjxpcom.jar` and `libvboxjxpcom.so`
+have to come from the VirtualBox whose VBoxSVC the manager talks to, built with
+`VBOX_WITH_JXPCOM := 1` (VirtualBox's own packages do not build it). The
+launcher takes them from the first of `--vbox-home DIR`, `$VBOXFX_VBOX_HOME`,
+the build output the package was made from (`vbox.bin`), `/usr/lib/virtualbox`
+and `/opt/VirtualBox` that has them, and says so when none has.
+
+```bash
+target/VirtualBoxFX/bin/VirtualBoxFX --vbox-home ~/src/vbox/out/linux.amd64/debug/bin -Dvboxfx.theme=dark
+```
+
+Arguments starting with `-D` or `-X` go to Java, so the properties below work
+as `-Dvboxfx.theme=dark` and so on; `$VBOXFX_JAVA_OPTIONS` adds more Java
+options. The launcher can be linked to from elsewhere (`~/bin`). The runtime
+has only English locale data (`jdk.localedata` is left out), which is what the
+manager shows. Linux only, as the launcher is a shell script and the bridge
+here is XPCOM.
 
 Options (Maven properties passed through to the app):
 
@@ -773,6 +804,25 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 30 (2026-12-21), in the Phase 29 sandbox (its own VBoxSVC, debug build,
+no vboxdrv):
+
+| Check | Result |
+|---|---|
+| `mvn package` | `target/VirtualBoxFX`, about 75 MB (jlink with `zip-6`); the whole build with the tests takes seconds |
+| The launcher with no bridge (`VBOXFX_VBOX_HOME=/nonexistent`), an unknown argument, `--help` | The message naming `VBOX_WITH_JXPCOM` (exit 1), the usage (exit 2), the usage (exit 0) |
+| The package as built | Starts on its own runtime; JavaFX's libraries load from `runtime/lib`, not `~/.openjfx` |
+| The package copied elsewhere, started through a symlink, with `--vbox-home` and `-D` values with spaces and quotes | The arguments reach Java as given; dark theme |
+| The bridge with `Cleaner`: 3 rounds of 100 guest OS type lists (228 objects), a GC after each, finalization off | 684 native releases (`finalizeProxy`, counted in gdb); the old bridge: none |
+| The same, finalization on | 228 releases for one round with either bridge; none twice |
+| The app on the new bridge, finalization off, 40 s of selecting machines and tabs, two GCs | 66 releases; no exception; the app keeps running |
+| `kmk` of `vboxjxpcom.jar` in a worktree of fork `main` | Builds; the 5 compiler warnings are the ones the old code has |
+| `mvn test` | 183 tests pass |
+
+Not tested: the package on another Linux, a VirtualBox installed in
+`/usr/lib/virtualbox` with the bridge (none here has it), and the bridge built
+with Java 8 or older (it then keeps `finalize()`).
 
 Phase 29 (2026-12-21), in a new driverless sandbox (its own VBoxSVC, debug
 build, no network) with the Phase 28 ISO that Main takes for a Debian 13
@@ -1593,8 +1643,12 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 ## Open questions
 
 - Is the bridge safe to call from several threads? All calls stay on one thread.
-- `finalize()`-based cleanup in the bridge will break once the JDK removes
-  finalization; it needs `Cleaner` or explicit release before that.
+- The bridge released the XPCOM object behind each Java proxy from the
+  proxy's `finalize()`. With finalization turned off
+  (`--finalization=disabled`, and once the JDK removes it) none was released.
+  Phase 30 changes `XPCOMJavaProxy` to release them through
+  `java.lang.ref.Cleaner` on Java 9 and later (fork PR #121, against
+  `main`, not yet in this branch); the manager needs no change for it.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
 - Settings not yet: per-screen recording options (Qt has none either),
   encryption of the whole machine (its settings
@@ -1655,11 +1709,11 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   `forwardBroadcast`, MTU and MRU are `E_NOTIMPL` in Main, and the IPv6
   loopback offset is stored but not read by the NAT service, so FX offers
   none of them.
-- Main: a NAT network's loopback mapping cannot be removed.
-  `NATNetwork::addLocalMapping` with offset 0 is meant to remove it, but
-  calls `erase(it, it)`, an empty range; VBoxManage's
-  `natnetwork modify --loopback-4 delete` goes through the list of mappings
-  to add instead. To fix in Main itself (its own change).
+- Main: a NAT network's loopback mapping could not be removed:
+  `NATNetwork::addLocalMapping` with offset 0 erased an empty range, and
+  VBoxManage's `natnetwork modify --loopback-4 delete` went through the list
+  of mappings to add. Fixed in fork PR #120 (merged into `main`, not yet into
+  this branch); until then FX says which mappings Main kept.
 - Main: a NAT network's IPv6 prefix is derived from its IPv4 prefix only
   when the network is made (`NATNetwork::init`, from the default
   10.0.2.0/24), and not when the IPv4 prefix changes; so a network made
@@ -1703,4 +1757,5 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   into Ubuntu's answer file, and FreeBSD's takes the full name unquoted, so
   by reading the template a name with a space would break it; those are
   Main's templates.
-- Not yet: translations, packaging (jlink).
+- Not yet: translations; a package for Windows or macOS, a `.desktop` entry
+  and icon for the manager itself.

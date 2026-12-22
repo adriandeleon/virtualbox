@@ -1,0 +1,83 @@
+#!/bin/sh
+#
+# VirtualBoxFX launcher: runs the manager on the Java runtime of this package.
+#
+# VirtualBoxFX talks to VBoxSVC through the Java XPCOM bridge of a VirtualBox
+# built with VBOX_WITH_JXPCOM := 1 (vboxjxpcom.jar and libvboxjxpcom.so). The
+# bridge has to come from the VirtualBox whose VBoxSVC it talks to, so it is
+# not in this package. The VirtualBox folder is, of these, the first that has
+# the bridge:
+#   --vbox-home DIR, then $VBOXFX_VBOX_HOME,
+#   the build output this package was made from (@VBOX_BIN@),
+#   /usr/lib/virtualbox, /opt/VirtualBox.
+#
+# Arguments starting with -D or -X go to Java, e.g. -Dvboxfx.theme=dark;
+# $VBOXFX_JAVA_OPTIONS adds more Java options.
+#
+
+usage()
+{
+    echo "Usage: $0 [--vbox-home DIR] [-Dproperty=value ...]"
+}
+
+self=$(readlink -f "$0" 2>/dev/null || echo "$0")
+here=$(cd "$(dirname "$self")/.." && pwd) || exit 1
+
+vbox_home=${VBOXFX_VBOX_HOME:-}
+# Goes through the arguments once, putting the Java ones back at the end.
+count=$#
+while [ "$count" -gt 0 ]; do
+    arg=$1
+    shift
+    count=$((count - 1))
+    case "$arg" in
+        --vbox-home)
+            [ "$count" -gt 0 ] || { usage >&2; exit 2; }
+            vbox_home=$1
+            shift
+            count=$((count - 1))
+            ;;
+        --vbox-home=*)
+            vbox_home=${arg#--vbox-home=}
+            ;;
+        -D*|-X*)
+            set -- "$@" "$arg"
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "$0: unknown argument: $arg" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+bridge=sdk/bindings/xpcom/java/vboxjxpcom.jar
+if [ -z "$vbox_home" ]; then
+    for dir in "@VBOX_BIN@" /usr/lib/virtualbox /opt/VirtualBox; do
+        if [ -f "$dir/$bridge" ]; then
+            vbox_home=$dir
+            break
+        fi
+    done
+fi
+if [ -z "$vbox_home" ] || [ ! -f "$vbox_home/$bridge" ] || [ ! -f "$vbox_home/libvboxjxpcom.so" ]; then
+    echo "$0: no Java XPCOM bridge found${vbox_home:+ in $vbox_home}." >&2
+    echo "VirtualBoxFX needs a VirtualBox built with VBOX_WITH_JXPCOM := 1, which has" >&2
+    echo "$bridge and libvboxjxpcom.so; name its folder with --vbox-home DIR." >&2
+    exit 1
+fi
+vbox_home=$(cd "$vbox_home" && pwd) || exit 1
+
+# shellcheck disable=SC2086 # VBOXFX_JAVA_OPTIONS holds several options.
+exec "$here/runtime/bin/java" \
+    --enable-native-access=javafx.graphics,vboxjxpcom,org.vboxfx \
+    "-Dvbox.home=$vbox_home" \
+    "-Djava.library.path=$vbox_home" \
+    $VBOXFX_JAVA_OPTIONS \
+    "$@" \
+    --module-path "$here/lib/virtualboxfx.jar:$vbox_home/$bridge" \
+    --module org.vboxfx/org.vboxfx.Launcher
