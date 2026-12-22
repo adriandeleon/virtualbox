@@ -449,7 +449,8 @@ public final class DevCapture
                                                                   "Display/Remote Display", "Display/Recording",
                                                                   "Storage", "Audio", "Network", "Network/Adapter 2",
                                                                   "Network/Port Forwarding", "Serial Ports",
-                                                                  "USB", "Shared Folders", "User Interface");
+                                                                  "USB", "Shared Folders", "User Interface",
+                                                                  "User Interface/Behaviour");
 
     private static void captureSections(SettingsDialog dialog, String prefix, List<String> sections, int i)
     {

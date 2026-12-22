@@ -59,6 +59,18 @@ public final class SettingLabels
     public static final Map<String, String> VISUAL_STATE = labels("Normal", "Normal (window)",
                                                                   "Fullscreen", "Full-screen", "Scale", "Scaled");
     public static final Map<String, String> MINI_TOOLBAR = labels("Top", "At the top", "Bottom", "At the bottom");
+    /** The mouse capture policies, GUI/MouseCapturePolicy. */
+    public static final Map<String, String> MOUSE_CAPTURE = labels("Default", "On a click or with the host key",
+                                                                   "HostComboOnly", "With the host key only",
+                                                                   "Disabled", "Never");
+    /** The close actions, GUI/DefaultCloseAction; "" asks, with the close dialog. Qt's wording. */
+    public static final Map<String, String> CLOSE_ACTION = labels("", "Asks what to do",
+                                                                  "Detach", "Continue running in the background",
+                                                                  "SaveState", "Save the machine state",
+                                                                  "Shutdown", "Send the shutdown signal",
+                                                                  "PowerOff", "Power off the machine",
+                                                                  "PowerOffRestoringSnapshot",
+                                                                  "Power off and restore the current snapshot");
 
     private SettingLabels() {}
 

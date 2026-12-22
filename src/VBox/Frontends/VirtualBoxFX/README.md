@@ -190,6 +190,27 @@ launches the existing Qt `VirtualBoxVM` window via
     *Move Left* and *Move Right* in their context menu).
   - The mini toolbar of the full-screen and seamless modes, at the top or the
     bottom.
+  - Phase 27, a *Behaviour* tab with the extra data the Qt runtime window
+    reads but sets only from its View menu, or not at all:
+    - The scale factor (`GUI/ScaleFactor`), 100% up to the limit of the
+      Qt editor, in steps of 25. As in Qt, the first screen's factor also
+      stands for screens the list leaves out; a list whose screens differ is
+      replaced by one factor, and the tab says so first. *Preferences* has
+      the global one, which a machine's own wins over.
+    - Resizing the guest screen with the window (`GUI/AutoresizeGuest`),
+      turning guest screens on and off as host screens are given to them in
+      full-screen and seamless mode (`GUI/AutomountGuestScreens`), and
+      scaling for speed (`GUI/Scaling/Optimization`, `Performance`).
+    - Mouse capture (`GUI/MouseCapturePolicy`): on a click or with the host
+      key, with the host key only, or never.
+    - What closing the window does without asking (`GUI/DefaultCloseAction`)
+      and which actions the close dialog offers
+      (`GUI/RestrictedCloseActions`). Qt reads that list name by name; it
+      has no `All`. FX checks what Qt would get wrong silently: with
+      neither *Save the machine state* nor *Power off the machine* offered
+      the dialog is empty and closing the window does nothing, and a
+      default action the dialog does not offer is ignored. Each tab
+      scrolls on its own.
 
   Only what changed is written, after the machine's settings. Names that FX
   does not know are kept. Where the global extra data says otherwise, the
@@ -319,7 +340,12 @@ launches the existing Qt `VirtualBoxVM` window via
     (Main's `Built-in-VBoxVRDP`), or none. *Recording*: on or off,
     video and/or audio, file, frame size, frame rate, video bitrate,
     screens. Main adds `-screenN.webm` to the file name, one
-    file per screen; the tab says so.
+    file per screen; the tab says so. Phase 27 adds *Scaling*, how a
+    screen of another size fits the frame (`videoScalingMode`: none, which
+    crops or centres it, nearest neighbour, bilinear or bicubic). Main
+    offers the three scaling modes only in debug builds
+    (`ISystemProperties::supportedRecordingVSModes`), so release builds
+    show the row only for a machine that already has one set.
 - **Recording, hot-plugging and locked discs while a machine runs**
   (Phase 15):
   - *Machine > Start Recording* / *Stop Recording* (also in the context
@@ -680,6 +706,32 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 27 (2026-12-21), on a machine made by VBoxManage in a new driverless
+sandbox (its own VBoxSVC, debug build), with the global extra data
+`GUI/ScaleFactor=1.5` and `GUI/DefaultCloseAction=PowerOff`. Driven through
+`VBoxClient` from a separate test program, then in the app with real mouse
+and keyboard input and `vboxfx.snapshotSettings` (light and dark). The
+results were read back with `VBoxManage getextradata` and from the `.vbox`
+file:
+
+| Check | Result |
+|---|---|
+| A machine with no extra data of its own | 150% and Power off, from the global extra data; the rest Qt's defaults |
+| Scaling modes offered | None, nearest neighbour, bilinear, bicubic (a debug Main) |
+| One save: 200%, no resizing, screens turned on and off, fast scaling, host key only, ask on closing, Detach and restoring the snapshot hidden; recording bilinear | `2`, `false`, `true`, `Performance`, `HostComboOnly`, `Ask` (the global would say Power off), `Detach,PowerOffRestoringSnapshot`; `videoScalingMode="2"` in the `.vbox` |
+| Back to the defaults, Save State on closing; bicubic | The keys removed; `SaveState`; bicubic |
+| VBoxSVC restarted | Still bicubic, Save State and 200% |
+| Scaling back to none | No `videoScalingMode` in the `.vbox` |
+| Neither Save State nor Power off offered, and the default hidden | Two problems; *Save* greyed |
+| In the app: Save State hidden, then Power off | The problem lines one by one; *Save* greyed; both gone when ticked again |
+| In the app: mouse capture *Never*, saved | `GUI/MouseCapturePolicy=Disabled` |
+| Light and dark | Notes wrap; each tab scrolls to its end |
+| `mvn test` | 160 tests pass (6 new) |
+
+Not tested: the Qt runtime window with these values (this sandbox runs no
+machines), recording with a scaling mode, a release build (where only
+*None* is offered), Windows and macOS hosts.
 
 Phase 26 (2026-12-21), in the same driverless sandbox as Phase 21, on disks
 and images made there (a 3000 MB VDI, a 3 MB file added as an ISO, a 1.44 MB
@@ -1418,8 +1470,8 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - `finalize()`-based cleanup in the bridge will break once the JDK removes
   finalization; it needs `Cleaner` or explicit release before that.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
-- Settings not yet: per-screen recording options (Qt has none either) and
-  the recording scaling mode, encryption of the whole machine (its settings
+- Settings not yet: per-screen recording options (Qt has none either),
+  encryption of the whole machine (its settings
   file; Qt has none), secure boot in Details (reading it takes a lock), and
   releasing a medium from a running machine in the media manager (it takes
   a write lock, which Main refuses).
@@ -1457,8 +1509,10 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - VM activity not yet: cloud machines, and the Qt runtime window's own
   activity page stays as it is.
 - Details not yet: secure boot (reading it takes a lock).
-- User interface not yet: the runtime window's other extra data (scale
-  factor, close actions, guest screen resizing) and macOS's Window menu.
+- User interface not yet: macOS's Window menu, the close hook script
+  (`GUI/CloseActionHook`, a program run instead of the close dialog) and
+  the guru meditation handler (`GUI/GuruMeditationHandler`), which Qt reads
+  but offers nowhere either.
 - Main: a hard disk attached and detached again before the settings are
   saved keeps its reference to the machine until VBoxSVC restarts
   (`Machine::i_commitMedia` drops only disks attached before), so it can

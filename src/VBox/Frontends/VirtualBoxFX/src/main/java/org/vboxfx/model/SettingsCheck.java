@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 
 import org.vboxfx.api.MachineSettings;
 import org.vboxfx.api.SettingsOptions;
+import org.vboxfx.api.WindowSettings;
 
 /**
  * Checks settings before they are sent to VBoxSVC, so the dialog can say what
@@ -131,6 +132,7 @@ public final class SettingsCheck
         out.addAll(serialPortProblems(s.serialPorts()));
         out.addAll(remoteDisplayProblems(s.remoteDisplay()));
         out.addAll(recordingProblems(s.recording()));
+        out.addAll(windowProblems(s.window()));
         return out;
     }
 
@@ -186,6 +188,25 @@ public final class SettingsCheck
         if (t.matches("(0[xX])?[0-9a-fA-F]+"))
             return new BigInteger(t.replaceFirst("^0[xX]", ""), 16).compareTo(BigInteger.valueOf(0xFFFF)) <= 0;
         return USB_EXPRESSION.matcher(t).matches();
+    }
+
+    /**
+     * The window's close settings, as the Qt close dialog (UIVMCloseDialog)
+     * uses them: it is empty, and closing the window does nothing, unless it
+     * offers Save State or Power Off (Detach is only there for a detachable
+     * window, Shut Down only while the guest listens); and a default action
+     * it does not offer is ignored, so the window would ask after all.
+     */
+    public static List<String> windowProblems(WindowSettings w)
+    {
+        List<String> out = new ArrayList<>();
+        if (!w.isCloseOffered("SaveState") && !w.isCloseOffered("PowerOff"))
+            out.add("User Interface: the close dialog must offer to save the state or power off, or closing the "
+                    + "window does nothing.");
+        if (!w.defaultCloseAction().isEmpty() && !w.isCloseOffered(w.defaultCloseAction()))
+            out.add("User Interface: closing the window cannot default to an action the close dialog does not "
+                    + "offer.");
+        return out;
     }
 
     /**

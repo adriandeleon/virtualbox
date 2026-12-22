@@ -1,5 +1,7 @@
 package org.vboxfx.api;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -11,8 +13,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * How a machine's window looks: its visual state, menu bar, status bar and
- * mini toolbar. Main knows nothing of these; the Qt GUI keeps them in the
+ * How a machine's window looks and behaves: its visual state, menu bar,
+ * status bar and mini toolbar, its scale factor, how the guest screen follows
+ * it, how the mouse is captured and what closing it does. Main knows nothing
+ * of these; the Qt GUI keeps them in the
  * machine's extra data (UIExtraDataManager), falling back to the global extra
  * data, and so does this app.
  *
@@ -36,6 +40,23 @@ public record WindowSettings(Map<String, String> values)
     private static final String INDICATOR_ORDER = "GUI/StatusBar/IndicatorOrder";
     private static final String MINI_TOOLBAR = "GUI/ShowMiniToolBar";
     private static final String MINI_TOOLBAR_PLACE = "GUI/MiniToolBarAlignment";
+    private static final String SCALE_FACTOR = "GUI/ScaleFactor";
+    private static final String AUTORESIZE = "GUI/AutoresizeGuest";
+    private static final String AUTOMOUNT = "GUI/AutomountGuestScreens";
+    private static final String SCALING = "GUI/Scaling/Optimization";
+    private static final String MOUSE_CAPTURE = "GUI/MouseCapturePolicy";
+    private static final String DEFAULT_CLOSE = "GUI/DefaultCloseAction";
+    private static final String RESTRICTED_CLOSE = "GUI/RestrictedCloseActions";
+
+    /** The mouse capture policies, by their names in the extra data (MouseCapturePolicy). */
+    public static final List<String> MOUSE_CAPTURE_POLICIES = List.of("Default", "HostComboOnly", "Disabled");
+    /**
+     * The close actions (MachineCloseAction), in the close dialog's order.
+     * PowerOffRestoringSnapshot is Power Off with the current snapshot
+     * restored, a box under Power Off in the dialog.
+     */
+    public static final List<String> CLOSE_ACTIONS = List.of("Detach", "SaveState", "Shutdown", "PowerOff",
+                                                             "PowerOffRestoringSnapshot");
 
     private static final String ALL = "All";
     /** The visual states and their keys; a normal window has none. */
@@ -155,7 +176,9 @@ public record WindowSettings(Map<String, String> values)
     {
         List<String> keys = new ArrayList<>(List.of(FULLSCREEN, SEAMLESS, SCALE, RESTRICTED_STATES, MENU_BAR,
                                                     HIDDEN_MENUS, STATUS_BAR, HIDDEN_INDICATORS, INDICATOR_ORDER,
-                                                    MINI_TOOLBAR, MINI_TOOLBAR_PLACE));
+                                                    MINI_TOOLBAR, MINI_TOOLBAR_PLACE, SCALE_FACTOR, AUTORESIZE,
+                                                    AUTOMOUNT, SCALING, MOUSE_CAPTURE, DEFAULT_CLOSE,
+                                                    RESTRICTED_CLOSE));
         for (Menu m : Menu.values())
             keys.add(m.key);
         KEYS = List.copyOf(keys);
@@ -297,6 +320,128 @@ public record WindowSettings(Map<String, String> values)
         return top == miniToolbarAtTop() ? this : with(MINI_TOOLBAR_PLACE, top ? "Top" : "");
     }
 
+    /**
+     * The scale factor of the machine's window in percent, as the Qt GUI
+     * reads it: the first screen's, which it also uses for screens the list
+     * leaves out; 100 when there is none or it is not a number.
+     */
+    public int scalePercent()
+    {
+        List<Double> f = scaleFactors();
+        return f.isEmpty() ? 100 : (int) Math.round(f.getFirst() * 100);
+    }
+
+    /** True when the screens have different factors, which one value would replace. */
+    public boolean scaleDiffersPerScreen()
+    {
+        return scaleFactors().stream().distinct().count() > 1;
+    }
+
+    /** One factor for every screen, written as Qt's QString::number writes it: "1", "1.5", "1.25". */
+    public WindowSettings withScalePercent(int percent)
+    {
+        if (percent == scalePercent() && !scaleDiffersPerScreen())
+            return this;
+        return with(SCALE_FACTOR, BigDecimal.valueOf(percent).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP)
+                                            .stripTrailingZeros().toPlainString());
+    }
+
+    private List<Double> scaleFactors()
+    {
+        List<Double> out = new ArrayList<>();
+        for (String s : list(SCALE_FACTOR))
+        {
+            try
+            {
+                out.add(Double.parseDouble(s.strip()));
+            }
+            catch (NumberFormatException e)
+            {
+                out.add(1.0); /* As the Qt GUI does. */
+            }
+        }
+        return out;
+    }
+
+    /** Whether the guest screen is resized with the window (View > Auto-resize Guest Display); on unless off. */
+    public boolean autoresizeGuest()
+    {
+        return isOn(AUTORESIZE);
+    }
+
+    public WindowSettings withAutoresizeGuest(boolean on)
+    {
+        return withOn(AUTORESIZE, on);
+    }
+
+    /**
+     * Whether guest screens are turned on and off as they are given host
+     * screens in full-screen and seamless mode; off unless on.
+     */
+    public boolean automountGuestScreens()
+    {
+        return says(AUTOMOUNT, "true", "yes", "on", "1");
+    }
+
+    public WindowSettings withAutomountGuestScreens(boolean on)
+    {
+        return on == automountGuestScreens() ? this : with(AUTOMOUNT, on ? "true" : "");
+    }
+
+    /** Whether scaled mode draws for speed rather than smoothness ("Performance"). */
+    public boolean fastScaling()
+    {
+        return says(SCALING, "Performance");
+    }
+
+    public WindowSettings withFastScaling(boolean on)
+    {
+        return on == fastScaling() ? this : with(SCALING, on ? "Performance" : "");
+    }
+
+    /** One of MOUSE_CAPTURE_POLICIES; Default for anything else, as in Qt. */
+    public String mouseCapture()
+    {
+        return MOUSE_CAPTURE_POLICIES.stream().filter(p -> p.equalsIgnoreCase(value(MOUSE_CAPTURE))).findFirst()
+                                     .orElse("Default");
+    }
+
+    public WindowSettings withMouseCapture(String policy)
+    {
+        return policy.equals(mouseCapture()) ? this : with(MOUSE_CAPTURE, policy.equals("Default") ? "" : policy);
+    }
+
+    /** What closing the window does without asking: one of CLOSE_ACTIONS, or "" to ask. */
+    public String defaultCloseAction()
+    {
+        return CLOSE_ACTIONS.stream().filter(a -> a.equalsIgnoreCase(value(DEFAULT_CLOSE))).findFirst().orElse("");
+    }
+
+    public WindowSettings withDefaultCloseAction(String action)
+    {
+        return action.equals(defaultCloseAction()) ? this : with(DEFAULT_CLOSE, action);
+    }
+
+    /** Whether the close dialog offers the action; Qt reads the names one by one, with no "All". */
+    public boolean isCloseOffered(String action)
+    {
+        return list(RESTRICTED_CLOSE).stream().noneMatch(action::equalsIgnoreCase);
+    }
+
+    /** Takes action out of the hidden ones or puts it in; other words in the list stay, as Qt skips them. */
+    public WindowSettings withCloseOffered(String action, boolean offered)
+    {
+        if (offered == isCloseOffered(action))
+            return this;
+        List<String> out = new ArrayList<>(list(RESTRICTED_CLOSE).stream()
+                                                                .filter(s -> !s.equalsIgnoreCase(action)).toList());
+        if (!offered)
+            out.add(action);
+        out.sort(Comparator.comparingInt(s -> CLOSE_ACTIONS.indexOf(s) < 0 ? CLOSE_ACTIONS.size()
+                                                                            : CLOSE_ACTIONS.indexOf(s)));
+        return with(RESTRICTED_CLOSE, String.join(",", out));
+    }
+
     /** What to write to turn before into this: values by key, "" to remove one. */
     public Map<String, String> changesFrom(WindowSettings before)
     {
@@ -315,9 +460,14 @@ public record WindowSettings(Map<String, String> values)
     {
         return switch (key)
         {
-            case FULLSCREEN, SEAMLESS, SCALE -> "false";
-            case MENU_BAR, STATUS_BAR, MINI_TOOLBAR -> "true";
+            case FULLSCREEN, SEAMLESS, SCALE, AUTOMOUNT -> "false";
+            case MENU_BAR, STATUS_BAR, MINI_TOOLBAR, AUTORESIZE -> "true";
             case MINI_TOOLBAR_PLACE -> "Bottom";
+            case SCALE_FACTOR -> "1";
+            case SCALING -> "None";
+            case MOUSE_CAPTURE -> "Default";
+            /* Any word that is not an action: Qt then asks. */
+            case DEFAULT_CLOSE -> "Ask";
             default -> ","; /* A list of nothing. */
         };
     }

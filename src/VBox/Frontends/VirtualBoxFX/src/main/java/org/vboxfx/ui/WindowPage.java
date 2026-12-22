@@ -18,6 +18,9 @@ import javafx.scene.control.Label;
 import javafx.scene.control.MenuButton;
 import javafx.scene.control.MenuItem;
 import javafx.scene.control.SeparatorMenuItem;
+import javafx.scene.control.Spinner;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.DataFormat;
@@ -39,9 +42,12 @@ import org.vboxfx.api.WindowSettings.Menu;
 import org.vboxfx.model.SettingLabels;
 
 /**
- * The settings' User Interface page: how the machine's window opens, what its
- * menu bar and status bar hold, and the mini toolbar, as the Qt settings
- * page (UIMachineSettingsInterface). Every change makes a new value().
+ * The settings' User Interface page. Its Bars tab has how the machine's
+ * window opens, what its menu bar and status bar hold, and the mini toolbar,
+ * as the Qt settings page (UIMachineSettingsInterface). Its Behaviour tab
+ * has the window's extra data that the Qt GUI reads but sets only from its
+ * View menu, or not at all: the scale factor, guest screen resizing, mouse
+ * capture and what closing the window does. Every change makes a new value().
  */
 final class WindowPage extends VBox
 {
@@ -66,8 +72,10 @@ final class WindowPage extends VBox
     private final Map<Menu, MenuButton> menus = new EnumMap<>(Menu.class);
     private final Map<Indicator, ToggleButton> indicators = new EnumMap<>(Indicator.class);
     private final FlowPane status = new FlowPane(6, 6);
+    private final TabPane tabs = new TabPane();
 
-    WindowPage(WindowSettings settings)
+    /** maxScale is the largest scale factor to offer, in percent. */
+    WindowPage(WindowSettings settings, int maxScale)
     {
         super(10);
         value = new ReadOnlyObjectWrapper<>(settings);
@@ -99,12 +107,114 @@ final class WindowPage extends VBox
                               WindowSettings::withMiniToolbar);
         CheckBox top = check("At the top of the screen", WindowSettings::miniToolbarAtTop,
                              WindowSettings::withMiniToolbarAtTop);
-        getChildren().setAll(stateRow,
+        VBox bars = new VBox(10, stateRow,
                              part(menuBar, bar, note("Open a menu to choose what it shows in the machine's window.")),
                              part(statusBar, status,
                                   note("Click an indicator to show or hide it, and drag it to another place.")),
                              part(mini, top));
+        bars.setPadding(new Insets(12, 0, 0, 0));
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.getTabs().addAll(new Tab("Bars", scrolled(bars)),
+                              new Tab("Behaviour", scrolled(behaviour(settings, maxScale))));
+        getChildren().setAll(tabs);
         refresh();
+    }
+
+    /** The page's tabs, for SettingsDialog.showSection. */
+    TabPane tabs()
+    {
+        return tabs;
+    }
+
+    private Node behaviour(WindowSettings settings, int maxScale)
+    {
+        Spinner<Integer> scale = SettingsDialog.intSpinner(100, Math.max(maxScale, settings.scalePercent()),
+                                                           settings.scalePercent(), 25);
+        scale.setPrefWidth(110);
+        refreshers.add(() -> scale.getValueFactory().setValue(value().scalePercent()));
+        scale.valueProperty().addListener((o, was, now) ->
+        {
+            if (now != value().scalePercent())
+                change(w -> w.withScalePercent(now));
+        });
+        String scaleNote = settings.scaleDiffersPerScreen()
+                           ? "The machine's screens have different factors now; changing this sets one for all of "
+                             + "them."
+                           : "This machine's own, which wins over the one in Preferences.";
+        HBox scaleRow = new HBox(8, new Label("Scale factor"), scale, new Label("%"));
+        scaleRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+
+        CheckBox resize = check("Resize the guest screen with the window", WindowSettings::autoresizeGuest,
+                                WindowSettings::withAutoresizeGuest);
+        CheckBox mount = check("Turn guest screens on and off as host screens are given to them",
+                               WindowSettings::automountGuestScreens, WindowSettings::withAutomountGuestScreens);
+        CheckBox fast = check("Draw the scaled screen for speed rather than smoothness", WindowSettings::fastScaling,
+                              WindowSettings::withFastScaling);
+
+        ComboBox<String> mouse = SettingsDialog.choice(WindowSettings.MOUSE_CAPTURE_POLICIES,
+                                                       SettingLabels.MOUSE_CAPTURE, settings.mouseCapture());
+        refreshers.add(() -> mouse.setValue(value().mouseCapture()));
+        mouse.valueProperty().addListener((o, was, now) ->
+        {
+            if (now != null)
+                change(w -> w.withMouseCapture(now));
+        });
+        HBox mouseRow = new HBox(14, new Label("Capture the mouse"), mouse);
+        mouseRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+
+        List<String> defaults = new ArrayList<>(List.of(""));
+        defaults.addAll(WindowSettings.CLOSE_ACTIONS);
+        ComboBox<String> close = SettingsDialog.choice(defaults, SettingLabels.CLOSE_ACTION,
+                                                       settings.defaultCloseAction());
+        refreshers.add(() -> close.setValue(value().defaultCloseAction()));
+        close.valueProperty().addListener((o, was, now) ->
+        {
+            if (now != null)
+                change(w -> w.withDefaultCloseAction(now));
+        });
+        HBox closeRow = new HBox(14, new Label("Closing the window"), close);
+        closeRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        VBox offered = new VBox(6);
+        for (String a : WindowSettings.CLOSE_ACTIONS)
+            offered.getChildren().add(check(SettingLabels.CLOSE_ACTION.get(a), w -> w.isCloseOffered(a),
+                                            (w, on) -> w.withCloseOffered(a, on)));
+        offered.setPadding(new Insets(0, 0, 0, 26));
+
+        VBox box = new VBox(10, scaleRow, indent(note(scaleNote)), resize,
+                            indent(note("As View > Adjust Window Size and Auto-resize Guest Display; it needs the "
+                                        + "Guest Additions.")),
+                            mount, indent(note("In full-screen and seamless mode, with more than one screen.")),
+                            fast, indent(note("In scaled mode.")),
+                            mouseRow,
+                            indent(note("When the guest has no mouse integration. With the host key only, a "
+                                        + "click captures just the keyboard.")),
+                            closeRow,
+                            indent(note("Without asking; a stuck machine's window still asks, unless it powers "
+                                        + "off.")),
+                            new Label("The close dialog offers"), offered,
+                            indent(note("Continue in the background only shows for a machine started detachable; "
+                                        + "restoring the snapshot only with Power off and a snapshot to restore.")));
+        box.setPadding(new Insets(12, 0, 0, 0));
+        return box;
+    }
+
+    /**
+     * A tab's own scrolling: the TabPane works out its height without the
+     * page's width, so wrapped notes would not count and the page's own
+     * scrolling would stop short of a tab's end.
+     */
+    private static Node scrolled(Node content)
+    {
+        javafx.scene.control.ScrollPane scroll = new javafx.scene.control.ScrollPane(content);
+        scroll.setFitToWidth(true);
+        scroll.getStyleClass().add("edge-to-edge");
+        return scroll;
+    }
+
+    private static Node indent(Node n)
+    {
+        VBox.setMargin(n, new Insets(-6, 0, 0, 26));
+        return n;
     }
 
     ReadOnlyObjectProperty<WindowSettings> valueProperty()
@@ -152,6 +262,7 @@ final class WindowPage extends VBox
     {
         Label l = SettingsDialog.muted(text);
         l.setWrapText(true);
+        l.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         return l;
     }
 

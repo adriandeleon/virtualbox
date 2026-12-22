@@ -12,7 +12,8 @@ import java.util.Map;
  * server, empty when none is installed; recordingFeatures is empty when this
  * build cannot record; hostUsbDevices are the host's USB devices as filters
  * that match each one exactly. genericDrivers are the drivers VirtualBox
- * offers for the Generic network attachment.
+ * offers for the Generic network attachment. recordingScalingModes are the
+ * RecordingVideoScalingMode names Main supports: only None in release builds.
  */
 public record SettingsOptions(Access access, String accessNote, String architecture,
                               long minMemoryMb, long maxMemoryMb, long hostMemoryMb,
@@ -31,8 +32,38 @@ public record SettingsOptions(Access access, String accessNote, String architect
                               List<String> chipsets, List<String> pointingDevices, List<String> paravirtProviders,
                               List<String> executionEngines, boolean hostPae, boolean hostNestedHwVirt,
                               boolean hostNestedPaging, List<String> audioDrivers, List<String> keyboards,
-                              List<String> uartTypes, List<String> genericDrivers)
+                              List<String> uartTypes, List<String> genericDrivers,
+                              List<String> recordingScalingModes)
 {
+    /** Recording without scaling, as release builds of Main offer, for callers that do not ask Main. */
+    public SettingsOptions(Access access, String accessNote, String architecture, long minMemoryMb, long maxMemoryMb,
+                           long hostMemoryMb, long minCpus, long maxCpus, long hostCpus, long maxMonitors,
+                           Map<String, VramRange> vramRanges, List<String> controllersWith3d,
+                           List<String> firmwareTypes, List<String> bootDevices, int bootPositions,
+                           List<String> tpmTypes, List<String> graphicsControllers,
+                           List<String> audioControllers, List<String> networkAdapterTypes, int networkAdapters,
+                           List<String> usbControllers, Map<String, Bus> buses,
+                           List<String> bridgedInterfaces, List<String> hostOnlyInterfaces,
+                           List<String> internalNetworks, List<String> natNetworks,
+                           List<String> hostOnlyNetworks, String machineFolder,
+                           List<String> clipboardModes, List<String> dndModes, int serialPorts,
+                           List<String> portModes, List<String> authTypes, String remoteDisplayExtPack,
+                           List<String> recordingFeatures, List<MachineSettings.UsbFilter> hostUsbDevices,
+                           List<String> chipsets, List<String> pointingDevices, List<String> paravirtProviders,
+                           List<String> executionEngines, boolean hostPae, boolean hostNestedHwVirt,
+                           boolean hostNestedPaging, List<String> audioDrivers, List<String> keyboards,
+                           List<String> uartTypes, List<String> genericDrivers)
+    {
+        this(access, accessNote, architecture, minMemoryMb, maxMemoryMb, hostMemoryMb, minCpus, maxCpus, hostCpus,
+             maxMonitors, vramRanges, controllersWith3d, firmwareTypes, bootDevices, bootPositions, tpmTypes,
+             graphicsControllers, audioControllers, networkAdapterTypes, networkAdapters, usbControllers, buses,
+             bridgedInterfaces, hostOnlyInterfaces, internalNetworks, natNetworks, hostOnlyNetworks, machineFolder,
+             clipboardModes, dndModes, serialPorts, portModes, authTypes, remoteDisplayExtPack, recordingFeatures,
+             hostUsbDevices, chipsets, pointingDevices, paravirtProviders, executionEngines, hostPae,
+             hostNestedHwVirt, hostNestedPaging, audioDrivers, keyboards, uartTypes, genericDrivers,
+             List.of("None"));
+    }
+
     /** UDPTunnel as the one generic network driver, for callers that do not ask Main. */
     public SettingsOptions(Access access, String accessNote, String architecture, long minMemoryMb, long maxMemoryMb,
                            long hostMemoryMb, long minCpus, long maxCpus, long hostCpus, long maxMonitors,

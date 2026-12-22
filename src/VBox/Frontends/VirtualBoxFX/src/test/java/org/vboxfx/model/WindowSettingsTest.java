@@ -148,6 +148,87 @@ class WindowSettingsTest
             assertTrue(java.util.Arrays.stream(Menu.values()).allMatch(
                     m -> w.isShown(m) && m.items().stream().allMatch(i -> w.isShown(m, i))), key);
             assertTrue(java.util.Arrays.stream(Indicator.values()).allMatch(w::isShown), key);
+            assertEquals(100, w.scalePercent(), key);
+            assertTrue(w.autoresizeGuest() && !w.automountGuestScreens() && !w.fastScaling(), key);
+            assertEquals("Default", w.mouseCapture(), key);
+            assertEquals("", w.defaultCloseAction(), key);
+            assertTrue(WindowSettings.CLOSE_ACTIONS.stream().allMatch(w::isCloseOffered), key);
         }
+    }
+
+    @Test
+    void readsTheScaleFactorAsQtDoes()
+    {
+        assertEquals(100, DEFAULT.scalePercent());
+        assertEquals(150, of("GUI/ScaleFactor", "1.5").scalePercent());
+        assertEquals(125, of("GUI/ScaleFactor", "1.25,2").scalePercent());
+        assertTrue(of("GUI/ScaleFactor", "1.25,2").scaleDiffersPerScreen());
+        assertFalse(of("GUI/ScaleFactor", "2,2").scaleDiffersPerScreen());
+        assertEquals(100, of("GUI/ScaleFactor", "big").scalePercent());
+    }
+
+    @Test
+    void writesOneScaleFactorForEveryScreen()
+    {
+        assertEquals(Map.of("GUI/ScaleFactor", "1.5"), DEFAULT.withScalePercent(150).changesFrom(DEFAULT));
+        assertEquals(Map.of("GUI/ScaleFactor", "1.25"), DEFAULT.withScalePercent(125).changesFrom(DEFAULT));
+        assertEquals(Map.of("GUI/ScaleFactor", "2"), DEFAULT.withScalePercent(200).changesFrom(DEFAULT));
+        assertSame(DEFAULT, DEFAULT.withScalePercent(100));
+        WindowSettings mixed = of("GUI/ScaleFactor", "1.5,2");
+        assertEquals(Map.of("GUI/ScaleFactor", "1.5"), mixed.withScalePercent(150).changesFrom(mixed));
+    }
+
+    @Test
+    void keepsGuestScreenSwitchesAsQtStoresThem()
+    {
+        assertFalse(of("GUI/AutoresizeGuest", "off").autoresizeGuest());
+        assertEquals(Map.of("GUI/AutoresizeGuest", "false"), DEFAULT.withAutoresizeGuest(false).changesFrom(DEFAULT));
+        assertTrue(of("GUI/AutomountGuestScreens", "yes").automountGuestScreens());
+        assertEquals(Map.of("GUI/AutomountGuestScreens", "true"),
+                     DEFAULT.withAutomountGuestScreens(true).changesFrom(DEFAULT));
+        assertTrue(of("GUI/Scaling/Optimization", "performance").fastScaling());
+        assertEquals(Map.of("GUI/Scaling/Optimization", "Performance"),
+                     DEFAULT.withFastScaling(true).changesFrom(DEFAULT));
+        WindowSettings fast = of("GUI/Scaling/Optimization", "Performance");
+        assertEquals(Map.of("GUI/Scaling/Optimization", ""), fast.withFastScaling(false).changesFrom(fast));
+    }
+
+    @Test
+    void readsMouseCaptureAndCloseActionsCaseBlind()
+    {
+        assertEquals("HostComboOnly", of("GUI/MouseCapturePolicy", "hostcomboonly").mouseCapture());
+        assertEquals("Default", of("GUI/MouseCapturePolicy", "Sometimes").mouseCapture());
+        assertEquals(Map.of("GUI/MouseCapturePolicy", "Disabled"),
+                     DEFAULT.withMouseCapture("Disabled").changesFrom(DEFAULT));
+        assertEquals("SaveState", of("GUI/DefaultCloseAction", "savestate").defaultCloseAction());
+        assertEquals("", of("GUI/DefaultCloseAction", "Ask").defaultCloseAction());
+        WindowSettings save = of("GUI/DefaultCloseAction", "SaveState");
+        assertEquals(Map.of("GUI/DefaultCloseAction", ""), save.withDefaultCloseAction("").changesFrom(save));
+    }
+
+    /** Qt reads the restricted close actions name by name; "All" is no action, so nothing is hidden. */
+    @Test
+    void hidesCloseActionsOneByOne()
+    {
+        assertTrue(of("GUI/RestrictedCloseActions", "All").isCloseOffered("PowerOff"));
+        WindowSettings w = DEFAULT.withCloseOffered("PowerOff", false).withCloseOffered("Detach", false);
+        assertEquals(Map.of("GUI/RestrictedCloseActions", "Detach,PowerOff"), w.changesFrom(DEFAULT));
+        assertFalse(w.isCloseOffered("poweroff"));
+        assertEquals(Map.of("GUI/RestrictedCloseActions", "Detach"),
+                     w.withCloseOffered("PowerOff", true).changesFrom(DEFAULT));
+        WindowSettings odd = of("GUI/RestrictedCloseActions", "Shutdown,Later");
+        assertEquals(Map.of("GUI/RestrictedCloseActions", "SaveState,Shutdown,Later"),
+                     odd.withCloseOffered("SaveState", false).changesFrom(odd));
+    }
+
+    @Test
+    void closeDialogNeedsSomethingToOffer()
+    {
+        assertTrue(SettingsCheck.windowProblems(DEFAULT).isEmpty());
+        WindowSettings none = DEFAULT.withCloseOffered("SaveState", false).withCloseOffered("PowerOff", false);
+        assertEquals(1, SettingsCheck.windowProblems(none).size());
+        assertTrue(SettingsCheck.windowProblems(none.withCloseOffered("PowerOff", true)).isEmpty());
+        WindowSettings hidden = DEFAULT.withDefaultCloseAction("Shutdown").withCloseOffered("Shutdown", false);
+        assertEquals(1, SettingsCheck.windowProblems(hidden).size());
     }
 }

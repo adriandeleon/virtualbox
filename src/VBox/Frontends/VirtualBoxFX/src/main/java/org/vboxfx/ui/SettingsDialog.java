@@ -130,6 +130,9 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private static final Map<String, String> REMOTE = labels("", "Any", "yes", "Yes", "no", "No");
     private static final Map<String, String> VRDE_SECURITY = labels("TLS", "TLS", "RDP", "RDP (not encrypted)",
                                                                     "NEGOTIATE", "Negotiate (TLS or RDP)");
+    private static final Map<String, String> RECORDING_SCALING = labels("None", "None (crop or centre)",
+                                                                        "NearestNeighbor", "Nearest neighbour",
+                                                                        "Bilinear", "Bilinear", "Bicubic", "Bicubic");
     private static final Map<String, String> AUDIO_QUALITY = labels("low", "Low (8 kHz mono)",
                                                                     "med", "Medium (22 kHz stereo)",
                                                                     "high", "High (48 kHz stereo)");
@@ -249,6 +252,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
     private final Spinner<Integer> recordingKbps;
     private final List<CheckBox> recordingScreens = new ArrayList<>();
     private final ComboBox<String> recordingAudio;
+    private final ComboBox<String> recordingScaling;
     private final Spinner<Integer> recordingMaxSeconds;
     private final Spinner<Integer> recordingMaxMb;
 
@@ -414,6 +418,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         recordingKbps = intSpinner(32, 2048, rec.videoKbps(), 32);
         recordingAudio = choice(withCurrent(List.copyOf(AUDIO_QUALITY.keySet()), rec.audioProfile()), AUDIO_QUALITY,
                                 rec.audioProfile());
+        recordingScaling = choice(withCurrent(options.recordingScalingModes(), rec.scaling()), RECORDING_SCALING,
+                                  rec.scaling());
         recordingMaxSeconds = intSpinner(0, Integer.MAX_VALUE, rec.maxSeconds(), 60);
         recordingMaxMb = intSpinner(0, Integer.MAX_VALUE, rec.maxMb(), 100);
         for (int i = 0; i < rec.screens().size(); i++)
@@ -428,7 +434,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
         description.setPrefRowCount(4);
         description.setWrapText(true);
         fillOsTypes(osType, osTypes, options.architecture(), settings.general().osTypeId());
-        window = new WindowPage(settings.window());
+        window = new WindowPage(settings.window(), ManagerView.maxScale());
+        sectionTabs.put("User Interface", window.tabs());
 
         /* Pages */
         Map<String, Node> pages = new LinkedHashMap<>();
@@ -530,6 +537,7 @@ final class SettingsDialog extends Dialog<MachineSettings>
               vrdeTimeout.valueProperty(), vrdeMulti.selectedProperty(), vrdeSecurity.valueProperty(),
               vrdeAddress.textProperty(), vrdeVideo.selectedProperty(), vrdeQuality.valueProperty(),
               recordingAudio.valueProperty(), recordingMaxSeconds.valueProperty(), recordingMaxMb.valueProperty(),
+              recordingScaling.valueProperty(),
               recordingOn.selectedProperty(),
               recordingMode.valueProperty(), recordingFile.textProperty(), recordingWidth.valueProperty(),
               recordingHeight.valueProperty(), recordingFps.valueProperty(), recordingKbps.valueProperty(),
@@ -837,7 +845,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
                                              recordingWidth.getValue(), recordingHeight.getValue(),
                                              recordingFps.getValue(), recordingKbps.getValue(),
                                              List.copyOf(screens), recordingAudio.getValue(),
-                                             recordingMaxSeconds.getValue(), recordingMaxMb.getValue());
+                                             recordingMaxSeconds.getValue(), recordingMaxMb.getValue(),
+                                             recordingScaling.getValue());
     }
 
     /** A typed whole number, or -1 if it is not one; base 16 also takes a 0x prefix. */
@@ -1287,15 +1296,20 @@ final class SettingsDialog extends Dialog<MachineSettings>
         perScreen.setMinHeight(Region.USE_PREF_SIZE);
         row(g, 2, "File", new VBox(4, fileRow, perScreen));
         row(g, 3, "Frame size", size);
-        row(g, 4, "Frame rate", withNote(recordingFps, "frames a second"));
-        row(g, 5, "Video bitrate", withNote(recordingKbps, "kbps"));
-        row(g, 6, "Audio quality", recordingAudio);
-        row(g, 7, "Screens", screens);
+        /* Main offers scaling only in debug builds; a mode set there still shows. */
+        boolean scaling = recordingScaling.getItems().size() > 1;
+        int at = 4;
+        if (scaling)
+            row(g, at++, "Scaling", withNote(recordingScaling, "for a screen of another size"));
+        row(g, at++, "Frame rate", withNote(recordingFps, "frames a second"));
+        row(g, at++, "Video bitrate", withNote(recordingKbps, "kbps"));
+        row(g, at++, "Audio quality", recordingAudio);
+        row(g, at++, "Screens", screens);
         for (Spinner<Integer> sp : List.of(recordingMaxSeconds, recordingMaxMb))
             sp.setPrefWidth(110);
         HBox limits = new HBox(8, recordingMaxSeconds, muted("seconds,"), recordingMaxMb, muted("MB  (0: no limit)"));
         limits.setAlignment(Pos.CENTER_LEFT);
-        row(g, 8, "Stop after", limits);
+        row(g, at, "Stop after", limits);
         /* Main takes no other options from a running machine while recording is on. */
         boolean fixed = running() && original.recording().enabled();
         Runnable refresh = () ->
@@ -1306,6 +1320,8 @@ final class SettingsDialog extends Dialog<MachineSettings>
                 if (child != recordingOn)
                     child.setDisable(!on);
             size.setDisable(!on || !video);
+            if (recordingScaling.getParent() != null)
+                recordingScaling.getParent().setDisable(!on || !video);
             for (Node n : List.of(recordingFps, recordingKbps))
                 n.getParent().setDisable(!on || !video);
             recordingAudio.setDisable(!on || "Video".equals(recordingMode.getValue()));

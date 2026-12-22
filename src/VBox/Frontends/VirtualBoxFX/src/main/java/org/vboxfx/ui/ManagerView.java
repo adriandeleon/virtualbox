@@ -1291,7 +1291,7 @@ public final class ManagerView extends BorderPane
     }
 
     /** The Qt scale factor editor's limit: 100% plus 100% per device pixel of the densest screen. */
-    private static int maxScale()
+    static int maxScale()
     {
         double dpr = javafx.stage.Screen.getScreens().stream().mapToDouble(javafx.stage.Screen::getOutputScaleX)
                                         .max().orElse(1);

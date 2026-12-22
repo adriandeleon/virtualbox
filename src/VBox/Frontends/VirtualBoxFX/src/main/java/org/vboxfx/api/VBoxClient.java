@@ -106,6 +106,7 @@ import org.virtualbox_7_3.IUSBDeviceFilters;
 import org.virtualbox_7_3.IVRDEServer;
 import org.virtualbox_7_3.PortMode;
 import org.virtualbox_7_3.RecordingFeature;
+import org.virtualbox_7_3.RecordingVideoScalingMode;
 import org.virtualbox_7_3.ISnapshot;
 import org.virtualbox_7_3.IStorageController;
 import org.virtualbox_7_3.ISystemProperties;
@@ -2668,7 +2669,8 @@ public final class VBoxClient implements AutoCloseable
                                              first.getVideoRate(),
                                              screens.stream().map(IRecordingScreenSettings::getEnabled).toList(),
                                              audioProfile(first.getAudioHz(), first.getAudioChannels()),
-                                             first.getMaxTime(), first.getMaxFileSize());
+                                             first.getMaxTime(), first.getMaxFileSize(),
+                                             first.getVideoScalingMode().name());
     }
 
     /** The Qt GUI's name for a recording's audio quality: low and high are its two exact settings. */
@@ -2883,7 +2885,7 @@ public final class VBoxClient implements AutoCloseable
                 host.getProcessorFeature(ProcessorFeature.NestedHWVirt),
                 host.getProcessorFeature(ProcessorFeature.NestedPaging), names(sp.getSupportedAudioDriverTypes()),
                 names(sp.getSupportedKeyboardHIDTypes()).stream().filter(n -> !n.equals("None")).toList(),
-                names(pp.getSupportedUartTypes()), genericDrivers());
+                names(pp.getSupportedUartTypes()), genericDrivers(), names(sp.getSupportedRecordingVSModes()));
     }
 
     /**
@@ -3187,6 +3189,8 @@ public final class VBoxClient implements AutoCloseable
                 screen.setMaxTime(r1.maxSeconds());
             if (r0.maxMb() != r1.maxMb())
                 screen.setMaxFileSize(r1.maxMb());
+            if (!r0.scaling().equals(r1.scaling()))
+                screen.setVideoScalingMode(RecordingVideoScalingMode.valueOf(r1.scaling()));
             boolean on = id < r1.screens().size() && r1.screens().get(id);
             if (screen.getEnabled() != on)
                 screen.setEnabled(on);

@@ -534,11 +534,13 @@ public record MachineSettings(General general, SystemSettings system, Display di
      * which monitors are recorded. audioProfile is the Qt GUI's audio
      * quality: "low" (8 kHz mono), "med" (22.05 kHz stereo) or "high"
      * (48 kHz stereo). Recording stops after maxSeconds or once the file has
-     * maxMb megabytes; 0 is no limit.
+     * maxMb megabytes; 0 is no limit. scaling is how a screen of another
+     * size fits the frame (RecordingVideoScalingMode): "None" crops or
+     * centres it; NearestNeighbor, Bilinear and Bicubic scale it.
      */
     public record Recording(boolean enabled, boolean video, boolean audio, String file, long width, long height,
                             long fps, long videoKbps, List<Boolean> screens, String audioProfile, long maxSeconds,
-                            long maxMb)
+                            long maxMb, String scaling)
     {
         /** Off, with Main's defaults for one monitor. */
         public static final Recording OFF = new Recording(false, true, false, "", 1024, 768, 25, 512,
@@ -556,11 +558,20 @@ public record MachineSettings(General general, SystemSettings system, Display di
             this(enabled, video, audio, file, width, height, fps, videoKbps, screens, "med", 0, 0);
         }
 
+        /** No scaling. */
+        public Recording(boolean enabled, boolean video, boolean audio, String file, long width, long height,
+                         long fps, long videoKbps, List<Boolean> screens, String audioProfile, long maxSeconds,
+                         long maxMb)
+        {
+            this(enabled, video, audio, file, width, height, fps, videoKbps, screens, audioProfile, maxSeconds, maxMb,
+                 "None");
+        }
+
         /** The same options, on or off. */
         public Recording withEnabled(boolean on)
         {
             return new Recording(on, video, audio, file, width, height, fps, videoKbps, screens, audioProfile,
-                                 maxSeconds, maxMb);
+                                 maxSeconds, maxMb, scaling);
         }
     }
 
