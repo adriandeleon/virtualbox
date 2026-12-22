@@ -168,7 +168,19 @@ launches the existing Qt `VirtualBoxVM` window via
     Phase 31: the Qt *Network Manager* shortcuts (Ctrl+Shift+C, R, P and F,
     and F5) work in this tab, on the NAT or the host-only section, whichever
     had the focus last; *Properties* opens the editor.
-  - *Extension Packs*: the installed packs and whether they are usable.
+  - *Extension Packs*: the installed packs and whether they are usable (the
+    whole reason, and a long description, show when the pointer rests on
+    them). Phase 32 adds *Install…* (Ctrl+Shift+I) and *Uninstall…*
+    (Ctrl+Shift+U), as Qt's Extension Pack Manager has them. Installing
+    opens the `.vbox-extpack` file through Main first and refuses one Main
+    cannot use, with Main's reason; then it asks, as Qt does, to install,
+    upgrade, downgrade or reinstall, with both versions (compared as IPRT's
+    `RTStrVersionCompare` does); then it shows the pack's license, which can
+    be agreed to once read to its end. It shows the license's plain text
+    version where the pack has one, else its HTML one as text (Qt shows the
+    HTML). Main installs and removes packs through its helper program, which
+    asks for administrator rights (pkexec, gksu or kdesudo) unless the
+    VirtualBox is a build of the user's own.
   Mistakes are listed in words before anything is sent. Results show in the
   window's status line and the Activity panel.
 - **Clone, export, import** (Phase 4), with the Qt manager's shortcuts:
@@ -769,6 +781,7 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    VmInfo / VmEvent / VmState / SnapshotInfo / OsTypeInfo /
                    NewVmSpec / MachineSettings / SettingsOptions / MediumInfo /
                    MediaList / NatNetworkInfo / HostOnlyInfo / ExtPackInfo /
+                   ExtPackFileInfo /
                    CloneSpec / ExportSpec / ApplianceInfo / MacPolicy /
                    RecordingState / MediumLockedException /
                    MachineDetails / ScreenImage / VmActivity / HostActivity /
@@ -806,10 +819,13 @@ org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX 
                    ActivityColumn: the overview's columns and Qt's names for them (unit-tested)
                    SettingLabels: names of Main's values, for Settings and Details
                    DesktopShortcut: the desktop folder and the .desktop file (unit-tested)
+                   VersionCompare: IPRT's RTStrVersionCompare (unit-tested)
+                   ExtPackChoice: install, upgrade, downgrade or reinstall (unit-tested)
+                   LicenseText: an HTML license as plain text (unit-tested)
 org.vboxfx.ui      ManagerView, MachineTree, DetailsPane, SelectionPane, ScreenPreview, SnapshotsPane,
                    OperationsPane, NewVmDialog, SettingsDialog, ToolsWindow,
                    WindowPage, QuickEditor,
-                   MediaPane, NetworksPane, CloneDialog, ExportDialog,
+                   MediaPane, NetworksPane, ExtPacksPane, CloneDialog, ExportDialog,
                    ImportDialog, PreferencesDialog, HostKeyField, ShortcutsEditor, LogViewer,
                    LoopbackEditor, PaneKeys,
                    ActivityPane, ActivityChart, ActivityOverviewPane,
@@ -824,6 +840,30 @@ never blocked for a whole operation. Results reach the FX thread through
 `Platform.runLater`; COM objects never leave the api package.
 
 ## Test results
+
+Phase 32 (2026-12-21), in the Phase 29 sandbox (its own VBoxSVC, debug build,
+no vboxdrv), on the package, with handmade test packs: "VBoxFX Test" 7.3.0
+r100 and 7.3.1 r200 (a plain text and an HTML license, a main module that is
+not a real one), 7.3.2 with only an HTML license, and a file that is not a
+pack. They were installed into the build's `bin/ExtensionPacks`, which held
+only the DTrace pack before and after.
+
+| Check | Result |
+|---|---|
+| Ctrl+Shift+I in the tab | The file chooser |
+| The file that is not a pack | "cannot be installed" with Main's reason (`VERR_TAR_UNEXPECTED_EOS`); nothing changes |
+| A pack with `_` in its name, one whose tar holds a file the manifest lacks | Refused with Main's reasons ("Invalid name", "Manifest mismatch") |
+| 7.3.0 | *Install* question with version and description; the license, *I Agree* off until it is read to its end; installed into `ExtensionPacks/VBoxFX_Test`; the list shows it as not usable, with Main's reason in a tooltip, and the status line Main's error about the module |
+| 7.3.1 over it | *Upgrade*, both versions; installed, the list shows 7.3.1 r200 |
+| 7.3.0, then 7.3.1 again | *Downgrade* and *Reinstall* questions, both versions shown; Cancel leaves 7.3.1 |
+| 7.3.2 (HTML license only) | The license as text (heading, paragraphs, bullets, `&amp;` decoded); it fits, so *I Agree* is on at once; *I Disagree* installs nothing |
+| Ctrl+Shift+U, the pack selected | The Remove question; removed, the folder is gone |
+| Escape in the NAT editor with its Name field focused and edited (Phase 31's open question) | Closes it without saving. The Phase 31 test desktop had not given the new dialog the keyboard focus, so it was not a bug |
+| `mvn package` | 187 tests pass (3 new) |
+
+Not tested: a real pack (Oracle's, or one whose module loads), the
+administrator prompt of an installed VirtualBox (this build's helper belongs
+to its user, so Main does not ask), a pack in use by a running machine.
 
 Phase 31 (2026-12-21), in the Phase 29 sandbox (its own VBoxSVC, debug build,
 no vboxdrv), on the package:
@@ -1786,12 +1826,11 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
 - Shortcuts: the list in `shortcuts.txt` was taken from the Qt sources
   (`globals/UIActionPool*.cpp`) and has to follow them by hand. The debugger's
   and the macOS Dock's actions are not in it; keys stored for them are kept.
-  Qt's *Snapshot Pane* and *Media Manager* shortcuts work (Phase 29), and
-  the *Network Manager* ones (Phase 31); the *Extension Pack Manager* and
-  *Cloud* ones can be set, but those pages have no such actions here yet.
-- Escape does not close the NAT network editor while one of its text fields
-  has the focus (seen in Phase 31; other form dialogs probably alike). The
-  field keeps the key; why is not known yet.
+  Qt's *Snapshot Pane* and *Media Manager* shortcuts work (Phase 29), the
+  *Network Manager* ones (Phase 31) and the *Extension Pack Manager* ones
+  (Phase 32); the *Cloud* ones can be set, but there are no cloud pages here.
+- Extension packs: installing one from a `.vbox-extpack` file given on the
+  command line or opened from a file manager, as Qt does, is not offered.
 - Logs: the font's style (bold, italic) is not offered; choosing a family
   drops the style Qt stored.
 - The Java XPCOM bindings bug above has a fix in `genjifaces.xsl` and

@@ -67,6 +67,8 @@ import org.virtualbox_7_3.IAudioAdapter;
 import org.virtualbox_7_3.IBandwidthControl;
 import org.virtualbox_7_3.IBandwidthGroup;
 import org.virtualbox_7_3.IExtPack;
+import org.virtualbox_7_3.IExtPackFile;
+import org.virtualbox_7_3.IExtPackManager;
 import org.virtualbox_7_3.IVirtualSystemDescription;
 import org.virtualbox_7_3.ImportOptions;
 import org.virtualbox_7_3.VirtualSystemDescriptionType;
@@ -1921,10 +1923,89 @@ public final class VBoxClient implements AutoCloseable
         {
             List<ExtPackInfo> list = new ArrayList<>();
             for (IExtPack e : vbox.getExtensionPackManager().getInstalledExtPacks())
-                list.add(new ExtPackInfo(e.getName(), e.getVersion(), e.getRevision(), e.getEdition(),
-                                         e.getDescription(), e.getUsable(), e.getWhyUnusable()));
+                list.add(extPackInfo(e));
             return list;
         });
+    }
+
+    /** Extension pack files opened by openExtPackFile and not yet installed or forgotten; API thread only. */
+    private final Map<Long, IExtPackFile> openExtPackFiles = new HashMap<>();
+    private long lastExtPackFileId;
+
+    private static ExtPackInfo extPackInfo(IExtPack e)
+    {
+        return new ExtPackInfo(e.getName(), e.getVersion(), e.getRevision(), e.getEdition(), e.getDescription(),
+                               e.getUsable(), e.getWhyUnusable());
+    }
+
+    /**
+     * Opens an extension pack file for installing, as the Qt manager does before it asks: what it is,
+     * whether Main can install it, its license and the installed pack of that name. A usable file stays
+     * open (the same object is installed, so the license read is the one installed) until
+     * installExtPack or forgetExtPackFile.
+     */
+    public CompletableFuture<ExtPackFileInfo> openExtPackFile(String path)
+    {
+        return call(() ->
+        {
+            IExtPackManager manager = vbox.getExtensionPackManager();
+            IExtPackFile file = manager.openExtPackFile(path);
+            boolean usable = file.getUsable();
+            if (!usable)
+                return new ExtPackFileInfo(0, path, text(file.getName()), text(file.getVersion()), 0, "", "",
+                                           false, text(file.getWhyUnusable()), false, "", false, null);
+            String name = text(file.getName());
+            ExtPackInfo installed = null;
+            for (IExtPack e : manager.getInstalledExtPacks())
+                if (e.getName().equalsIgnoreCase(name))
+                    installed = extPackInfo(e);
+            boolean showLicense = file.getShowLicense();
+            String license = "";
+            boolean html = false;
+            if (showLicense)
+            {
+                /* The license attribute is the HTML one (what Qt shows); plain text suits a text area better. */
+                try
+                {
+                    license = text(file.queryLicense("", "", "txt"));
+                }
+                catch (VBoxException e)
+                {
+                    license = text(file.getLicense());
+                    html = true;
+                }
+            }
+            long id = ++lastExtPackFileId;
+            openExtPackFiles.put(id, file);
+            return new ExtPackFileInfo(id, path, name, text(file.getVersion()), file.getRevision(),
+                                       text(file.getEdition()), text(file.getDescription()), true, "",
+                                       showLicense, license, html, installed);
+        });
+    }
+
+    /** Installs a file openExtPackFile opened, replacing the installed pack of its name when replace. */
+    public CompletableFuture<Void> installExtPack(long id, boolean replace, DoubleConsumer percent)
+    {
+        return call(() ->
+        {
+            IExtPackFile file = openExtPackFiles.remove(id);
+            if (file == null)
+                throw new IllegalStateException("The extension pack file is no longer open.");
+            return track(file.install(replace, ""), percent, () -> {});
+        }).thenCompose(f -> f);
+    }
+
+    /** Lets go of a file openExtPackFile opened, when it is not installed after all. */
+    public void forgetExtPackFile(long id)
+    {
+        call(() -> openExtPackFiles.remove(id));
+    }
+
+    /** Removes an installed extension pack (not forced: Main refuses while it is in use). */
+    public CompletableFuture<Void> uninstallExtPack(String name, DoubleConsumer percent)
+    {
+        return call(() -> track(vbox.getExtensionPackManager().uninstall(name, false, ""), percent, () -> {}))
+                .thenCompose(f -> f);
     }
 
     /* ------------------------------------------------------------------ */
