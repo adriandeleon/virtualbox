@@ -135,6 +135,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Linux hosts: 3D: Fixed conditional rendering (OpenGL conditional
+          rendering, Direct3D predication) being ignored in guests using the
+          VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed guests using the VMSVGA graphics controller being told that
           the graphics commands were completed before the host GPU had finished
           them, which could make the VM hang and caused wrong results of timer
