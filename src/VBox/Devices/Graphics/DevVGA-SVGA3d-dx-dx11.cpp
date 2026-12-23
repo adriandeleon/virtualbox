@@ -292,14 +292,18 @@ typedef struct DXSHADER
 /* DXQUERY::u32QueryFlags */
 #define DX_QUERY_F_PENDING      UINT32_C(0x01)
 #define DX_QUERY_F_PREDICATEHINT UINT32_C(0x02)
+/* Result of the predicate query for vmsvga3dBackDXGetPredicate. */
+#define DX_QUERY_F_PREDICATE_VALID  UINT32_C(0x04) /* DX_QUERY_F_PREDICATE_TRUE is valid. */
+#define DX_QUERY_F_PREDICATE_TRUE   UINT32_C(0x08) /* The result is TRUE. */
+#define DX_QUERY_F_PREDICATE_FAILED UINT32_C(0x10) /* Could not get the result. */
+#define DX_QUERY_F_PREDICATE_MASK   UINT32_C(0x1c)
+
+/* How long to wait for the result of a predicate query. The host GPU might never complete it. */
+#define DX_PREDICATE_TIMEOUT_MS     2000
 
 typedef struct DXQUERY
 {
-    union
-    {
-        ID3D11Query            *pQuery;
-        ID3D11Predicate        *pPredicate;
-    };
+    ID3D11Query                *pQuery;
 
     RTLISTNODE                  nodePendingQuery;   /* Pending queries (DXDEVICE::listPendingQueries). */
     PVMSVGA3DDXCONTEXT          pDXContext;
@@ -10167,20 +10171,15 @@ static int dxDefineQuery(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVG
     {
         ASSERT_GUEST_RETURN((SVGA3dQueryType)pEntry->type == SVGA3D_QUERYTYPE_OCCLUSIONPREDICATE, VERR_INVALID_PARAMETER);
 
-        desc.MiscFlags |= (UINT)D3D11_QUERY_MISC_PREDICATEHINT;
-
-        HRESULT hr = pDXDevice->pDevice->CreatePredicate(&desc, &pDXQuery->pPredicate);
-        AssertReturn(SUCCEEDED(hr), VERR_INVALID_STATE);
-
+        /* Do not use D3D11_QUERY_MISC_PREDICATEHINT for the host query, because
+         * vmsvga3dBackDXGetPredicate would not be able to get its result. */
         pDXQuery->u32QueryFlags = DX_QUERY_F_PREDICATEHINT;
     }
     else
-    {
-        HRESULT hr = pDXDevice->pDevice->CreateQuery(&desc, &pDXQuery->pQuery);
-        AssertReturn(SUCCEEDED(hr), VERR_INVALID_STATE);
-
         pDXQuery->u32QueryFlags = 0;
-    }
+
+    HRESULT hr = pDXDevice->pDevice->CreateQuery(&desc, &pDXQuery->pQuery);
+    AssertReturn(SUCCEEDED(hr), VERR_INVALID_STATE);
 
     RT_ZERO(pDXQuery->nodePendingQuery);
     pDXQuery->pDXContext = pDXContext;
@@ -10239,6 +10238,7 @@ static int dxBeginQuery(PVGASTATECC pThisCC, DXQUERY *pDXQuery)
 
     AssertPtrReturn(pDXQuery->pQuery, VERR_INVALID_STATE);
 
+    pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PREDICATE_MASK;
     pDXDevice->pImmediateContext->Begin(pDXQuery->pQuery);
     return VINF_SUCCESS;
 }
@@ -10368,6 +10368,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXEndQuery(PVGASTATECC pThisCC, PVMSVGA3DDX
 
     DXQUERY *pDXQuery = &pDXContext->pBackendDXContext->paQuery[queryId];
     AssertPtrReturn(pDXQuery->pQuery, VERR_INVALID_STATE);
+    pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PREDICATE_MASK;
     pDXDevice->pImmediateContext->End(pDXQuery->pQuery);
 
     if (RT_BOOL(pDXQuery->u32QueryFlags & DX_QUERY_F_PREDICATEHINT))
@@ -10408,6 +10409,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXEndQuerySync(PVGASTATECC pThisCC, PVMSVGA
 
     DXQUERY *pDXQuery = &pDXContext->pBackendDXContext->paQuery[queryId];
     AssertPtrReturn(pDXQuery->pQuery, VERR_INVALID_STATE);
+    pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PREDICATE_MASK;
     pDXDevice->pImmediateContext->End(pDXQuery->pQuery);
 
     if (RT_BOOL(pDXQuery->u32QueryFlags & DX_QUERY_F_PREDICATEHINT))
@@ -10427,26 +10429,75 @@ static DECLCALLBACK(int) vmsvga3dBackDXEndQuerySync(PVGASTATECC pThisCC, PVMSVGA
 }
 
 
-static DECLCALLBACK(int) vmsvga3dBackDXSetPredication(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3dQueryId queryId, uint32_t predicateValue)
+/** @interface_method_impl{VMSVGA3DBACKENDFUNCSDX,pfnDXGetPredicate} */
+static DECLCALLBACK(int) vmsvga3dBackDXGetPredicate(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3dQueryId queryId,
+                                                    bool *pfPredicate)
 {
     DXDEVICE *pDXDevice = dxDeviceGet(pThisCC->svga.p3dState);
     AssertReturn(pDXDevice->pDevice, VERR_INVALID_STATE);
 
-    if (queryId != SVGA3D_INVALID_ID)
+    queryId = dxQueryId(pDXContext, queryId);
+    if (queryId == SVGA3D_INVALID_ID)
+        return VERR_INVALID_PARAMETER;
+
+    DXQUERY *pDXQuery = &pDXContext->pBackendDXContext->paQuery[queryId];
+    if (!pDXQuery->pQuery)
+        return VERR_INVALID_STATE;
+
+    /* Usually many commands use the same predicate. */
+    if (pDXQuery->u32QueryFlags & DX_QUERY_F_PREDICATE_VALID)
     {
-        queryId = dxQueryId(pDXContext, queryId);
-        if (queryId == SVGA3D_INVALID_ID)
-            return VERR_INVALID_PARAMETER;
-
-        DXQUERY *pDXQuery = &pDXContext->pBackendDXContext->paQuery[queryId];
-        Assert(RT_BOOL(pDXQuery->u32QueryFlags & DX_QUERY_F_PREDICATEHINT));
-
-        pDXDevice->pImmediateContext->SetPredication(pDXQuery->pPredicate, RT_BOOL(predicateValue));
+        *pfPredicate = RT_BOOL(pDXQuery->u32QueryFlags & DX_QUERY_F_PREDICATE_TRUE);
+        return VINF_SUCCESS;
     }
-    else
-        pDXDevice->pImmediateContext->SetPredication(NULL, RT_BOOL(predicateValue));
+    if (pDXQuery->u32QueryFlags & DX_QUERY_F_PREDICATE_FAILED)
+        return VERR_NOT_AVAILABLE;
 
-    return VINF_SUCCESS;
+    switch (pDXQuery->svgaQueryType)
+    {
+        case SVGA3D_QUERYTYPE_OCCLUSIONPREDICATE:
+        case SVGA3D_QUERYTYPE_STREAMOVERFLOWPREDICATE:
+        case SVGA3D_QUERYTYPE_SOP_STREAM0:
+        case SVGA3D_QUERYTYPE_SOP_STREAM1:
+        case SVGA3D_QUERYTYPE_SOP_STREAM2:
+        case SVGA3D_QUERYTYPE_SOP_STREAM3:
+            break;
+        default:
+            ASSERT_GUEST_FAILED_RETURN(VERR_INVALID_PARAMETER);
+    }
+
+    uint64_t const msStart = RTTimeMilliTS();
+    for (;;)
+    {
+        BOOL fResult = FALSE;
+        HRESULT hr = pDXDevice->pImmediateContext->GetData(pDXQuery->pQuery, &fResult, sizeof(fResult), 0);
+        if (hr == S_OK)
+        {
+            pDXQuery->u32QueryFlags |= DX_QUERY_F_PREDICATE_VALID | (fResult ? DX_QUERY_F_PREDICATE_TRUE : 0);
+            *pfPredicate = RT_BOOL(fResult);
+            return VINF_SUCCESS;
+        }
+
+        if (hr != S_FALSE)
+        {
+            /* For example, the query was ended before the VM state was saved. */
+            pDXQuery->u32QueryFlags |= DX_QUERY_F_PREDICATE_FAILED;
+            return VERR_NOT_AVAILABLE;
+        }
+
+        /* The hint means that the guest prefers rendering to waiting. */
+        if (pDXQuery->u32QueryFlags & DX_QUERY_F_PREDICATEHINT)
+            return VERR_TRY_AGAIN;
+
+        if (RTTimeMilliTS() - msStart >= DX_PREDICATE_TIMEOUT_MS)
+        {
+            LogRelMax(16, ("VMSVGA: No result of the predicate query after %u ms\n", DX_PREDICATE_TIMEOUT_MS));
+            pDXQuery->u32QueryFlags |= DX_QUERY_F_PREDICATE_FAILED;
+            return VERR_TIMEOUT;
+        }
+
+        RTThreadYield();
+    }
 }
 
 
@@ -14907,7 +14958,7 @@ static DECLCALLBACK(int) vmsvga3dBackQueryInterface(PVGASTATECC pThisCC, char co
                 p->pfnDXBeginQuery                = vmsvga3dBackDXBeginQuery;
                 p->pfnDXEndQuery                  = vmsvga3dBackDXEndQuery;
                 p->pfnDXEndQuerySync              = vmsvga3dBackDXEndQuerySync;
-                p->pfnDXSetPredication            = vmsvga3dBackDXSetPredication;
+                p->pfnDXGetPredicate              = vmsvga3dBackDXGetPredicate;
                 p->pfnDXSetSOTargets              = vmsvga3dBackDXSetSOTargets;
                 p->pfnDXSetViewports              = vmsvga3dBackDXSetViewports;
                 p->pfnDXSetScissorRects           = vmsvga3dBackDXSetScissorRects;
