@@ -281,6 +281,12 @@ protected:
     /** Returns the transformation mode corresponding to the passed @a dScaleFactor and ScalingOptimizationType. */
     static Qt::TransformationMode transformationMode(ScalingOptimizationType type, double dScaleFactor = 0);
 
+    /** Draws passed @a image scaled up to @a scaledSize with @a painter, without making scaled copies of it.
+      * Only the area being repainted is processed, that is what the @a painter is clipped to. */
+    static void drawImageScaled(QPainter &painter, const QImage &image, const QSize &scaledSize,
+                                int iContentsShiftX, int iContentsShiftY,
+                                double dDevicePixelRatio, Qt::TransformationMode enmMode);
+
     /** Erases corresponding @a rect with @a painter. */
     static void eraseImageRect(QPainter &painter, const QRect &rect,
                                double dDevicePixelRatio);
@@ -1272,32 +1278,13 @@ void UIFrameBufferPrivate::paintDefault(QPaintEvent *pEvent)
     if (m_image.isNull())
         return;
 
-    /* First we take the cached image as the source: */
-    QImage *pSourceImage = &m_image;
-
-    /* But if we should scale image by some reason: */
-    if (   scaledSize().isValid()
-        || (!useUnscaledHiDPIOutput() && devicePixelRatio() != 1.0))
-    {
-        /* Calculate final scaled size: */
-        QSize effectiveSize = !scaledSize().isValid() ? pSourceImage->size() : scaledSize();
-        /* Take the device-pixel-ratio into account: */
-        if (!useUnscaledHiDPIOutput() && devicePixelRatio() != 1.0)
-            effectiveSize *= devicePixelRatio();
-        /* We scale the image to requested size and retain it
-         * by making heap shallow copy of that temporary object: */
-        switch (m_pMachineView->visualStateType())
-        {
-            case UIVisualStateType_Scale:
-                pSourceImage = new QImage(pSourceImage->scaled(effectiveSize, Qt::IgnoreAspectRatio,
-                                                               transformationMode(scalingOptimizationType())));
-                break;
-            default:
-                pSourceImage = new QImage(pSourceImage->scaled(effectiveSize, Qt::IgnoreAspectRatio,
-                                                               transformationMode(scalingOptimizationType(), scaleFactor())));
-                break;
-        }
-    }
+    /* Calculate the size of the whole image we have to show, scaled if necessary: */
+    const bool fScaled =    scaledSize().isValid()
+                         || (!useUnscaledHiDPIOutput() && devicePixelRatio() != 1.0);
+    QSize effectiveSize = !scaledSize().isValid() ? m_image.size() : scaledSize();
+    /* Take the device-pixel-ratio into account: */
+    if (!useUnscaledHiDPIOutput() && devicePixelRatio() != 1.0)
+        effectiveSize *= devicePixelRatio();
 
     /* Prepare the base and hidpi paint rectangles: */
     QRect paintRect = pEvent->rect();
@@ -1316,12 +1303,17 @@ void UIFrameBufferPrivate::paintDefault(QPaintEvent *pEvent)
     paintRectHiDPI.setSize(paintRectHiDPI.size() * devicePixelRatio());
 
     /* Make sure hidpi paint rectangle is within the image boundary: */
-    paintRectHiDPI &= pSourceImage->rect();
+    paintRectHiDPI &= QRect(QPoint(0, 0), effectiveSize);
     if (paintRectHiDPI.isEmpty())
         return;
 
+    /* Acquire transformation mode to be used if we should scale image by some reason: */
+    const Qt::TransformationMode enmMode = m_pMachineView->visualStateType() == UIVisualStateType_Scale
+                                         ? transformationMode(scalingOptimizationType())
+                                         : transformationMode(scalingOptimizationType(), scaleFactor());
+
     /* Create painter: */
-    QPainter painter(m_pMachineView->viewport());
+    QPainter painter(m_pMachineView->paintDevice());
 
     /* Depending on visual-state type: */
     switch (m_pMachineView->visualStateType())
@@ -1371,18 +1363,20 @@ void UIFrameBufferPrivate::paintDefault(QPaintEvent *pEvent)
     }
 
     /* Draw hidpi image rectangle: */
-    drawImageRect(painter, *pSourceImage, paintRectHiDPI,
-                  m_pMachineView->contentsX(), m_pMachineView->contentsY(),
-                  devicePixelRatio());
-
-    /* If we had to scale image for some reason: */
-    if (   scaledSize().isValid()
-        || (!useUnscaledHiDPIOutput() && devicePixelRatio() != 1.0))
-    {
-        /* Wipe out copied image: */
-        delete pSourceImage;
-        pSourceImage = 0;
-    }
+    if (!fScaled)
+        drawImageRect(painter, m_image, paintRectHiDPI,
+                      m_pMachineView->contentsX(), m_pMachineView->contentsY(),
+                      devicePixelRatio());
+    /* QImage::scaled() gives better quality if the image is being scaled down: */
+    else if (   effectiveSize.width() < m_image.width()
+             || effectiveSize.height() < m_image.height())
+        drawImageRect(painter, m_image.scaled(effectiveSize, Qt::IgnoreAspectRatio, enmMode), paintRectHiDPI,
+                      m_pMachineView->contentsX(), m_pMachineView->contentsY(),
+                      devicePixelRatio());
+    else
+        drawImageScaled(painter, m_image, effectiveSize,
+                        m_pMachineView->contentsX(), m_pMachineView->contentsY(),
+                        devicePixelRatio(), enmMode);
 
     /* Paint cursor if it has valid shape and position.
      * Also, please take into account, we are not currently painting
@@ -1419,6 +1413,30 @@ Qt::TransformationMode UIFrameBufferPrivate::transformationMode(ScalingOptimizat
 }
 
 /* static */
+void UIFrameBufferPrivate::drawImageScaled(QPainter &painter, const QImage &image, const QSize &scaledSize,
+                                           int iContentsShiftX, int iContentsShiftY,
+                                           double dDevicePixelRatio, Qt::TransformationMode enmMode)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, enmMode == Qt::SmoothTransformation);
+
+    /* Take the device-pixel-ratio into account: */
+    painter.scale(1.0 / dDevicePixelRatio, 1.0 / dDevicePixelRatio);
+    /* Take the contents shift into account: */
+    painter.translate(-iContentsShiftX, -iContentsShiftY);
+    /* The transformation is always the one of the whole image, so that
+     * areas painted separately fit each other without visible seams: */
+    painter.scale((double)scaledSize.width() / image.width(), (double)scaledSize.height() / image.height());
+
+    /* The image contents is changed without QImage knowing about it. Use a temporary
+     * one (no copy involved), otherwise OpenGL painter would reuse the texture it made
+     * for the previous contents: */
+    painter.drawImage(0, 0, QImage(image.constBits(), image.width(), image.height(),
+                                   image.bytesPerLine(), image.format()));
+    painter.restore();
+}
+
+/* static */
 void UIFrameBufferPrivate::eraseImageRect(QPainter &painter, const QRect &rect,
                                           double dDevicePixelRatio)
 {
@@ -1449,23 +1467,22 @@ void UIFrameBufferPrivate::drawImageRect(QPainter &painter, const QImage &image,
     const int iSubImageWidth = qMin(rect.width(), image.width() - rect.x() - iContentsShiftX);
     const int iSubImageHeight = qMin(rect.height(), image.height() - rect.y() - iContentsShiftY);
 
-    /* Create sub-image (no copy involved): */
-    QImage subImage = QImage(image.bits() + offset,
+    /* Create sub-image (no copy involved).
+     * The image is only read here, but it has to look writable for
+     * QImage::setDevicePixelRatio, which copies read-only data: */
+    QImage subImage = QImage(const_cast<uchar*>(image.constBits()) + offset,
                              iSubImageWidth, iSubImageHeight,
                              image.bytesPerLine(), image.format());
-
-    /* Create sub-pixmap on the basis of sub-image above (1st copy involved): */
-    QPixmap subPixmap = QPixmap::fromImage(subImage);
     /* Take the device-pixel-ratio into account: */
-    subPixmap.setDevicePixelRatio(dDevicePixelRatio);
+    subImage.setDevicePixelRatio(dDevicePixelRatio);
 
-    /* Which point we should draw corresponding sub-pixmap? */
+    /* Which point we should draw corresponding sub-image? */
     QPoint paintPoint = rect.topLeft();
     /* Take the device-pixel-ratio into account: */
     paintPoint /= dDevicePixelRatio;
 
-    /* Draw sub-pixmap: */
-    painter.drawPixmap(paintPoint, subPixmap);
+    /* Draw sub-image: */
+    painter.drawImage(paintPoint, subImage);
 }
 
 /* static */

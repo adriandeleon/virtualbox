@@ -34,6 +34,10 @@
 /* Qt includes: */
 #include <QAbstractScrollArea>
 #include <QEventLoop>
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+# include <QPointer>
+# include <QWindow>
+#endif
 
 /* GUI includes: */
 #include "UIExtraDataDefs.h"
@@ -114,6 +118,13 @@ public:
     UIMachineWindow *machineWindow() const { return m_pMachineWindow; }
     /** Returns view's frame-buffer reference. */
     UIFrameBuffer *frameBuffer() const;
+
+    /** Returns what the guest screen has to be painted on: the viewport or the window covering it. */
+    QPaintDevice *paintDevice() const;
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+    /** Paints the window showing the guest screen. */
+    void paintScreenWindow();
+#endif
 
     /** Returns actual contents width. */
     int contentsWidth() const;
@@ -320,6 +331,12 @@ protected:
     void resizeEvent(QResizeEvent *pEvent) RT_OVERRIDE RT_FINAL;
     void moveEvent(QMoveEvent *pEvent) RT_OVERRIDE RT_FINAL;
     void paintEvent(QPaintEvent *pEvent) RT_OVERRIDE RT_FINAL;
+    /** Paints the guest screen or pause-pixmap on paintDevice() for passed @a pEvent. */
+    void paintScreen(QPaintEvent *pEvent);
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+    /** Makes sure the screen window exists and covers the viewport. */
+    void prepareScreenWindow();
+#endif
 
     /** Handles focus-in @a pEvent. */
     void focusInEvent(QFocusEvent *pEvent) RT_OVERRIDE RT_FINAL;
@@ -437,6 +454,16 @@ protected:
 
     /** Holds the native event filter instance. */
     UINativeEventFilter *m_pNativeEventFilter;
+
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+    /** Holds the window covering the viewport and showing the guest screen using OpenGL.
+      * Belongs to the native window of viewport, which can be recreated by Qt. */
+    QPointer<QWindow>  m_pScreenWindow;
+    /** Holds whether the screen window should be used. */
+    bool               m_fUseScreenWindow;
+    /** Holds whether the screen window is being painted. */
+    bool               m_fPaintingScreenWindow;
+#endif
 };
 
 /* This maintenance class is a part of future roll-back mechanism.

@@ -153,6 +153,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>GUI: Improved the performance of VM windows, especially with a
+          scaled guest screen or a high resolution</para>
+      </listitem>
+
+      <listitem>
         <para>GUI: Fixed wrong screen contents, and wrong or aborted recordings,
           when only a part of the guest screen changes in VMs using a detachable
           GUI</para>
