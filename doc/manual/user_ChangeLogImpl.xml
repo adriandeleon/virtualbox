@@ -142,6 +142,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>3D: Fixed programs which were running when the VM state was saved
+          drawing nothing or with missing graphics after the state was restored
+          in guests using the VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed compute shaders started with indirect arguments
           (DispatchIndirect) doing nothing in guests using the VMSVGA graphics
           controller</para>
