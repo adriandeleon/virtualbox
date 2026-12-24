@@ -186,6 +186,16 @@ ifdef VBOX_WITH_VMNET
  VirtualBoxVM_DEFS.darwin   += VBOX_WITH_VMNET
 endif
 VirtualBoxVM_DEFS.win       += UNICODE QT_DLL
+# Show the guest screen with the help of the host GPU. This needs a Qt module which
+# we don't ship with our own Qt build, so only do it when using the one of the system.
+if1of ($(KBUILD_TARGET), linux)
+ ifndef VBOX_WITH_ORACLE_QT
+  VBOX_GUI_WITH_OPENGL_SCREEN = 1
+ endif
+endif
+ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+ VirtualBoxVM_DEFS          += VBOX_GUI_WITH_OPENGL_SCREEN
+endif
 # Sort alphabetically!
 VirtualBoxVM_DEFS           += \
 	$(if $(VBOX_GUI_WITH_CUSTOMIZATIONS1),VBOX_GUI_WITH_CUSTOMIZATIONS1) \
@@ -1640,6 +1650,9 @@ VirtualBox_QT_MODULES.win += EntryPoint
 #
 VirtualBoxVM_QT_MODULES = Core Gui Widgets PrintSupport StateMachine
 VirtualBoxVM_QT_MODULES.win += EntryPoint
+ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+ VirtualBoxVM_QT_MODULES += OpenGL
+endif
 
 
 #

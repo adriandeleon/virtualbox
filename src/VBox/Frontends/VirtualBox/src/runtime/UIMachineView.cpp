@@ -36,6 +36,14 @@
 #include <QScrollBar>
 #include <QTimer>
 #include <QWindowStateChangeEvent>
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+# include <QOffscreenSurface>
+# include <QOpenGLContext>
+# include <QOpenGLFunctions>
+# include <QOpenGLPaintDevice>
+# include <QSurfaceFormat>
+# include <QWindow>
+#endif
 
 /* GUI includes: */
 #include "UICommon.h"
@@ -80,6 +88,9 @@
 /* Other VBox includes: */
 #include <VBox/VBoxOGL.h>
 #include <VBoxVideo.h>
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+# include <iprt/env.h>
+#endif
 
 /* External includes: */
 #include <math.h>
@@ -202,6 +213,126 @@ private:
 };
 
 
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+/** QWindow extension showing the guest screen with the help of OpenGL.
+  * It covers the viewport of the machine-view and lets all the input through to it.
+  *
+  * It is a window of its own, not a QOpenGLWidget, because Qt shows a window containing
+  * one of those by uploading everything else to the GPU as well. It copies the contents
+  * of the whole window each time any other widget changes, a status-bar indicator for
+  * example, which takes long enough on high resolution screens to make the guest stutter. */
+class UIGuestScreenWindow : public QWindow
+{
+public:
+
+    /** Constructs window for @a pView, to be shown inside of @a pParent. */
+    UIGuestScreenWindow(UIMachineView *pView, QWindow *pParent)
+        : QWindow(pParent)
+        , m_pView(pView)
+        , m_pContext(0)
+        , m_pDevice(0)
+        , m_fUpdatePending(false)
+    {
+        setSurfaceType(QSurface::OpenGLSurface);
+        setFlags(Qt::Widget | Qt::FramelessWindowHint | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus);
+        QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+        /* Used by the OpenGL paint engine for clipping: */
+        fmt.setStencilBufferSize(8);
+        /* Do not wait for the vertical retrace, the GUI thread has other things to do: */
+        fmt.setSwapInterval(0);
+        setFormat(fmt);
+    }
+
+    /** Destructs window. */
+    virtual ~UIGuestScreenWindow() RT_OVERRIDE
+    {
+        if (m_pContext && handle() && m_pContext->makeCurrent(this))
+        {
+            delete m_pDevice;
+            m_pContext->doneCurrent();
+        }
+        else
+            delete m_pDevice;
+        delete m_pContext;
+    }
+
+    /** Schedules repainting, multiple requests are merged into one. */
+    void scheduleUpdate()
+    {
+        if (m_fUpdatePending)
+            return;
+        m_fUpdatePending = true;
+        QCoreApplication::postEvent(this, new QEvent(QEvent::UpdateRequest), Qt::LowEventPriority);
+    }
+
+    /** Returns the paint-device, valid between beginPaint() and endPaint() only. */
+    QPaintDevice *paintDevice() const { return m_pDevice; }
+
+    /** Prepares everything for painting, returns whether that was successful. */
+    bool beginPaint()
+    {
+        if (!m_pContext)
+        {
+            m_pContext = new QOpenGLContext;
+            m_pContext->setFormat(requestedFormat());
+            if (!m_pContext->create())
+                return false;
+        }
+        if (!m_pContext->makeCurrent(this))
+            return false;
+        if (!m_pDevice)
+            m_pDevice = new QOpenGLPaintDevice;
+        m_pDevice->setSize(size() * devicePixelRatio());
+        m_pDevice->setDevicePixelRatio(devicePixelRatio());
+        /* Nothing is left from the previous frame: */
+        m_pContext->functions()->glClearColor(0, 0, 0, 1);
+        m_pContext->functions()->glClear(GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        return true;
+    }
+
+    /** Shows what was painted. */
+    void endPaint()
+    {
+        m_pContext->swapBuffers(this);
+        m_pContext->doneCurrent();
+    }
+
+protected:
+
+    /** Handles any Qt @a pEvent. */
+    virtual bool event(QEvent *pEvent) RT_OVERRIDE
+    {
+        switch (pEvent->type())
+        {
+            case QEvent::UpdateRequest:
+                m_fUpdatePending = false;
+                if (isExposed())
+                    m_pView->paintScreenWindow();
+                return true;
+            case QEvent::Expose:
+                if (isExposed())
+                    scheduleUpdate();
+                return true;
+            default:
+                break;
+        }
+        return QWindow::event(pEvent);
+    }
+
+private:
+
+    /** Holds the machine-view reference. */
+    UIMachineView      *m_pView;
+    /** Holds the OpenGL context instance. */
+    QOpenGLContext     *m_pContext;
+    /** Holds the paint-device instance. */
+    QOpenGLPaintDevice *m_pDevice;
+    /** Holds whether there is a repaint scheduled already. */
+    bool                m_fUpdatePending;
+};
+#endif /* VBOX_GUI_WITH_OPENGL_SCREEN */
+
+
 /* static */
 UIMachineView* UIMachineView::create(UIMachineWindow *pMachineWindow, ulong uScreenId, UIVisualStateType visualStateType)
 {
@@ -276,6 +407,12 @@ void UIMachineView::destroy(UIMachineView *pMachineView)
 #ifdef VBOX_WITH_DRAG_AND_DROP
     /* Cleanup DnD: */
     pMachineView->cleanupDnd();
+#endif
+
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+    /* Cleanup screen window: */
+    pMachineView->m_fUseScreenWindow = false;
+    delete pMachineView->m_pScreenWindow;
 #endif
 
     /* Cleanup frame-buffer: */
@@ -807,6 +944,15 @@ void UIMachineView::sltHandleNotifyUpdate(int iX, int iY, int iWidth, int iHeigh
     if (rect.isEmpty())
         return;
 
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+    /* Leave the viewport alone if it is covered by the screen window: */
+    if (m_fUseScreenWindow && m_pScreenWindow)
+    {
+        static_cast<UIGuestScreenWindow*>(m_pScreenWindow.data())->scheduleUpdate();
+        return;
+    }
+#endif /* VBOX_GUI_WITH_OPENGL_SCREEN */
+
     /* Update corresponding viewport part: */
     viewport()->update(rect);
 }
@@ -1231,6 +1377,10 @@ UIMachineView::UIMachineView(UIMachineWindow *pMachineWindow, ulong uScreenId)
 # endif
 #endif /* VBOX_WITH_DRAG_AND_DROP */
     , m_pNativeEventFilter(0)
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+    , m_fUseScreenWindow(false)
+    , m_fPaintingScreenWindow(false)
+#endif
 {
     /* Install Machine-view accessibility interface factory: */
     QAccessible::installFactory(UIAccessibilityInterfaceForUIMachineView::pFactory);
@@ -1248,6 +1398,44 @@ void UIMachineView::loadMachineViewSettings()
     }
 }
 
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+/** Checks whether the host is able to show the guest screen using hardware accelerated OpenGL.
+  * Can be prevented by setting VBOX_GUI_NO_OPENGL_SCREEN in the environment. */
+static bool isOpenGLScreenSupported()
+{
+    if (RTEnvExist("VBOX_GUI_NO_OPENGL_SCREEN"))
+        return false;
+    /* Other platform plugins are not tested: */
+    if (QGuiApplication::platformName() != "xcb")
+        return false;
+
+    /* Check with a temporary context: */
+    QOpenGLContext context;
+    if (!context.create())
+        return false;
+    QOffscreenSurface surface;
+    surface.setFormat(context.format());
+    surface.create();
+    if (!surface.isValid() || !context.makeCurrent(&surface))
+        return false;
+    const char *pszRenderer = reinterpret_cast<const char*>(context.functions()->glGetString(GL_RENDERER));
+    const QString strRenderer = QString::fromUtf8(pszRenderer ? pszRenderer : "");
+    GLint iMaxTextureSize = 0;
+    context.functions()->glGetIntegerv(GL_MAX_TEXTURE_SIZE, &iMaxTextureSize);
+    context.doneCurrent();
+
+    /* Rendering in software would be slower than what Qt does without OpenGL: */
+    const bool fSupported =    !strRenderer.isEmpty()
+                            && !strRenderer.contains("llvmpipe", Qt::CaseInsensitive)
+                            && !strRenderer.contains("softpipe", Qt::CaseInsensitive)
+                            && !strRenderer.contains("software", Qt::CaseInsensitive)
+                            && iMaxTextureSize >= 16384;
+    LogRel(("GUI: OpenGL renderer '%s', max texture size %d: %s for showing the guest screen\n",
+            strRenderer.toUtf8().constData(), iMaxTextureSize, fSupported ? "used" : "not used"));
+    return fSupported;
+}
+#endif /* VBOX_GUI_WITH_OPENGL_SCREEN */
+
 void UIMachineView::prepareViewport()
 {
     /* Prepare viewport: */
@@ -1258,6 +1446,16 @@ void UIMachineView::prepareViewport()
         /* Enable multi-touch support: */
         viewport()->setAttribute(Qt::WA_AcceptTouchEvents);
     }
+
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+    /* Let the host GPU scale and show the guest screen if possible.
+     * Not for the seamless mode, which needs a translucent window: */
+    if (visualStateType() != UIVisualStateType_Seamless)
+    {
+        static const bool s_fSupported = isOpenGLScreenSupported();
+        m_fUseScreenWindow = s_fSupported;
+    }
+#endif /* VBOX_GUI_WITH_OPENGL_SCREEN */
 }
 
 void UIMachineView::prepareFrameBuffer()
@@ -1956,13 +2154,83 @@ void UIMachineView::moveEvent(QMoveEvent *pEvent)
     return QAbstractScrollArea::moveEvent(pEvent);
 }
 
+QPaintDevice *UIMachineView::paintDevice() const
+{
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+    if (m_fPaintingScreenWindow)
+        return static_cast<UIGuestScreenWindow*>(m_pScreenWindow.data())->paintDevice();
+#endif
+    return viewport();
+}
+
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+void UIMachineView::prepareScreenWindow()
+{
+    /* Native window of viewport can be recreated by Qt, the screen window has to follow: */
+    if (!viewport()->windowHandle())
+        viewport()->winId();
+    QWindow *pParent = viewport()->windowHandle();
+    AssertPtrReturnVoid(pParent);
+    if (m_pScreenWindow && m_pScreenWindow->parent() != pParent)
+        delete m_pScreenWindow;
+    if (!m_pScreenWindow)
+        m_pScreenWindow = new UIGuestScreenWindow(this, pParent);
+
+    /* Cover the whole viewport: */
+    if (m_pScreenWindow->geometry() != viewport()->rect())
+        m_pScreenWindow->setGeometry(viewport()->rect());
+    if (!m_pScreenWindow->isVisible())
+        m_pScreenWindow->show();
+}
+
+void UIMachineView::paintScreenWindow()
+{
+    UIGuestScreenWindow *pWindow = static_cast<UIGuestScreenWindow*>(m_pScreenWindow.data());
+    AssertPtrReturnVoid(pWindow);
+    if (!pWindow->beginPaint())
+    {
+        /* Host GPU may be out of memory for example, continue without it: */
+        LogRel(("GUI: Unable to show the guest screen using OpenGL, continuing without it\n"));
+        m_fUseScreenWindow = false;
+        pWindow->hide();
+        pWindow->deleteLater();
+        m_pScreenWindow = 0;
+        viewport()->update();
+        return;
+    }
+
+    m_fPaintingScreenWindow = true;
+    QPaintEvent paintEvent(viewport()->rect());
+    paintScreen(&paintEvent);
+    m_fPaintingScreenWindow = false;
+    pWindow->endPaint();
+}
+#endif /* VBOX_GUI_WITH_OPENGL_SCREEN */
+
 void UIMachineView::paintEvent(QPaintEvent *pPaintEvent)
+{
+#ifdef VBOX_GUI_WITH_OPENGL_SCREEN
+    /* The viewport itself is covered by the screen window: */
+    if (m_fUseScreenWindow)
+    {
+        QPainter painter(viewport());
+        painter.fillRect(pPaintEvent->rect(), Qt::black);
+        prepareScreenWindow();
+        if (m_pScreenWindow)
+            static_cast<UIGuestScreenWindow*>(m_pScreenWindow.data())->scheduleUpdate();
+        return;
+    }
+#endif /* VBOX_GUI_WITH_OPENGL_SCREEN */
+    paintScreen(pPaintEvent);
+}
+
+void UIMachineView::paintScreen(QPaintEvent *pPaintEvent)
 {
     /* Use pause-image if exists: */
     if (!pausePixmap().isNull())
     {
         /* Create viewport painter: */
-        QPainter painter(viewport());
+        QPainter painter(paintDevice());
         /* Avoid painting more than necessary: */
         painter.setClipRect(pPaintEvent->rect());
         /* Can be NULL when the event arrive during COM cleanup: */
