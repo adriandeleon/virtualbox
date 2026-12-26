@@ -150,6 +150,74 @@ static int vmsvga3dDXLoadSurface(PCPDMDEVHLPR3 pHlp, PVGASTATECC pThisCC, PSSMHA
     return VINF_SUCCESS;
 }
 
+/**
+ * Returns the number of slots which must be bound, i.e. the index of the last used slot plus one.
+ */
+static uint32_t vmsvga3dDXCountBoundSlots(uint32_t const *paIds, uint32_t cIds)
+{
+    while (cIds > 0 && paIds[cIds - 1] == SVGA3D_INVALID_ID)
+        --cIds;
+    return cIds;
+}
+
+/**
+ * Restores the information about bound objects, which is normally updated by the commands which bind them.
+ *
+ * It is not a part of SVGADXContextMobFormat and the guest does not send these commands again after the VM state
+ * has been restored.
+ *
+ * @param   pThisCC     The device state.
+ * @param   pDXContext  The loaded context. The surfaces must be already loaded too.
+ */
+static void vmsvga3dDXRestoreBindings(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
+{
+    PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
+    SVGADXContextMobFormat const *p = &pDXContext->svgaDXContext;
+
+    /* How many slots the context uses. */
+    pDXContext->cRenderTargets = vmsvga3dDXCountBoundSlots(p->renderState.renderTargetViewIds,
+                                                           RT_ELEMENTS(p->renderState.renderTargetViewIds));
+#ifdef DX_STATE_TRACKER
+    for (uint32_t i = 0; i < RT_ELEMENTS(p->inputAssembly.vertexBuffers); ++i)
+    {
+        if (p->inputAssembly.vertexBuffers[i].bufferId != SVGA3D_INVALID_ID)
+            pDXContext->state.ia.vb.cMaxBound = i + 1;
+    }
+    pDXContext->state.uav.cMaxBound = vmsvga3dDXCountBoundSlots(p->uaViewIds, RT_ELEMENTS(p->uaViewIds));
+    pDXContext->state.csuav.cMaxBound = vmsvga3dDXCountBoundSlots(p->csuaViewIds, RT_ELEMENTS(p->csuaViewIds));
+#endif
+
+    for (uint32_t idxShaderState = 0; idxShaderState < RT_ELEMENTS(p->shaderState); ++idxShaderState)
+    {
+#ifdef DX_STATE_TRACKER
+        pDXContext->state.shader[idxShaderState].shaderResources.cMaxBound =
+            vmsvga3dDXCountBoundSlots(p->shaderState[idxShaderState].shaderResources,
+                                      RT_ELEMENTS(p->shaderState[idxShaderState].shaderResources));
+#endif
+
+        /* The backend makes a copy of the constants when a constant buffer is set. The copy is not saved.
+         * Take the constants from the surface again. Guests write them to the surface before setting the buffer.
+         */
+        for (uint32_t slot = 0; slot < RT_ELEMENTS(p->shaderState[idxShaderState].constantBuffers); ++slot)
+        {
+            SVGA3dConstantBufferBinding const *pCBB = &p->shaderState[idxShaderState].constantBuffers[slot];
+            if (pCBB->sid == SVGA3D_INVALID_ID)
+                continue;
+
+#ifdef DX_STATE_TRACKER
+            pDXContext->state.shader[idxShaderState].constantBuffers.cMaxBound = slot + 1;
+#endif
+            /* The guest might have deleted the surface already, so a failure is not an error. */
+            int rc = pSvgaR3State->pFuncsDX->pfnDXSetSingleConstantBuffer(pThisCC, pDXContext, slot,
+                                                                          (SVGA3dShaderType)(SVGA3D_SHADERTYPE_MIN + idxShaderState),
+                                                                          pCBB->sid, pCBB->offsetInBytes, pCBB->sizeInBytes);
+            if (RT_FAILURE(rc))
+                LogRelMax(16, ("VMSVGA: Could not restore constant buffer: cid=%u, shader type %u, slot %u, sid=%u: %Rrc\n",
+                               pDXContext->cid, SVGA3D_SHADERTYPE_MIN + idxShaderState, slot, pCBB->sid, rc));
+        }
+    }
+}
+
 static int vmsvga3dDXLoadContext(PCPDMDEVHLPR3 pHlp, PVGASTATECC pThisCC, PSSMHANDLE pSSM, uint32_t uVersion)
 {
     PVMSVGAR3STATE pSvgaR3State = pThisCC->svga.pSvgaR3State;
@@ -276,6 +344,8 @@ static int vmsvga3dDXLoadContext(PCPDMDEVHLPR3 pHlp, PVGASTATECC pThisCC, PSSMHA
 
     rc = pSvgaR3State->pFuncsDX->pfnDXLoadState(pThisCC, pDXContext, pHlp, pSSM);
     AssertRCReturn(rc, rc);
+
+    vmsvga3dDXRestoreBindings(pThisCC, pDXContext);
 
     return VINF_SUCCESS;
 }
