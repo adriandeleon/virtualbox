@@ -493,6 +493,8 @@ final class MachineTree extends TreeView<Object>
 
     private void dropped(TreeCell<Object> cell, DragEvent e)
     {
+        if (!e.getDragboard().hasContent(TREE_ITEM))
+            return; /* Files: the window takes them. */
         Target t = target(cellItem(cell), e.getY(), cell.getHeight());
         mark(cell, null);
         if (t == null)

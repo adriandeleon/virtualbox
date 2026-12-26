@@ -122,7 +122,9 @@ launches the existing Qt `VirtualBoxVM` window via
     differencing disks under their parent and the machines using each.
     Add an existing image, create a disk (VDI, VMDK or VHD by extension,
     dynamic or pre-allocated), grow a disk, release it from the machines
-    using it now (snapshots keep theirs), remove it from the list or delete
+    using it now (snapshots keep theirs; a running machine gives up images
+    and hot-pluggable disks too, Phase 34, which Qt's manager does not try),
+    remove it from the list or delete
     its file. Media are checked (`refreshState`) when listed, as the Qt GUI
     does; Main reports them inaccessible until then. Phase 9 adds, as in
     the Qt Virtual Media Manager:
@@ -716,7 +718,9 @@ started, or shown when it runs, and added when it is not in the list; `.ova`
 and `.ovf` open the Import dialog; `.vbox-extpack` opens *Extension Packs* and
 asks to install; `.iso` opens New VM with the installer filled in. Unlike Qt,
 which passes over them in silence, a missing file or another kind is reported,
-and several appliances are all offered.
+and several appliances are all offered. Files dropped anywhere on the
+manager's window are opened the same way (Phase 34), except that other kinds
+are passed over, as in Qt.
 
 ```bash
 target/VirtualBoxFX/bin/VirtualBoxFX --vbox-home ~/src/vbox/out/linux.amd64/debug/bin ~/Downloads/server.ova
@@ -815,6 +819,7 @@ org.vboxfx.api     VBoxClient: the only code that touches org.virtualbox_7_3.*
                    VmStatistics: reads the counters of IMachineDebugger (unit-tested)
                    OvfDescriptor: which systems of an appliance VirtualBox exported (unit-tested)
                    AlgorithmNames: certificate algorithm names, by OID (unit-tested)
+                   NvramFile: whether secure boot is on, from a machine's NVRAM file (unit-tested)
 org.vboxfx.model   VmItem / VmListModel / Operation: observable view-models (FX thread only)
                    GroupDefinitions: the Qt group layout format (unit-tested)
                    SettingsCheck: settings validation, in words (unit-tested)
@@ -881,6 +886,23 @@ with the same results:
 
 Not tested: the fixes that need a running machine (PR #79's recordings, PR
 #82's saved states, the 3D graphics of PRs #116 and #122).
+
+Phase 34 (2026-12-25), in a sandbox with its own VBoxSVC and a debug build of
+this branch (as of PR #123); the running machine on the vboxdrv of the same
+build:
+
+| Check | Result |
+|---|---|
+| Details for an EFI machine with keys enrolled, one with an empty variable store, one that has none yet, one with a BIOS | *Secure Boot: Enabled* for the first only, as a session reads it |
+| Secure boot saved off, on, off, on, read after each | Details follows each time; the machine's own `INvramStore` would keep the first value |
+| Files dragged from another program onto the window: a `.txt`; an `.iso` with a `.txt`; the same while New VM is open | Not accepted; New VM with the ISO recognised, the `.txt` passed over; not accepted |
+| A machine dragged onto another in the list | Grouped, as before |
+| Running machine: release a disk on a hot-pluggable SATA port, an ISO, a disk on a port that is not | Detached; ejected; refused ("does not support hot-plugging"), running and paused. Powered off, that one is detached too |
+| `mvn package` | 193 tests pass (4 new) |
+
+Not tested: a file manager as the source of the drag (a small JavaFX program
+stood in for it), Wayland, a guest OS that uses the released disk, a real NVRAM
+file in the tar format (which a TPM needs; a handmade one is in the unit tests).
 
 Phase 33 (2026-12-22), in the Phase 29 sandbox (its own VBoxSVC, debug build,
 no vboxdrv), on the package:
@@ -1790,10 +1812,7 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   `java.lang.ref.Cleaner` on Java 9 and later; the manager needed no change.
 - Windows needs the JMSCOM (Jacob) variant of the glue; untested.
 - Settings not yet: per-screen recording options (Qt has none either),
-  encryption of the whole machine (its settings
-  file; Qt has none), secure boot in Details (reading it takes a lock), and
-  releasing a medium from a running machine in the media manager (it takes
-  a write lock, which Main refuses).
+  and encryption of the whole machine (its settings file; Qt has none).
 - Disk encryption: a disk added later while the encryption stays as it is
   is not encrypted, as in Qt; tick the box off and on again (or change the
   cipher) to rewrite it.
@@ -1821,7 +1840,13 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   state. A debug VBoxSVC stops on an assertion then. Fixed in this
   branch (fork PR #82).
 - Machine actions not yet: closing only the window of a detachable machine
-  from the manager (Qt has the item but not the code), a desktop shortcut on
+  from the manager (Qt has the item but not the code; tried in Phase 34). It
+  needs the Qt runtime's help: asking the window to close does what its close
+  button is set to, which it reads once when it starts, so it can also power
+  the machine off. Ending its process (`VirtualBoxVM --separate`) leaves its
+  event listener behind in the machine's process: the next
+  `IMachine::showConsoleWindow` waits 10 s for nothing, and a debug build
+  stops on an assertion (`VBoxEventDesc::fire`). Also not yet: a desktop shortcut on
   Windows and macOS (Qt makes a `.lnk` and an alias there), and raising a VM
   window on Windows.
 - Java bindings: `IPerformanceCollector.queryMetricsData` of the XPCOM glue
@@ -1829,7 +1854,6 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   FX calls the generated interface below it instead.
 - VM activity not yet: cloud machines, and the Qt runtime window's own
   activity page stays as it is.
-- Details not yet: secure boot (reading it takes a lock).
 - User interface not yet: macOS's Window menu.
 - Main: a hard disk attached and detached again before the settings are
   saved keeps its reference to the machine until VBoxSVC restarts
@@ -1887,8 +1911,6 @@ whether the Qt VM windows follow the language and display preferences; a Qt mana
   Qt's *Snapshot Pane* and *Media Manager* shortcuts work (Phase 29), the
   *Network Manager* ones (Phase 31) and the *Extension Pack Manager* ones
   (Phase 32); the *Cloud* ones can be set, but there are no cloud pages here.
-- Files: dropping them on the manager's window, which Qt opens in the same
-  way as those on its command line, is not offered.
 - Logs: choosing another font family goes back to its regular style. A style
   that is neither bold nor italic (Light, say), stored by Qt, is kept but
   drawn as the regular one.

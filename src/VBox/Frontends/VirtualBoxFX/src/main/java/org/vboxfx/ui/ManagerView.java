@@ -30,6 +30,7 @@ import javafx.collections.ListChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
+import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBase;
@@ -54,12 +55,17 @@ import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToolBar;
+import javafx.scene.input.Dragboard;
 import javafx.scene.input.KeyCombination;
+import javafx.scene.input.TransferMode;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.stage.Modality;
+import javafx.stage.Stage;
+import javafx.stage.Window;
 
 import org.kordamp.ikonli.Ikon;
 import org.kordamp.ikonli.material2.Material2OutlinedAL;
@@ -716,6 +722,43 @@ public final class ManagerView extends BorderPane
             /* handle: a file that fails has said so and does not stop the next. */
             previous = previous.handleAsync((v, t) -> openFile(new File(path).getAbsoluteFile()), Platform::runLater)
                                .thenCompose(f -> f);
+    }
+
+    /**
+     * Opens files dropped anywhere on the manager's window, as the Qt manager
+     * does. Those of a kind it does not open are passed over, and a drag
+     * without any other is not accepted, which the pointer shows.
+     */
+    public void openFilesDroppedOn(Scene scene)
+    {
+        scene.setOnDragOver(e ->
+        {
+            if (client != null && !hasDialog() && !openable(e.getDragboard()).isEmpty())
+            {
+                /* Not MOVE: whoever is dragging could delete its files then. */
+                e.acceptTransferModes(TransferMode.COPY, TransferMode.LINK);
+                e.consume();
+            }
+        });
+        scene.setOnDragDropped(e ->
+        {
+            List<String> paths = openable(e.getDragboard());
+            e.setDropCompleted(!paths.isEmpty());
+            e.consume();
+            openFiles(paths); /* Its questions come after this event: they would keep the drag waiting. */
+        });
+    }
+
+    private static List<String> openable(Dragboard board)
+    {
+        return board.getFiles().stream().filter(f -> f.isFile() && FileKind.of(f.getName()) != FileKind.OTHER)
+                    .map(File::getPath).toList();
+    }
+
+    /** Whether a dialog keeps the manager's window from being used. */
+    private boolean hasDialog()
+    {
+        return Window.getWindows().stream().anyMatch(w -> w instanceof Stage s && s.getModality() != Modality.NONE);
     }
 
     /** Completes when the file's questions are answered; what they started can go on. */

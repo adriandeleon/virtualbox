@@ -1652,7 +1652,9 @@ public final class VBoxClient implements AutoCloseable
 
     /**
      * Detaches the medium from the current state of every machine using it
-     * (ejects it, for optical and floppy images). Snapshots keep theirs.
+     * (ejects it, for optical and floppy images). Snapshots keep theirs. A
+     * running machine's session is shared, which Qt's media manager does not
+     * try; Main then unplugs a disk if its port can be hot-plugged.
      */
     public CompletableFuture<Void> releaseMedium(String id, String deviceType)
     {
@@ -1666,7 +1668,7 @@ public final class VBoxClient implements AutoCloseable
                 if (!medium.getSnapshotIds(machineId).contains(machineId))
                     continue; /* Only snapshots use it. */
                 ISession session = mgr.getSessionObject();
-                m.lockMachine(session, LockType.Write);
+                m.lockMachine(session, access(m) == SettingsOptions.Access.RUNNING ? LockType.Shared : LockType.Write);
                 try
                 {
                     IMachine sm = session.getMachine();
@@ -2667,8 +2669,8 @@ public final class VBoxClient implements AutoCloseable
      * FULL asks the machine's session as well, where it knows more than
      * VBoxSVC: secure boot, recording now, temporary shared folders. A
      * SNAPSHOT's machine has no session. OVERVIEW is read whenever a machine
-     * is selected, so it leaves the machine unlocked for others, and secure
-     * boot out: that is only right when read through a session.
+     * is selected, so it leaves the machine unlocked for others, and reads
+     * secure boot from the NVRAM file: Main is only right through a session.
      */
     private enum Reading { FULL, SNAPSHOT, OVERVIEW }
 
@@ -2692,7 +2694,12 @@ public final class VBoxClient implements AutoCloseable
                 m.getTrustedPlatformModule().getType().name(), m.getPlatform().getRTCUseUTC(),
                 m.getPlatform().getChipsetType().name(), m.getPointingHIDType().name(),
                 m.getFirmwareSettings().getIOAPICEnabled(),
-                how == Reading.FULL ? secureBoot(m) : how == Reading.SNAPSHOT && secureBootOf(m),
+                switch (how)
+                {
+                    case FULL -> secureBoot(m);
+                    case SNAPSHOT -> secureBootOf(m);
+                    case OVERVIEW -> secureBootInFile(m);
+                },
                 m.getCPUExecutionCap(),
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.PAE),
                 x86 != null && x86.getCPUProperty(CPUPropertyTypeX86.HWVirt), m.getParavirtProvider().name(),
@@ -3593,6 +3600,14 @@ public final class VBoxClient implements AutoCloseable
             if (locked)
                 safeRun(session::unlockMachine);
         }
+    }
+
+    /** The same from the file: without locking the machine, and right after it was changed as well. */
+    private static boolean secureBootInFile(IMachine m)
+    {
+        String file = m.getFirmwareSettings().getFirmwareType() == FirmwareType.BIOS
+                      ? "" : text(m.getNonVolatileStore().getNonVolatileStorageFile());
+        return !file.isEmpty() && NvramFile.secureBoot(Path.of(file));
     }
 
     private static boolean secureBootOf(IMachine m)

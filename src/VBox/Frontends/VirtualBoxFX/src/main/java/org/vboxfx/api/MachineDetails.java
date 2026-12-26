@@ -4,7 +4,7 @@ import java.util.Map;
 
 /**
  * What the Details tab shows of a machine. settings has no temporary shared
- * folders, and its secureBoot is always false (see VBoxClient).
+ * folders.
  *
  * @param osType   the guest OS type's description
  * @param paravirt the ParavirtProvider in use, where the setting may be Default
