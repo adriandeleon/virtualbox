@@ -181,6 +181,47 @@ DECLINLINE(void) dxPostDraw(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
     RT_ZERO(pDXContext->state.csuav.au64Modified);
 }
 
+
+/**
+ * Checks if the predicate set by the guest (SVGA_3D_CMD_DX_SET_PREDICATION) tells to skip rendering.
+ *
+ * This applies to draws, dispatches, clears and SVGA_3D_CMD_DX_PRED_* commands. Other commands, for example
+ * SVGA_3D_CMD_DX_BUFFER_COPY, are always executed.
+ *
+ * The device does this instead of using ID3D11DeviceContext::SetPredication, because the latter is not implemented
+ * by DXVK and because it would also affect commands which the backend issues for its own purposes.
+ *
+ * @returns true if the command must be skipped.
+ * @param   pThisCC     The device state.
+ * @param   pDXContext  The context of the command.
+ */
+static bool dxIsSkippedByPredicate(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
+{
+    SVGA3dQueryId const queryId = pDXContext->svgaDXContext.predication.queryID;
+    if (RT_LIKELY(queryId == SVGA3D_INVALID_ID))
+        return false;
+
+    PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
+    if (!pSvgaR3State->pFuncsDX->pfnDXGetPredicate)
+        return false;
+
+    /* The guest can set the whole context, including the query id, with SVGA_3D_CMD_DX_BIND_CONTEXT. */
+    ASSERT_GUEST_RETURN(pDXContext->cot.paQuery, false);
+    ASSERT_GUEST_RETURN(queryId < pDXContext->cot.cQuery, false);
+    RT_UNTRUSTED_VALIDATED_FENCE();
+
+    /* There is no result until the query is ended. */
+    SVGACOTableDXQueryEntry const *pEntry = &pDXContext->cot.paQuery[queryId];
+    if (   pEntry->state != SVGADX_QDSTATE_PENDING
+        && pEntry->state != SVGADX_QDSTATE_FINISHED)
+        return false;
+
+    bool fPredicate = false;
+    int rc = pSvgaR3State->pFuncsDX->pfnDXGetPredicate(pThisCC, pDXContext, queryId, &fPredicate);
+    return RT_SUCCESS(rc)
+        && fPredicate == RT_BOOL(pDXContext->svgaDXContext.predication.value);
+}
+
 /*
  *
  * Command handlers.
@@ -743,6 +784,9 @@ int vmsvga3dDXDraw(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXDraw co
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnDXDraw(pThisCC, pDXContext, pCmd->vertexCount, pCmd->startVertexLocation);
     dxPostDraw(pThisCC, pDXContext);
     return rc;
@@ -761,6 +805,9 @@ int vmsvga3dDXDrawIndexed(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDX
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnDXDrawIndexed(pThisCC, pDXContext, pCmd->indexCount, pCmd->startIndexLocation, pCmd->baseVertexLocation);
     dxPostDraw(pThisCC, pDXContext);
     return rc;
@@ -778,6 +825,9 @@ int vmsvga3dDXDrawInstanced(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmd
     PVMSVGA3DDXCONTEXT pDXContext;
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
+
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
 
     rc = pSvgaR3State->pFuncsDX->pfnDXDrawInstanced(pThisCC, pDXContext,
              pCmd->vertexCountPerInstance, pCmd->instanceCount, pCmd->startVertexLocation, pCmd->startInstanceLocation);
@@ -798,6 +848,9 @@ int vmsvga3dDXDrawIndexedInstanced(PVGASTATECC pThisCC, uint32_t idDXContext, SV
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnDXDrawIndexedInstanced(pThisCC, pDXContext,
              pCmd->indexCountPerInstance, pCmd->instanceCount, pCmd->startIndexLocation, pCmd->baseVertexLocation, pCmd->startInstanceLocation);
     dxPostDraw(pThisCC, pDXContext);
@@ -816,6 +869,9 @@ int vmsvga3dDXDrawAuto(PVGASTATECC pThisCC, uint32_t idDXContext)
     PVMSVGA3DDXCONTEXT pDXContext;
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
+
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
 
     rc = pSvgaR3State->pFuncsDX->pfnDXDrawAuto(pThisCC, pDXContext);
     dxPostDraw(pThisCC, pDXContext);
@@ -1469,7 +1525,7 @@ int vmsvga3dDXSetPredication(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCm
 {
     int rc;
     PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
-    AssertReturn(pSvgaR3State->pFuncsDX && pSvgaR3State->pFuncsDX->pfnDXSetPredication, VERR_INVALID_STATE);
+    AssertReturn(pSvgaR3State->pFuncsDX, VERR_INVALID_STATE);
     PVMSVGA3DSTATE p3dState = pThisCC->svga.p3dState;
     AssertReturn(p3dState, VERR_INVALID_STATE);
 
@@ -1483,10 +1539,9 @@ int vmsvga3dDXSetPredication(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCm
                         || queryId < pDXContext->cot.cQuery, VERR_INVALID_PARAMETER);
     RT_UNTRUSTED_VALIDATED_FENCE();
 
+    /* See dxIsSkippedByPredicate. */
     pDXContext->svgaDXContext.predication.queryID = queryId;
     pDXContext->svgaDXContext.predication.value = pCmd->predicateValue;
-
-    rc = pSvgaR3State->pFuncsDX->pfnDXSetPredication(pThisCC, pDXContext, queryId, pCmd->predicateValue);
     return rc;
 }
 
@@ -1637,6 +1692,9 @@ int vmsvga3dDXClearRenderTargetView(PVGASTATECC pThisCC, uint32_t idDXContext, S
     ASSERT_GUEST_RETURN(renderTargetViewId < pDXContext->cot.cRTView, VERR_INVALID_PARAMETER);
     RT_UNTRUSTED_VALIDATED_FENCE();
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnDXClearRenderTargetView(pThisCC, pDXContext, renderTargetViewId, &pCmd->rgba);
     return rc;
 }
@@ -1660,6 +1718,9 @@ int vmsvga3dDXClearDepthStencilView(PVGASTATECC pThisCC, uint32_t idDXContext, S
     ASSERT_GUEST_RETURN(depthStencilViewId < pDXContext->cot.cDSView, VERR_INVALID_PARAMETER);
     RT_UNTRUSTED_VALIDATED_FENCE();
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnDXClearDepthStencilView(pThisCC, pDXContext, pCmd->flags, depthStencilViewId, pCmd->depth, (uint8_t)pCmd->stencil);
     return rc;
 }
@@ -1679,6 +1740,9 @@ int vmsvga3dDXPredCopyRegion(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCm
 
     /** @todo Memcpy if both resources do not have the hardware resource. */
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnDXPredCopyRegion(pThisCC, pDXContext, pCmd->dstSid, pCmd->dstSubResource, pCmd->srcSid, pCmd->srcSubResource, &pCmd->box);
     return rc;
 }
@@ -1695,6 +1759,9 @@ int vmsvga3dDXPredCopy(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXPre
     PVMSVGA3DDXCONTEXT pDXContext;
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
+
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
 
     rc = pSvgaR3State->pFuncsDX->pfnDXPredCopy(pThisCC, pDXContext, pCmd->dstSid, pCmd->srcSid);
     return rc;
@@ -3546,6 +3613,9 @@ int vmsvga3dDXClearUAViewUint(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dC
     ASSERT_GUEST_RETURN(uaViewId < pDXContext->cot.cUAView, VERR_INVALID_PARAMETER);
     RT_UNTRUSTED_VALIDATED_FENCE();
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnDXClearUAViewUint(pThisCC, pDXContext, uaViewId, pCmd->value.value);
     return rc;
 }
@@ -3568,6 +3638,9 @@ int vmsvga3dDXClearUAViewFloat(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3d
     ASSERT_GUEST_RETURN(pDXContext->cot.paUAView, VERR_INVALID_STATE);
     ASSERT_GUEST_RETURN(uaViewId < pDXContext->cot.cUAView, VERR_INVALID_PARAMETER);
     RT_UNTRUSTED_VALIDATED_FENCE();
+
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
 
     rc = pSvgaR3State->pFuncsDX->pfnDXClearUAViewFloat(pThisCC, pDXContext, uaViewId, pCmd->value.value);
     return rc;
@@ -3670,6 +3743,9 @@ int vmsvga3dDXDrawIndexedInstancedIndirect(PVGASTATECC pThisCC, uint32_t idDXCon
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnDXDrawIndexedInstancedIndirect(pThisCC, pDXContext, pCmd->argsBufferSid, pCmd->byteOffsetForArgs);
     dxPostDraw(pThisCC, pDXContext);
     return rc;
@@ -3687,6 +3763,9 @@ int vmsvga3dDXDrawInstancedIndirect(PVGASTATECC pThisCC, uint32_t idDXContext, S
     PVMSVGA3DDXCONTEXT pDXContext;
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
+
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
 
     rc = pSvgaR3State->pFuncsDX->pfnDXDrawInstancedIndirect(pThisCC, pDXContext, pCmd->argsBufferSid, pCmd->byteOffsetForArgs);
     dxPostDraw(pThisCC, pDXContext);
@@ -3706,6 +3785,9 @@ int vmsvga3dDXDispatch(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3dCmdDXDis
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnDXDispatch(pThisCC, pDXContext, pCmd->threadGroupCountX, pCmd->threadGroupCountY, pCmd->threadGroupCountZ);
     dxPostDraw(pThisCC, pDXContext);
     return rc;
@@ -3723,6 +3805,9 @@ int vmsvga3dDXDispatchIndirect(PVGASTATECC pThisCC, uint32_t idDXContext, SVGA3d
     PVMSVGA3DDXCONTEXT pDXContext;
     rc = vmsvga3dDXContextFromCid(p3dState, idDXContext, &pDXContext);
     AssertRCReturn(rc, rc);
+
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
 
     rc = pSvgaR3State->pFuncsDX->pfnDXDispatchIndirect(pThisCC, pDXContext, pCmd->argsBufferSid, pCmd->byteOffsetForArgs);
     dxPostDraw(pThisCC, pDXContext);
@@ -4119,6 +4204,9 @@ int vmsvga3dVBDXClearRenderTargetViewRegion(PVGASTATECC pThisCC, uint32_t idDXCo
     ASSERT_GUEST_RETURN(renderTargetViewId < pDXContext->cot.cRTView, VERR_INVALID_PARAMETER);
     ASSERT_GUEST_RETURN(cRect <= 65536, VERR_INVALID_PARAMETER); /* Arbitrary limit. */
     RT_UNTRUSTED_VALIDATED_FENCE();
+
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
 
     rc = pSvgaR3State->pFuncsDX->pfnVBDXClearRenderTargetViewRegion(pThisCC, pDXContext, renderTargetViewId, &pCmd->color, cRect, paRect);
     return rc;
@@ -5184,6 +5272,9 @@ int vmsvga3dVBDXClearRTV(PVGASTATECC pThisCC, uint32_t idDXContext, VBSVGA3dCmdD
     ASSERT_GUEST_RETURN(cRect <= 65536, VERR_INVALID_PARAMETER); /* Arbitrary limit. */
     RT_UNTRUSTED_VALIDATED_FENCE();
 
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
+
     rc = pSvgaR3State->pFuncsDX->pfnVBDXClearRenderTargetViewRegion(pThisCC, pDXContext, renderTargetViewId, &pCmd->color, cRect, paRect);
     return rc;
 }
@@ -5207,6 +5298,9 @@ int vmsvga3dVBDXClearUAV(PVGASTATECC pThisCC, uint32_t idDXContext, VBSVGA3dCmdD
     ASSERT_GUEST_RETURN(viewId < pDXContext->cot.cUAView, VERR_INVALID_PARAMETER);
     ASSERT_GUEST_RETURN(cRect <= 65536, VERR_INVALID_PARAMETER); /* Arbitrary limit. */
     RT_UNTRUSTED_VALIDATED_FENCE();
+
+    if (dxIsSkippedByPredicate(pThisCC, pDXContext))
+        return VINF_SUCCESS;
 
     rc = pSvgaR3State->pFuncsDX->pfnVBDXClearUAV(pThisCC, pDXContext, viewId, &pCmd->color, cRect, paRect);
     return rc;
