@@ -3236,7 +3236,9 @@ public class VBoxException extends RuntimeException
                 nsIExceptionService es = (nsIExceptionService)sm.getServiceByContractID("@mozilla.org/exceptionservice;1", nsIExceptionService.NS_IEXCEPTIONSERVICE_IID);
                 nsIExceptionManager em = es.getCurrentExceptionManager();
                 nsIException ex = em.getCurrentException();
-                errorInfo = new IVirtualBoxErrorInfo((org.mozilla.interfaces.IVirtualBoxErrorInfo)ex.queryInterface(org.mozilla.interfaces.IVirtualBoxErrorInfo.IVIRTUALBOXERRORINFO_IID));
+                // A method can fail without setting error info, e.g. IUnattended::detectIsoOS().
+                if (ex != null)
+                    errorInfo = new IVirtualBoxErrorInfo((org.mozilla.interfaces.IVirtualBoxErrorInfo)ex.queryInterface(org.mozilla.interfaces.IVirtualBoxErrorInfo.IVIRTUALBOXERRORINFO_IID));
             }
             catch (NullPointerException e)
             {
