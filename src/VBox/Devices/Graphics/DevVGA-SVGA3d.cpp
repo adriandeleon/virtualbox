@@ -1511,6 +1511,27 @@ void vmsvga3dProcessPendingTasks(PVGASTATE pThis, PVGASTATECC pThisCC)
 
 
 /**
+ * Delivers the screen updates which the host GPU has completed.
+ *
+ * The backend copies the guest screen to the system memory asynchronously and the host GPU does not notify the FIFO thread
+ * when the copy is completed.
+ *
+ * @returns true if there are screen updates which the host GPU has not completed yet, i.e. the caller should check again soon.
+ * @param   pThis       The shared VGA/VMSVGA state.
+ * @param   pThisCC     The VGA/VMSVGA state for the current context.
+ * @thread  FIFO
+ */
+bool vmsvga3dScreenUpdatePoll(PVGASTATE pThis, PVGASTATECC pThisCC)
+{
+    PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
+
+    if (pThisCC->svga.p3dState && pSvgaR3State->pFuncs3D && pSvgaR3State->pFuncs3D->pfnScreenUpdatePoll)
+        return pSvgaR3State->pFuncs3D->pfnScreenUpdatePoll(pThis, pThisCC);
+    return false;
+}
+
+
+/**
  * Inserts a guest fence after the commands which have been passed to the host GPU so far.
  *
  * @returns VBox status code. On failure the backend does not track the fence and the caller must signal it.
