@@ -109,6 +109,7 @@ public class VBoxFxApp extends Application
 
         Scene scene = new Scene(root, 1180, 720);
         scene.getStylesheets().add(Objects.requireNonNull(getClass().getResource("app.css")).toExternalForm());
+        view.openFilesDroppedOn(scene);
         next.setTitle(TITLE);
         next.setScene(scene);
         if (previous != null)
