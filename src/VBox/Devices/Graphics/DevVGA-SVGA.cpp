@@ -4120,6 +4120,33 @@ static bool vmsvgaR3FencePollBeforeSleep(PPDMDEVINS pDevIns, PVGASTATE pThis, PV
 }
 
 
+/** Checks for unfinished host GPU work before the FIFO thread goes to sleep.
+ *
+ * The host GPU does not wake up the FIFO thread. Without this check a completed screen update would be delivered only when
+ * the thread wakes up for another reason, i.e. up to a refresh interval too late.
+ *
+ * @param pDevIns     The device instance.
+ * @param pThis       The shared VGA/VMSVGA state.
+ * @param pThisCC     The VGA/VMSVGA state for the current context.
+ * @return true if there are pending fences or screen updates, i.e. the FIFO thread must not sleep for long.
+ * @thread FIFO
+ */
+static bool vmsvgaR3GpuPollBeforeSleep(PPDMDEVINS pDevIns, PVGASTATE pThis, PVGASTATECC pThisCC)
+{
+    /* The fences go first, because this might wait for a short time and the screen update is often completed after that. */
+    bool fPending = vmsvgaR3FencePollBeforeSleep(pDevIns, pThis, pThisCC);
+# ifdef VBOX_WITH_VMSVGA3D
+    /* The same conditions as for processing of the guest commands. */
+    if (   pThis->svga.fEnabled
+        && pThis->svga.fConfigured
+        && !ASMAtomicReadBool(&pThis->svga.fBadGuest)
+        && vmsvga3dScreenUpdatePoll(pThis, pThisCC))
+        fPending = true;
+# endif
+    return fPending;
+}
+
+
 /** Processes a fence which has been submitted by the guest.
  *
  * The guest assumes that everything which was submitted before the fence, including queries, is completed when the fence
@@ -6176,9 +6203,9 @@ static DECLCALLBACK(int) vmsvgaR3FifoLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
         /* First check any pending actions. */
         vmsvgaR3FifoPendingActions(pDevIns, pThis, pThisCC);
 
-        /* The host GPU does not wake up this thread, so check often if there are pending fences.
+        /* The host GPU does not wake up this thread, so check often if there are pending fences or screen updates.
          * This must be done before checking for work, because the guest might submit commands in the meantime. */
-        bool const fPendingFences = vmsvgaR3FencePollBeforeSleep(pDevIns, pThis, pThisCC);
+        bool const fPendingGpuWork = vmsvgaR3GpuPollBeforeSleep(pDevIns, pThis, pThisCC);
 
         /*
          * Unless there's already work pending, go to sleep for a short while.
@@ -6189,7 +6216,7 @@ static DECLCALLBACK(int) vmsvgaR3FifoLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
         {
             ASMAtomicWriteBool(&pThis->svga.fFIFOThreadSleeping, true);
             Assert(pThis->cMilliesRefreshInterval > 0);
-            if (fPendingFences)
+            if (fPendingGpuWork)
                 rc = PDMDevHlpSUPSemEventWaitNoResume(pDevIns, pThis->svga.hFIFORequestSem, 1 /*ms*/);
             else if (cMsSleep < pThis->cMilliesRefreshInterval)
                 rc = PDMDevHlpSUPSemEventWaitNoResume(pDevIns, pThis->svga.hFIFORequestSem, cMsSleep);
@@ -6224,7 +6251,7 @@ static DECLCALLBACK(int) vmsvgaR3FifoLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
         {
             if (!vmsvgaR3FifoHasWork(pThisCC, pThis->svga.uLastCursorUpdateCount))
             {
-                if (!fPendingFences)
+                if (!fPendingGpuWork)
                     cMsSleep = RT_MIN(cMsSleep + cMsIncSleep, cMsMaxSleep);
                 continue;
             }
@@ -6770,8 +6797,8 @@ static DECLCALLBACK(int) vmsvgaR3CmdBufLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThre
         /* First check any pending actions. */
         vmsvgaR3FifoPendingActions(pDevIns, pThis, pThisCC);
 
-        /* The host GPU does not wake up this thread, so check often if there are pending fences. */
-        bool const fPendingFences = vmsvgaR3FencePollBeforeSleep(pDevIns, pThis, pThisCC);
+        /* The host GPU does not wake up this thread, so check often if there are pending fences or screen updates. */
+        bool const fPendingGpuWork = vmsvgaR3GpuPollBeforeSleep(pDevIns, pThis, pThisCC);
 
         /*
          * Unless there's already work pending, go to sleep for a short while.
@@ -6779,7 +6806,7 @@ static DECLCALLBACK(int) vmsvgaR3CmdBufLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThre
          */
         ASMAtomicWriteBool(&pThis->svga.fFIFOThreadSleeping, true);
         Assert(pThis->cMilliesRefreshInterval > 0);
-        if (fPendingFences)
+        if (fPendingGpuWork)
             rc = PDMDevHlpSUPSemEventWaitNoResume(pDevIns, pThis->svga.hFIFORequestSem, 1 /*ms*/);
         else if (cMsSleep < pThis->cMilliesRefreshInterval)
             rc = PDMDevHlpSUPSemEventWaitNoResume(pDevIns, pThis->svga.hFIFORequestSem, cMsSleep);

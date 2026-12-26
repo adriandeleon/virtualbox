@@ -154,6 +154,7 @@ int vmsvga3dScreenUpdateFromSurface(PVGASTATE pThis, PVGASTATECC pThisCC, VMSVGA
 int vmsvga3dScreenUpdateFromScreenTarget(PVGASTATE pThis, PVGASTATECC pThisCC, VMSVGASCREENOBJECT *pDstScreen, SVGA3dRect const &rect,
                                          SVGA3dSurfaceImageId const &srcImage);
 void vmsvga3dProcessPendingTasks(PVGASTATE pThis, PVGASTATECC pThisCC);
+bool vmsvga3dScreenUpdatePoll(PVGASTATE pThis, PVGASTATECC pThisCC);
 int vmsvga3dGpuFenceInsert(PVGASTATECC pThisCC, uint32_t u32FenceId);
 int vmsvga3dGpuFencePoll(PVGASTATECC pThisCC, bool fForce, uint32_t *pu32FenceId);
 
@@ -435,6 +436,9 @@ typedef struct
     DECLCALLBACKMEMBER(void, pfnFlush,                    (PVGASTATECC pThisCC));
     /* Optional method that is called on refresh timer and processes any pending tasks the backend might have. */
     DECLCALLBACKMEMBER(void, pfnProcessPendingTasks,      (PVGASTATE pThis, PVGASTATECC pThisCC));
+    /* Optional method that delivers the screen updates which the host GPU has completed. Returns true if there are more
+     * updates in progress. See vmsvga3dScreenUpdatePoll. */
+    DECLCALLBACKMEMBER(bool, pfnScreenUpdatePoll,         (PVGASTATE pThis, PVGASTATECC pThisCC));
     /* Optional method that is called to create a new output target (3D backend specific part). */
     DECLCALLBACKMEMBER(int, pfnCreateOutputTarget,        (PVGASTATE pThis, PVGASTATECC pThisCC, VMSVGAOUTPUTTARGET *pOutputTarget));
     /* Optional method that is called to destroy a output target (3D backend specific part). */

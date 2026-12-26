@@ -4094,11 +4094,11 @@ static void dxStartScreenReadback(VMSVGASCREENOBJECT *pScreen, DXDEVICE *pDXDevi
                                 p->pScreenTextureSRV, p->cHwScreenWidth, p->cHwScreenHeight);
     }
 
-    /* Submit all the work: target conversion and readback to staging resources. */
-    pDXDevice->pImmediateContext->Flush();
-
     /* Issue a query in order to be able to know when the transfer to the system memory will complete. */
     pDXDevice->pImmediateContext->End(p->pScreenReadbackQuery);
+
+    /* Submit all the work: target conversion, readback to staging resources and the query. */
+    pDXDevice->pImmediateContext->Flush();
 
     ++p->u64ReadbackFence; /* vmsvga3dBackProcessPendingTasks will update rectangles with lower u64ReadbackFences. */
     if (p->u64ReadbackFence == 0) /* 0 is a special "no fence" value. */
@@ -4106,21 +4106,23 @@ static void dxStartScreenReadback(VMSVGASCREENOBJECT *pScreen, DXDEVICE *pDXDevi
 }
 
 
-static void dxProcessPendingUpdates(PVGASTATECC pThisCC, VMSVGASCREENOBJECT *pScreen)
+/* Delivers completed screen updates. Returns true if a screen readback is still in progress. */
+static bool dxProcessPendingUpdates(PVGASTATECC pThisCC, VMSVGASCREENOBJECT *pScreen)
 {
     PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
-    AssertReturnVoid(pState);
+    AssertReturn(pState, false);
 
     DXDEVICE *pDXDevice = dxDeviceGet(pState);
-    AssertReturnVoid(pDXDevice->pDevice);
+    AssertReturn(pDXDevice->pDevice, false);
 
     VMSVGAHWSCREEN *p = pScreen->pHwScreen;
 
     if (p->fReadingBack)
     {
         BOOL queryData;
-        HRESULT hr = pDXDevice->pImmediateContext->GetData(p->pScreenReadbackQuery, &queryData, sizeof(queryData), 0);
-        AssertReturnVoid(SUCCEEDED(hr));
+        HRESULT hr = pDXDevice->pImmediateContext->GetData(p->pScreenReadbackQuery, &queryData, sizeof(queryData),
+                                                           D3D11_ASYNC_GETDATA_DONOTFLUSH); /* Already flushed. */
+        AssertReturn(SUCCEEDED(hr), false); /* The device is lost, do not wait for it. */
         if (hr == S_OK)
         {
             /* Query has completed. Copy already updated rectangles. */
@@ -4165,6 +4167,8 @@ static void dxProcessPendingUpdates(PVGASTATECC pThisCC, VMSVGASCREENOBJECT *pSc
                 p->fReadingBack = false;
         }
     }
+
+    return p->fReadingBack;
 }
 
 
@@ -4445,6 +4449,28 @@ static DECLCALLBACK(int) vmsvga3dBackGpuFencePoll(PVGASTATECC pThisCC, bool fFor
 }
 
 
+/** @interface_method_impl{VMSVGA3DBACKENDFUNCS3D,pfnScreenUpdatePoll} */
+static DECLCALLBACK(bool) vmsvga3dBackScreenUpdatePoll(PVGASTATE pThis, PVGASTATECC pThisCC)
+{
+    PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
+    if (!pState || !pState->pBackend || !pState->pBackend->dxDevice.pDevice)
+        return false;
+
+    bool fPending = false;
+    for (unsigned iScreen = 0; iScreen < pThis->cMonitors; ++iScreen)
+    {
+        VMSVGASCREENOBJECT *pScreen = vmsvgaR3GetScreenObject(pThisCC, iScreen);
+        if (!pScreen || !pScreen->pHwScreen)
+            continue;
+
+        if (dxProcessPendingUpdates(pThisCC, pScreen))
+            fPending = true;
+    }
+
+    return fPending;
+}
+
+
 static DECLCALLBACK(void) vmsvga3dBackProcessPendingTasks(PVGASTATE pThis, PVGASTATECC pThisCC)
 {
     PVMSVGA3DSTATE pState = pThisCC->svga.p3dState;
@@ -4453,14 +4479,7 @@ static DECLCALLBACK(void) vmsvga3dBackProcessPendingTasks(PVGASTATE pThis, PVGAS
     DXDEVICE *pDXDevice = dxDeviceGet(pState);
     AssertReturnVoid(pDXDevice->pDevice);
 
-    for (unsigned iScreen = 0; iScreen < pThis->cMonitors; ++iScreen)
-    {
-        VMSVGASCREENOBJECT *pScreen = vmsvgaR3GetScreenObject(pThisCC, iScreen);
-        if (!pScreen || !pScreen->pHwScreen)
-            continue;
-
-        dxProcessPendingUpdates(pThisCC, pScreen);
-    }
+    vmsvga3dBackScreenUpdatePoll(pThis, pThisCC);
 
     dxProcessPendingQueries(pThisCC, pDXDevice);
 }
@@ -15101,6 +15120,7 @@ static DECLCALLBACK(int) vmsvga3dBackQueryInterface(PVGASTATECC pThisCC, char co
                 p->pfnSurfaceUpdateHeapBuffers = vmsvga3dBackSurfaceUpdateHeapBuffers;
                 p->pfnFlush                    = vmsvga3dBackFlush;
                 p->pfnProcessPendingTasks      = vmsvga3dBackProcessPendingTasks;
+                p->pfnScreenUpdatePoll         = vmsvga3dBackScreenUpdatePoll;
                 p->pfnCreateOutputTarget       = vmsvga3dBackCreateOutputTarget;
                 p->pfnDestroyOutputTarget      = vmsvga3dBackDestroyOutputTarget;
                 p->pfnGpuFenceInsert           = vmsvga3dBackGpuFenceInsert;
