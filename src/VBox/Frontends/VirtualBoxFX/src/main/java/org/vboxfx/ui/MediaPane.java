@@ -609,7 +609,9 @@ final class MediaPane extends ToolsWindow.ToolPane
         String how = kind == Kind.HARD_DISK ? "detached from" : "ejected from";
         if (ToolsWindow.confirm(window(), Material2OutlinedAL.LINK_OFF, "Release", "Release " + m.name() + "?",
                                 "It will be " + how + " " + String.join(", ", now) + ". "
-                                + "Snapshots that use it keep it.", "Release"))
+                                + "Snapshots that use it keep it."
+                                + (kind == Kind.HARD_DISK ? " A running machine loses it at once: unmount it in the "
+                                                            + "guest first." : ""), "Release"))
             after(runner.run("Releasing " + m.name(), p -> client.releaseMedium(m.id(), m.deviceType())));
     }
 

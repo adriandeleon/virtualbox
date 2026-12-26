@@ -80,6 +80,8 @@ public final class DetailsSummary
             out.add(new Row("TPM", SettingLabels.of(SettingLabels.TPM, s.tpm())));
         if (!s.firmware().equals("BIOS"))
             out.add(new Row("Firmware", SettingLabels.of(SettingLabels.FIRMWARE, s.firmware())));
+        if (s.secureBoot())
+            out.add(new Row("Secure Boot", "Enabled"));
         List<String> acceleration = new ArrayList<>();
         if (s.nestedPaging())
             acceleration.add("Nested Paging");
