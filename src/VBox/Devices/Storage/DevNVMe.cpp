@@ -61,7 +61,9 @@
 *   Defined Constants And Macros                                                                                                 *
 *********************************************************************************************************************************/
 /** The current saved state version. */
-#define NVME_SAVED_STATE_VERSION                     3
+#define NVME_SAVED_STATE_VERSION                     4
+/** The saved state version before shadow doorbells were introduced. */
+#define NVME_SAVED_STATE_VERSION_PRE_SHADOW_DBS      3
 /** The saved state version before the NVMEIOREQ::cbPrp field was made 64-bit. */
 #define NVME_SAVED_STATE_VERSION_PRE_PRP_SIZE_64BIT  2
 /** The saved state version before the controller memory buffer feature was introduced. */
@@ -629,6 +631,11 @@ typedef NVMECMDADM *PNVMECMDADM;
 #define NVME_CMD_ADM_OPC_FW_IMG_DWNLD                  0x11
 /** Opcode: Namespace attachment. */
 #define NVME_CMD_ADM_OPC_NS_ATTACHMENT                 0x15
+/** Opcode: Doorbell buffer config. */
+#define NVME_CMD_ADM_OPC_DBBUF_CFG                     0x7c
+
+/** Optional admin command support (OACS): Doorbell buffer config command supported. */
+#define NVME_OACS_DBBUF_CFG                            RT_BIT(8)
 
 /** Create I/O completion queue, physically contiguous bit. */
 #define NVME_CMD_ADM_CREATE_IO_CQ_PC                   RT_BIT(0)
@@ -1621,8 +1628,11 @@ typedef struct NVMEQUEUESUBM
     SUPSEMEVENT                     hEvtProcess;
     /** Number of requests still active submitted from this queue. */
     volatile uint32_t               cReqsActive;
+    /** Set if the tail is taken from the shadow doorbell buffer and a doorbell register write only wakes up the worker.
+     * This starts with the first register write, as the guest might initialize the buffer after creating the queue. */
+    volatile bool                   fShadowTail;
     /** Alignment. */
-    uint32_t                        u32Alignment0;
+    bool                            afAlignment0[3];
 } NVMEQUEUESUBM;
 /** Pointer to the shared state of a submission queue. */
 typedef NVMEQUEUESUBM *PNVMEQUEUESUBM;
@@ -1636,6 +1646,10 @@ typedef struct NVMEQUEUESUBMR3
     R3PTRTYPE(PNVMEWRKTHRD)         pWrkThrdR3;
     /** Node for the list of assigned submission queues for the assigned worker thread. */
     RTLISTNODER3                    NdLstWrkThrdAssgnd;
+    /** The last event index written for the tail doorbell by the worker thread, UINT32_MAX if none. */
+    uint32_t                        idxTailEvt;
+    /** Alignment. */
+    uint32_t                        u32Alignment0;
 } NVMEQUEUESUBMR3;
 /** Pointer to the ring-3 state of a submission queue. */
 typedef NVMEQUEUESUBMR3 *PNVMEQUEUESUBMR3;
@@ -1903,6 +1917,18 @@ typedef struct NVME
 #endif
     /** @} */
 
+    /** @name Shadow doorbell related state (doorbell buffer config command).
+     * @{ */
+    /** Guest physical address of the shadow doorbell buffer written by the guest, NIL_RTGCPHYS if not configured. */
+    RTGCPHYS volatile               GCPhysShadowDbs;
+    /** Guest physical address of the event index buffer written by us, NIL_RTGCPHYS if not configured. */
+    RTGCPHYS volatile               GCPhysEvtIdxs;
+    /** Whether shadow doorbells are offered to the guest (configuration value). */
+    bool                            fShadowDbsSupported;
+    /** Alignment. */
+    bool                            afAlignment4[7];
+    /** @} */
+
     /** PCI Region \#0: MMIO */
     IOMMMIOHANDLE                   hMmio;
     /** PCI Region \#2: MMIO */
@@ -2057,6 +2083,12 @@ static void nvmeR3CtrlReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC);
 static int nvmeR3CompQueueEntryPost(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, RTGCPHYS GCPhysCe,
                                     PNVMEQUEUECOMP pQueueComp, PNVMEQUEUESUBM pQueueSubm, uint16_t u16Cid,
                                     uint8_t u8Sct, uint8_t u8Sc, uint32_t u32CmdSpecific, bool fMore, bool fDnr);
+static int nvmeR3PhysRead(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
+                          RTGCPHYS GCPhysAddr, void *pv, size_t cb, uint32_t u32Type);
+static int nvmeR3PhysWrite(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
+                           RTGCPHYS GCPhysAddr, const void *pv, size_t cb, uint32_t u32Type);
+static void nvmeR3CompQueueWaitersPost(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
+                                       PNVMEQUEUECOMP pQueue, PNVMEQUEUECOMPR3 pQueueR3);
 static DECLCALLBACK(void) nvmeR3WrkThrdRemoveWorker(PNVMEWRKTHRD pWrkThrd, PNVMEQUEUESUBM pQueue, PNVMEQUEUESUBMR3 pQueueR3);
 static int nvmeR3WrkThrdRemoveSubmissionQueue(PPDMDEVINS pDevIns, PNVMEQUEUESUBM pQueue, PNVMEQUEUESUBMR3 pQueueR3);
 DECLINLINE(int) nvmeR3WrkThrdKick(PPDMDEVINS pDevIns, PNVMEWRKTHRD pWrkThrd);
@@ -2120,6 +2152,28 @@ DECLINLINE(uint16_t) nvmeQueueGetOccupiedEntries(PNVMEQUEUEHDR pQueue)
     return nvmeQueueGetEntriesBetweenPointers(pQueue->cEntries, pQueue->idxTail, pQueue->idxHead);
 }
 #endif /* unused */
+
+/**
+ * Checks whether the given new consumer pointer (Head) lies in the occupied part of the queue.
+ *
+ * The Windows 10 stornvme.sys driver occasionally tries to set the head backwards in an
+ * SMP configuration causing the controller emulation to trip and not generate any interrupts.
+ * See @bugref{9916}.
+ *
+ * @returns true if the new head pointer advances the queue, false if it has to be ignored.
+ * @param   pQueue     The queue to check.
+ * @param   idxHeadNew The new head pointer, must be less than the number of entries in the queue.
+ */
+DECLINLINE(bool) nvmeQueueIsConsumerAdvancing(PNVMEQUEUEHDR pQueue, uint32_t idxHeadNew)
+{
+    uint32_t const idxHead = pQueue->idxHead;
+    uint32_t const idxTail = pQueue->idxTail;
+    if (idxHead < idxTail)
+        return idxHeadNew > idxHead && idxHeadNew <= idxTail;
+    if (idxHead > idxTail)
+        return idxHeadNew > idxHead || idxHeadNew <= idxTail;
+    return false;
+}
 
 /**
  * Sets the consumer pointer (Head) to the given value.
@@ -2446,6 +2500,21 @@ DECLINLINE(bool) nvmeIsDoorbellIgnored(PNVME pThis)
     return enmState == NVMESTATE_INIT
         || enmState == NVMESTATE_QUIESCING
         || enmState == NVMESTATE_RESETTING;
+}
+
+/**
+ * Checks whether the guest uses shadow doorbells for the given queue.
+ *
+ * The doorbells of the admin queues are always written to the registers.
+ *
+ * @returns true if shadow doorbells are used, false if not.
+ * @param   pThis     The NVMe controller shared instance data.
+ * @param   iQueueId  The queue ID.
+ */
+DECLINLINE(bool) nvmeIsShadowDbUsed(PNVME pThis, uint32_t iQueueId)
+{
+    return iQueueId != NVME_ADM_QUEUE_ID
+        && pThis->GCPhysShadowDbs != NIL_RTGCPHYS;
 }
 
 #ifdef IN_RING3
@@ -2942,10 +3011,19 @@ static VBOXSTRICTRC nvmeQueueSubmWrite(PPDMDEVINS pDevIns, PNVME pThis, uint32_t
 
         if (RT_LIKELY(ASMAtomicUoReadU32((volatile uint32_t *)&pQueue->Hdr.enmState) == NVMEQUEUESTATE_ALLOCATED))
         {
-            if (RT_LIKELY(   u32Tail < pQueue->Hdr.cEntries
-                          && u32Tail != pQueue->Hdr.idxTail))
+            /* With shadow doorbells the worker reads the tail from the buffer and might have seen this value already. */
+            if (pQueue->fShadowTail)
+            {
+                int rc = PDMDevHlpSUPSemEventSignal(pDevIns, pQueue->hEvtProcess);
+                if (RT_FAILURE(rc))
+                    nvmeStateSetFatalError(pThis);
+            }
+            else if (RT_LIKELY(   u32Tail < pQueue->Hdr.cEntries
+                               && u32Tail != pQueue->Hdr.idxTail))
             {
                 ASMAtomicWriteU32(&pQueue->Hdr.idxTail, u32Tail);
+                if (nvmeIsShadowDbUsed(pThis, iQueueId))
+                    ASMAtomicWriteBool(&pQueue->fShadowTail, true);
                 int rc = PDMDevHlpSUPSemEventSignal(pDevIns, pQueue->hEvtProcess);
                 if (RT_FAILURE(rc))
                     nvmeStateSetFatalError(pThis);
@@ -3022,18 +3100,8 @@ static VBOXSTRICTRC nvmeQueueCompWrite(PPDMDEVINS pDevIns, PNVME pThis, uint32_t
                 LogFlowFunc(("u32Head=%u cEntries=%u pQueue->Hdr.idxTail=%u pQueue->Hdr.idxHead=%u\n",
                              u32Head, pQueue->Hdr.cEntries, pQueue->Hdr.idxTail, pQueue->Hdr.idxHead));
 
-                /*
-                 * Ignore writes which are outside of the range of the current head and tail pointers.
-                 * The Windows 10 stornvme.sys driver occasionally tries to set the head backwards in an
-                 * SMP configuration causing the controller emulation to trip and not generate any interrupts.
-                 * See @bugref{9916}.
-                 */
-                if (   (   pQueue->Hdr.idxHead < pQueue->Hdr.idxTail
-                        && u32Head > pQueue->Hdr.idxHead
-                        && u32Head <= pQueue->Hdr.idxTail)
-                    || (   pQueue->Hdr.idxHead > pQueue->Hdr.idxTail
-                        && (   u32Head > pQueue->Hdr.idxHead
-                            || u32Head <= pQueue->Hdr.idxTail)))
+                /* Ignore writes which are outside of the range of the current head and tail pointers. */
+                if (nvmeQueueIsConsumerAdvancing(&pQueue->Hdr, u32Head))
                 {
                     uint32_t cCqEntriesCompleted = nvmeQueueConsumerSet(&pQueue->Hdr, u32Head);
 
@@ -3053,31 +3121,8 @@ static VBOXSTRICTRC nvmeQueueCompWrite(PPDMDEVINS pDevIns, PNVME pThis, uint32_t
                             nvmeIntrVecUnlock(pDevIns, pThis, pQueue->u32IntrVec);
 
                         RTSemFastMutexRequest(pQueueR3->hMtx);
-                        while (cCqEntriesCompleted && pQueue->cWaiters)
-                        {
-                            PNVMECOMPQUEUEWAITER pWaiter = RTListGetFirst(&pQueueR3->LstCompletionsWaiting,
-                                                                          NVMECOMPQUEUEWAITER, NdLstQueue);
-                            RTGCPHYS GCPhysCe = nvmeQueueProducerGetFreeEntryAddress(&pQueue->Hdr);
-
-                            int rc = nvmeR3CompQueueEntryPost(pDevIns,  pThis, pThisCC, GCPhysCe, pQueue, pWaiter->pQueueSubm,
-                                                              pWaiter->u16Cid, pWaiter->u8Sct, pWaiter->u8Sc,
-                                                              pWaiter->u32CmdSpecific, pWaiter->fMore, pWaiter->fDnr);
-                            if (RT_FAILURE(rc))
-                                nvmeStateSetFatalError(pThis);
-
-                            RTListNodeRemove(&pWaiter->NdLstQueue);
-                            cCqEntriesCompleted--;
-                            pQueue->cWaiters--;
-                            pQueue->fOverloaded = false;
-
-                            uintptr_t idxQueueSubm = pWaiter->pQueueSubm - &pThis->aQueuesSubm[0];
-                            Assert(idxQueueSubm < RT_ELEMENTS(pThisCC->aQueuesSubm));
-                            nvmeR3WrkThrdKick(pDevIns, pThisCC->aQueuesSubm[idxQueueSubm].pWrkThrdR3);
-
-                            RTMemFree(pWaiter);
-                        }
+                        nvmeR3CompQueueWaitersPost(pDevIns, pThis, pThisCC, pQueue, pQueueR3);
                         RTSemFastMutexRelease(pQueueR3->hMtx);
-
 
                         if (pQueue->fIntrEnabled)
                         {
@@ -3480,6 +3525,9 @@ static void nvmeR3CmdHdrDump(PNVMEWRKTHRD pWrkThrd, PNVMECMDHDR pHdr, bool fCmdA
             case NVME_CMD_ADM_OPC_NS_ATTACHMENT:
                 pszCmd = "Namespace Attachment";
                 break;
+            case NVME_CMD_ADM_OPC_DBBUF_CFG:
+                pszCmd = "Doorbell Buffer Config";
+                break;
             default:
                 pszCmd = "<Invalid Command Opcode>";
         }
@@ -3645,6 +3693,241 @@ static int nvmeR3PhysWrite(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
 }
 
 /**
+ * Returns the offset of a submission queue tail doorbell in the shadow doorbell and event index buffers.
+ */
+#define NVME_SHADOW_DB_OFF_SUBM(a_iQueueId) ((uint32_t)(a_iQueueId) * 2 * sizeof(uint32_t))
+/**
+ * Returns the offset of a completion queue head doorbell in the shadow doorbell and event index buffers.
+ */
+#define NVME_SHADOW_DB_OFF_COMP(a_iQueueId) (((uint32_t)(a_iQueueId) * 2 + 1) * sizeof(uint32_t))
+/* Both buffers are one page large. */
+AssertCompile(NVME_QUEUES_SUBMISSION_MAX * 2 * sizeof(uint32_t) <= _4K);
+AssertCompile(NVME_QUEUES_COMPLETION_MAX * 2 * sizeof(uint32_t) <= _4K);
+
+/**
+ * Checks whether the tail of the given submission queue is to be taken from the shadow doorbell buffer.
+ *
+ * @returns true if the shadow doorbell is to be used, false if not.
+ * @param   pQueue      The submission queue.
+ */
+DECLINLINE(bool) nvmeR3SubmQueueIsShadowed(PNVMEQUEUESUBM pQueue)
+{
+    return pQueue->fShadowTail
+        && ASMAtomicUoReadU32((volatile uint32_t *)&pQueue->Hdr.enmState) == NVMEQUEUESTATE_ALLOCATED;
+}
+
+/**
+ * Updates the tails of all submission queues of the given worker thread from the shadow doorbell buffer.
+ *
+ * Each access to guest memory takes the PGM lock, which is contended when several queues are busy.  So, the doorbells of
+ * all queues are read at once.
+ *
+ * @returns true if there are new commands, false if not.
+ * @param   pDevIns     The device instance.
+ * @param   pThis       The NVMe controller shared instance data.
+ * @param   pThisCC     The NVMe controller ring-3 instance data.
+ * @param   pWrkThrd    The worker thread.
+ * @thread  pWrkThrd
+ */
+static bool nvmeR3WrkThrdShadowSync(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, PNVMEWRKTHRD pWrkThrd)
+{
+    /* As with the registers, nothing is accepted anymore when the controller is being disabled. */
+    if (   pThis->enmState != NVMESTATE_READY
+        || pThis->GCPhysShadowDbs == NIL_RTGCPHYS)
+        return false;
+
+    /* Determine the range to read. */
+    unsigned         iFirst = NVME_QUEUES_SUBMISSION_MAX;
+    unsigned         iLast  = 0;
+    PNVMEQUEUESUBMR3 pQueueR3;
+    RTListForEach(&pWrkThrd->ListSubmQueuesAssgnd, pQueueR3, NVMEQUEUESUBMR3, NdLstWrkThrdAssgnd)
+    {
+        unsigned const iQueue = (unsigned)(pQueueR3 - &pThisCC->aQueuesSubm[0]);
+        if (nvmeR3SubmQueueIsShadowed(&pThis->aQueuesSubm[iQueue]))
+        {
+            iFirst = RT_MIN(iFirst, iQueue);
+            iLast  = RT_MAX(iLast, iQueue);
+        }
+    }
+    if (iFirst > iLast)
+        return false;
+
+    /* The tail doorbells alternate with the head doorbells of the completion queues.  PGM reads aligned values only once. */
+    uint32_t au32Dbs[NVME_QUEUES_SUBMISSION_MAX * 2];
+    int rc = nvmeR3PhysRead(pDevIns, pThis, pThisCC, pThis->GCPhysShadowDbs + NVME_SHADOW_DB_OFF_SUBM(iFirst),
+                            &au32Dbs[0], ((iLast - iFirst) * 2 + 1) * sizeof(au32Dbs[0]), NVME_CMBSZ_LISTS_BIT_IDX);
+    if (RT_FAILURE(rc))
+        return false;
+    ASMReadFence(); /* The commands must be read after the tails. */
+
+    bool fNewCmds = false;
+    RTListForEach(&pWrkThrd->ListSubmQueuesAssgnd, pQueueR3, NVMEQUEUESUBMR3, NdLstWrkThrdAssgnd)
+    {
+        unsigned const iQueue = (unsigned)(pQueueR3 - &pThisCC->aQueuesSubm[0]);
+        PNVMEQUEUESUBM pQueue = &pThis->aQueuesSubm[iQueue];
+        if (   iQueue < iFirst /* The doorbell register might have been written for the first time just now. */
+            || iQueue > iLast
+            || !nvmeR3SubmQueueIsShadowed(pQueue))
+            continue;
+
+        uint32_t const idxTail = au32Dbs[(iQueue - iFirst) * 2];
+        if (idxTail == pQueue->Hdr.idxTail)
+            continue;
+        if (RT_LIKELY(idxTail < pQueue->Hdr.cEntries))
+        {
+            ASMAtomicWriteU32(&pQueue->Hdr.idxTail, idxTail);
+            fNewCmds = true;
+        }
+        else
+            LogRelMax(10, ("NVMe#%u: Ignoring invalid tail %#x in the shadow doorbell of submission queue %u\n",
+                           pDevIns->iInstance, idxTail, iQueue));
+    }
+
+    return fNewCmds;
+}
+
+/**
+ * Checks for new commands in the submission queues of the given worker thread and requests doorbell register writes for
+ * further ones if there are none.
+ *
+ * This has to be done before the worker thread goes to sleep, because the guest does not write the register for commands
+ * following the event index only.
+ *
+ * @returns true if there are new commands which must be processed before going to sleep, false if not.
+ * @param   pDevIns     The device instance.
+ * @param   pThis       The NVMe controller shared instance data.
+ * @param   pThisCC     The NVMe controller ring-3 instance data.
+ * @param   pWrkThrd    The worker thread.
+ * @thread  pWrkThrd
+ */
+static bool nvmeR3WrkThrdShadowSyncOrArm(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, PNVMEWRKTHRD pWrkThrd)
+{
+    /* No need for register writes as long as the guest keeps us busy. */
+    if (nvmeR3WrkThrdShadowSync(pDevIns, pThis, pThisCC, pWrkThrd))
+        return true;
+
+    bool fUpdated = false;
+    PNVMEQUEUESUBMR3 pQueueR3;
+    RTListForEach(&pWrkThrd->ListSubmQueuesAssgnd, pQueueR3, NVMEQUEUESUBMR3, NdLstWrkThrdAssgnd)
+    {
+        unsigned const iQueue = (unsigned)(pQueueR3 - &pThisCC->aQueuesSubm[0]);
+        PNVMEQUEUESUBM pQueue = &pThis->aQueuesSubm[iQueue];
+        if (!nvmeR3SubmQueueIsShadowed(pQueue))
+            continue;
+
+        uint32_t const idxTail = pQueue->Hdr.idxTail;
+        if (pQueueR3->idxTailEvt != idxTail)
+        {
+            int rc = nvmeR3PhysWrite(pDevIns, pThis, pThisCC, pThis->GCPhysEvtIdxs + NVME_SHADOW_DB_OFF_SUBM(iQueue),
+                                     &idxTail, sizeof(idxTail), NVME_CMBSZ_LISTS_BIT_IDX);
+            if (RT_SUCCESS(rc))
+                pQueueR3->idxTailEvt = idxTail;
+            fUpdated = true;
+        }
+    }
+
+    /* If all event indexes were current already, the guest has written the register for anything new and we'll be woken up. */
+    if (!fUpdated)
+        return false;
+
+    /* The guest writes the shadow doorbell first and then reads the event index, so it's the other way around here. */
+    ASMMemoryFence();
+    return nvmeR3WrkThrdShadowSync(pDevIns, pThis, pThisCC, pWrkThrd);
+}
+
+/**
+ * Updates the head of a completion queue from the shadow doorbell buffer.
+ *
+ * @returns true if the guest has processed completion entries, false if not.
+ * @param   pDevIns     The device instance.
+ * @param   pThis       The NVMe controller shared instance data.
+ * @param   pThisCC     The NVMe controller ring-3 instance data.
+ * @param   pQueue      The completion queue, the caller owns its mutex.
+ */
+static bool nvmeR3CompQueueShadowSync(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, PNVMEQUEUECOMP pQueue)
+{
+    if (!nvmeIsShadowDbUsed(pThis, pQueue->Hdr.u16Id))
+        return false;
+
+    uint32_t idxHead = 0;
+    int rc = nvmeR3PhysRead(pDevIns, pThis, pThisCC, pThis->GCPhysShadowDbs + NVME_SHADOW_DB_OFF_COMP(pQueue->Hdr.u16Id),
+                            &idxHead, sizeof(idxHead), NVME_CMBSZ_LISTS_BIT_IDX);
+    if (RT_FAILURE(rc))
+        return false;
+
+    /* The interrupt vector lock serializes this with register writes. */
+    rc = nvmeIntrVecLock(pDevIns, pThis, pQueue->u32IntrVec, VERR_IGNORED);
+    PDM_CRITSECT_RELEASE_ASSERT_RC_DEV(pDevIns, &pThis->aIntrVecs[pQueue->u32IntrVec].CritSectIntrVec, rc);
+
+    bool const fAdvanced =    idxHead < pQueue->Hdr.cEntries
+                           && nvmeQueueIsConsumerAdvancing(&pQueue->Hdr, idxHead);
+    if (fAdvanced)
+    {
+        uint32_t const cCompleted = nvmeQueueConsumerSet(&pQueue->Hdr, idxHead);
+        if (pQueue->fIntrEnabled)
+            nvmeIntrVecCompleteEvents(pDevIns, pThis, pQueue->u32IntrVec, cCompleted);
+    }
+
+    nvmeIntrVecUnlock(pDevIns, pThis, pQueue->u32IntrVec);
+    return fAdvanced;
+}
+
+/**
+ * Posts the completion entries which are waiting for a free entry in the completion queue, as far as there is room.
+ *
+ * If entries are left and the guest uses shadow doorbells, it is asked to write the register when it has processed further
+ * entries.
+ *
+ * @param   pDevIns     The device instance.
+ * @param   pThis       The NVMe controller shared instance data.
+ * @param   pThisCC     The NVMe controller ring-3 instance data.
+ * @param   pQueue      The completion queue, shared bits.
+ * @param   pQueueR3    The completion queue, ring-3 bits.  The caller owns the mutex.
+ */
+static void nvmeR3CompQueueWaitersPost(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
+                                       PNVMEQUEUECOMP pQueue, PNVMEQUEUECOMPR3 pQueueR3)
+{
+    while (pQueue->cWaiters)
+    {
+        if (nvmeQueueIsFull(&pQueue->Hdr))
+        {
+            if (nvmeIsShadowDbUsed(pThis, pQueue->Hdr.u16Id))
+            {
+                uint32_t const idxHead = pQueue->Hdr.idxHead;
+                nvmeR3PhysWrite(pDevIns, pThis, pThisCC, pThis->GCPhysEvtIdxs + NVME_SHADOW_DB_OFF_COMP(pQueue->Hdr.u16Id),
+                                &idxHead, sizeof(idxHead), NVME_CMBSZ_LISTS_BIT_IDX);
+                ASMMemoryFence(); /* See nvmeR3WrkThrdShadowSyncOrArm. */
+                nvmeR3CompQueueShadowSync(pDevIns, pThis, pThisCC, pQueue);
+            }
+            if (nvmeQueueIsFull(&pQueue->Hdr))
+                break;
+        }
+
+        PNVMECOMPQUEUEWAITER pWaiter = RTListGetFirst(&pQueueR3->LstCompletionsWaiting, NVMECOMPQUEUEWAITER, NdLstQueue);
+        AssertBreak(pWaiter);
+        RTGCPHYS GCPhysCe = nvmeQueueProducerGetFreeEntryAddress(&pQueue->Hdr);
+        int rc = nvmeR3CompQueueEntryPost(pDevIns,  pThis, pThisCC, GCPhysCe, pQueue, pWaiter->pQueueSubm,
+                                          pWaiter->u16Cid, pWaiter->u8Sct, pWaiter->u8Sc,
+                                          pWaiter->u32CmdSpecific, pWaiter->fMore, pWaiter->fDnr);
+        if (RT_FAILURE(rc))
+            nvmeStateSetFatalError(pThis);
+
+        RTListNodeRemove(&pWaiter->NdLstQueue);
+        ASMAtomicDecU32(&pQueue->cWaiters);
+        pQueue->fOverloaded = false;
+
+        /* The submission queue might be deleted already. */
+        uintptr_t idxQueueSubm = pWaiter->pQueueSubm - &pThis->aQueuesSubm[0];
+        Assert(idxQueueSubm < RT_ELEMENTS(pThisCC->aQueuesSubm));
+        PNVMEWRKTHRD pWrkThrd = pThisCC->aQueuesSubm[idxQueueSubm].pWrkThrdR3;
+        if (pWrkThrd)
+            nvmeR3WrkThrdKick(pDevIns, pWrkThrd);
+
+        RTMemFree(pWaiter);
+    }
+}
+
+/**
  * Posts a completion queue entry at the given guest physical address.
  *
  * @returns VBox status code.
@@ -3732,6 +4015,12 @@ static int nvmeR3CmdCompleteWithStatus(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC 
 
     /* Check whether we have a free completion queue entry to use. */
     RTGCPHYS GCPhysCe = nvmeQueueProducerGetFreeEntryAddress(&pQueueComp->Hdr);
+    if (   GCPhysCe == NVME_QUEUE_IS_FULL_RTGCPHYS
+        && nvmeR3CompQueueShadowSync(pDevIns, pThis, pThisCC, pQueueComp))
+    {
+        nvmeR3CompQueueWaitersPost(pDevIns, pThis, pThisCC, pQueueComp, pQueueCompR3);
+        GCPhysCe = nvmeQueueProducerGetFreeEntryAddress(&pQueueComp->Hdr);
+    }
     if (GCPhysCe == NVME_QUEUE_IS_FULL_RTGCPHYS)
     {
         /* Defer the completion until there is a free entry in the queue. */
@@ -3746,7 +4035,7 @@ static int nvmeR3CmdCompleteWithStatus(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC 
             pWaiter->fMore          = fMore;
             pWaiter->fDnr           = fDnr;
             RTListAppend(&pQueueCompR3->LstCompletionsWaiting, &pWaiter->NdLstQueue);
-            pQueueComp->cWaiters++;
+            ASMAtomicIncU32(&pQueueComp->cWaiters);
             /*
              * If there are too many entries waiting for completion mark the queue as overlaoded
              * stopping new commands from the submission queues to be processed.
@@ -3757,6 +4046,9 @@ static int nvmeR3CmdCompleteWithStatus(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC 
                 LogRelMax(10, ("NVME%#u: Completion queue %u is overloaded, stopping command procession on associated submission queues\n",
                                pDevIns->iInstance, pQueueSubm->u16CompletionQueueId));
             }
+
+            /* The guest might have processed entries before it could see that there is a waiter. */
+            nvmeR3CompQueueWaitersPost(pDevIns, pThis, pThisCC, pQueueComp, pQueueCompR3);
         }
         else
         {
@@ -4200,6 +4492,7 @@ static int nvmeR3QueueSubmDeallocateDeferred(PPDMDEVINS pDevIns, PNVME pThis, PN
     pIoSubmQueue->Hdr.GCPhysBase       = NIL_RTGCPHYS;
     pIoSubmQueue->Hdr.idxHead          = 0;
     pIoSubmQueue->Hdr.idxTail          = 0;
+    pIoSubmQueue->fShadowTail          = false;
 
     /* Release reference from associated completion queue. */
     PNVMEQUEUECOMP pIoQueueComp = &pThis->aQueuesComp[pIoSubmQueue->u16CompletionQueueId];
@@ -4363,6 +4656,8 @@ static int nvmeR3CmdAdminProcessSqCreate(PPDMDEVINS pDevIns, PNVME pThis, PNVMEC
     pIoQueueSubm->u16CompletionQueueId = u16CqId;
     pIoQueueSubm->enmPriority          = enmPrio;
     pIoQueueSubm->cReqsActive          = 0;
+    pIoQueueSubm->fShadowTail          = false;
+    pThisCC->aQueuesSubm[u16SqId].idxTailEvt = UINT32_MAX;
 
     ASMAtomicWriteU32((volatile uint32_t *)&pIoQueueSubm->Hdr.enmState, NVMEQUEUESTATE_ALLOCATED);
     int rc = nvmeR3SubmQueueAssignToWorker(pDevIns, pThis, pThisCC, pIoQueueSubm, &pThisCC->aQueuesSubm[u16SqId]);
@@ -4566,6 +4861,87 @@ static int nvmeR3CmdAdminProcessCqCreate(PPDMDEVINS pDevIns, PNVME pThis, PNVMEC
 }
 
 /**
+ * Checks whether the guest can configure shadow doorbells.
+ *
+ * With pin based interrupts each update of a completion queue head is needed for lowering the interrupt line, so
+ * shadow doorbells are available with MSI and MSI-X only.
+ *
+ * @returns true if supported, false if not.
+ * @param   pDevIns     The device instance.
+ * @param   pThis       The NVMe controller shared instance data.
+ */
+static bool nvmeR3IsShadowDbCfgSupported(PPDMDEVINS pDevIns, PNVME pThis)
+{
+    return pThis->fShadowDbsSupported
+        && nvmeIsMSIEnabled(pDevIns->apPciDevs[0]);
+}
+
+/**
+ * Processes a "Doorbell Buffer Config" command.
+ *
+ * The guest writes the I/O queue doorbells to the shadow doorbell buffer and writes a register only if the value passes the
+ * one in the event index buffer, saving most of the expensive register accesses.
+ *
+ * @returns VBox status code.
+ * @param   pDevIns     The device instance.
+ * @param   pThis       The NVMe controller shared instance data.
+ * @param   pThisCC     The NVMe controller ring-3 instance data.
+ * @param   pQueueSubm  The submission queue responsible for this command.
+ * @param   pCmdAdm     The admin command to process.
+ */
+static int nvmeR3CmdAdminProcessDbBufCfg(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
+                                         PNVMEQUEUESUBM pQueueSubm, PNVMECMDADM pCmdAdm)
+{
+    if (!nvmeR3IsShadowDbCfgSupported(pDevIns, pThis))
+        return nvmeR3CmdCompleteWithStatus(pDevIns, pThis, pThisCC, pQueueSubm, pCmdAdm->u.Field.Hdr.u16Cid,
+                                           NVME_CQ_ENTRY_SCT_CMD_GENERIC, NVME_CQ_ENTRY_SC_GEN_INV_OPC,
+                                           0, false /* fMore */, true /* fDnr */);
+
+    RTGCPHYS const GCPhysShadowDbs = pCmdAdm->u.Field.Prp1;
+    RTGCPHYS const GCPhysEvtIdxs   = pCmdAdm->u.Field.Prp2;
+    if (   !GCPhysShadowDbs
+        || !GCPhysEvtIdxs
+        || (GCPhysShadowDbs & (pThis->cbPage - 1))
+        || (GCPhysEvtIdxs   & (pThis->cbPage - 1)))
+        return nvmeR3CmdCompleteWithStatus(pDevIns, pThis, pThisCC, pQueueSubm, pCmdAdm->u.Field.Hdr.u16Cid,
+                                           NVME_CQ_ENTRY_SCT_CMD_GENERIC, NVME_CQ_ENTRY_SC_GEN_INV_CMD_FIELD,
+                                           0, false /* fMore */, true /* fDnr */);
+
+    /* Queues which exist already continue from the current position. */
+    for (unsigned i = 1; i < pThis->cQueuesSubmMax; i++)
+        if (pThis->aQueuesSubm[i].Hdr.enmState == NVMEQUEUESTATE_ALLOCATED)
+        {
+            uint32_t const idxTail = pThis->aQueuesSubm[i].Hdr.idxTail;
+            nvmeR3PhysWrite(pDevIns, pThis, pThisCC, GCPhysShadowDbs + NVME_SHADOW_DB_OFF_SUBM(i),
+                            &idxTail, sizeof(idxTail), NVME_CMBSZ_LISTS_BIT_IDX);
+            nvmeR3PhysWrite(pDevIns, pThis, pThisCC, GCPhysEvtIdxs + NVME_SHADOW_DB_OFF_SUBM(i),
+                            &idxTail, sizeof(idxTail), NVME_CMBSZ_LISTS_BIT_IDX);
+        }
+    for (unsigned i = 1; i < pThis->cQueuesCompMax; i++)
+        if (pThis->aQueuesComp[i].Hdr.enmState == NVMEQUEUESTATE_ALLOCATED)
+        {
+            uint32_t const idxHead = pThis->aQueuesComp[i].Hdr.idxHead;
+            nvmeR3PhysWrite(pDevIns, pThis, pThisCC, GCPhysShadowDbs + NVME_SHADOW_DB_OFF_COMP(i),
+                            &idxHead, sizeof(idxHead), NVME_CMBSZ_LISTS_BIT_IDX);
+            nvmeR3PhysWrite(pDevIns, pThis, pThisCC, GCPhysEvtIdxs + NVME_SHADOW_DB_OFF_COMP(i),
+                            &idxHead, sizeof(idxHead), NVME_CMBSZ_LISTS_BIT_IDX);
+        }
+
+    /* The event index buffer goes first, the other one enables the feature. */
+    ASMAtomicWriteU64(&pThis->GCPhysEvtIdxs, GCPhysEvtIdxs);
+    ASMAtomicWriteU64(&pThis->GCPhysShadowDbs, GCPhysShadowDbs);
+
+    /* The event indexes written to a previous buffer don't count anymore. */
+    for (unsigned i = 1; i < pThis->cQueuesSubmMax; i++)
+        ASMAtomicWriteU32(&pThisCC->aQueuesSubm[i].idxTailEvt, UINT32_MAX);
+
+    LogRelMax(8, ("NVMe#%u: The guest uses shadow doorbells\n", pDevIns->iInstance));
+
+    return nvmeR3CmdCompleteWithSuccess(pDevIns, pThis, pThisCC, pQueueSubm, pCmdAdm->u.Field.Hdr.u16Cid,
+                                        0 /* Command specific */);
+}
+
+/**
  * Copies a given string to the destination padding the remainder with spaces.
  *
  * @param   pszDst    Where to store the destination string.
@@ -4639,7 +5015,7 @@ static bool nvmeR3IdentifyCtrl(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
     IdCtrl.u32Rtd3ResumeLat      = 1; /* Must be non-zero for 1.2 compliant devices. */
     IdCtrl.u32Rtd3EntryLat       = 1; /* Must be non-zero for 1.2 compliant devices. */
     IdCtrl.u32OptAsyncEvtsSupported = 0; /* Optional Asynchronous Events not supported */
-    IdCtrl.u16OptAdmCmdSupported    = 0; /* Optional admin commands not supported */
+    IdCtrl.u16OptAdmCmdSupported    = nvmeR3IsShadowDbCfgSupported(pDevIns, pThis) ? NVME_OACS_DBBUF_CFG : 0;
     IdCtrl.u8AbrtCmdLimit           = 4; /* Recommendation from the spec but in theory unlimited for our implementation */
     IdCtrl.u8AsyncEvtReqLimit       = RT_MIN(pThisCC->cAsyncEvtReqsMax - 1, 0xff); /* Zero based limit. */
     IdCtrl.u8FwUpdates              = (1 << 1) | RT_BIT(1); /* Only one firmware slot supported, slot 0 is readonly => no firmware upgrade possible */
@@ -5127,6 +5503,9 @@ static int nvmeR3CmdAdminProcess(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisC
         case NVME_CMD_ADM_OPC_ASYNC_EVT_REQ:
             rc = nvmeR3CmdAdminProcessAsyncEvtReq(pDevIns, pThis, pThisCC, pQueueSubm, pCmdAdm);
             break;
+        case NVME_CMD_ADM_OPC_DBBUF_CFG:
+            rc = nvmeR3CmdAdminProcessDbBufCfg(pDevIns, pThis, pThisCC, pQueueSubm, pCmdAdm);
+            break;
         case NVME_CMD_ADM_OPC_NS_MGMT:
         case NVME_CMD_ADM_OPC_FW_COMMIT:
         case NVME_CMD_ADM_OPC_FW_IMG_DWNLD:
@@ -5432,74 +5811,81 @@ static DECLCALLBACK(int) nvmeR3WorkerLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
         LogFlowFunc(("Woken up with rc=%Rrc\n", rc));
         ASMAtomicWriteBool(&pWrkThrd->fWrkThrdSleeping, false);
 
-        rc = RTReqQueueProcess(pWrkThrd->hReqQueue, 0);
-        Assert(rc == VERR_TIMEOUT || RT_SUCCESS(rc));
-
-        /* Don't process anything if the controller is not ready. */
-        if (pThis->enmState != NVMESTATE_READY)
-            continue;
-
-        /* Walk all assigned submission queues and check for new work. */
-        PNVMEQUEUESUBMR3 pSubmQueueR3;
-        RTListForEach(&pWrkThrd->ListSubmQueuesAssgnd, pSubmQueueR3, NVMEQUEUESUBMR3, NdLstWrkThrdAssgnd)
+        /* Repeat this as long as the guest submits commands through the shadow doorbells. */
+        nvmeR3WrkThrdShadowSync(pDevIns, pThis, pThisCC, pWrkThrd);
+        do
         {
-            uintptr_t idxSubmQueue = pSubmQueueR3 - &pThisCC->aQueuesSubm[0];
-            Assert(idxSubmQueue < RT_ELEMENTS(pThis->aQueuesSubm));
-            PNVMEQUEUESUBM pSubmQueue = &pThis->aQueuesSubm[idxSubmQueue];
+            rc = RTReqQueueProcess(pWrkThrd->hReqQueue, 0);
+            Assert(rc == VERR_TIMEOUT || RT_SUCCESS(rc));
 
-            RTGCPHYS GCPhysCmd = nvmeQueueConsumerGetNextEntryAddress(&pSubmQueue->Hdr);
-
-            while (   GCPhysCmd != NVME_QUEUE_IS_EMPTY_RTGCPHYS
-                   && RT_LIKELY(ASMAtomicUoReadU32((volatile uint32_t *)&pSubmQueue->Hdr.enmState) != NVMEQUEUESTATE_DEALLOCATED))
-            {
-                uint16_t u16Cid;
-                LogFlow(("Wrk#%u: New command found on submission queue %u\n", pWrkThrd->uId, pSubmQueue->Hdr.u16Id));
-
-                /* Check whether the associated completion queue is overloaded preventing new commands from being processed. */
-                PNVMEQUEUECOMP pCompQueue = &pThis->aQueuesComp[pSubmQueue->u16CompletionQueueId];
-                if (RT_UNLIKELY(pCompQueue->fOverloaded))
-                {
-                    LogRelMax(10, ("Wrk#%u: Associated completion queue is overloaded, stopping command processing\n", pWrkThrd->uId));
-                    break;
-                }
-
-                /* Read command from guest memory and process. */
-                if (pSubmQueue->Hdr.u16Id == NVME_ADM_QUEUE_ID)
-                {
-                    NVMECMDADM CmdAdm;
-                    nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCmd, &CmdAdm, sizeof(CmdAdm), NVME_CMBSZ_SQS_BIT_IDX);
-
-                    u16Cid = CmdAdm.u.Field.Hdr.u16Cid;
-                    rc = nvmeR3CmdAdminProcess(pDevIns, pThis, pThisCC, pWrkThrd, pSubmQueue, &CmdAdm);
-                }
-                else
-                {
-                    NVMECMDNVM CmdNvm;
-                    nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCmd, &CmdNvm, sizeof(CmdNvm), NVME_CMBSZ_SQS_BIT_IDX);
-
-                    u16Cid = CmdNvm.u.Field.Hdr.u16Cid;
-                    rc = nvmeR3CmdNvmProcess(pDevIns, pThis, pThisCC, pWrkThrd, pSubmQueue, &CmdNvm);
-                }
-
-                if (RT_FAILURE(rc))
-                {
-                    LogRel(("NVMe#%uWrk#%u: Processing %s command %#x returned with error: %Rrc\n",
-                            pDevIns->iInstance, pWrkThrd->uId,
-                            pSubmQueue->Hdr.u16Id == NVME_ADM_QUEUE_ID ? "admin" : "NVM",
-                            u16Cid, rc));
-                    nvmeStateSetFatalError(pThis);
-                    break;
-                }
-
-                nvmeQueueConsumerAdvance(&pSubmQueue->Hdr);
-                GCPhysCmd = nvmeQueueConsumerGetNextEntryAddress(&pSubmQueue->Hdr);
-            }
-
-            /** @todo Destroy if the submission queue is deallocating and we processed all requests. */
-
-            if (RT_UNLIKELY(pThis->enmState != NVMESTATE_READY))
+            /* Don't process anything if the controller is not ready. */
+            if (pThis->enmState != NVMESTATE_READY)
                 break;
-        }
+
+            /* Walk all assigned submission queues and check for new work. */
+            PNVMEQUEUESUBMR3 pSubmQueueR3;
+            RTListForEach(&pWrkThrd->ListSubmQueuesAssgnd, pSubmQueueR3, NVMEQUEUESUBMR3, NdLstWrkThrdAssgnd)
+            {
+                uintptr_t idxSubmQueue = pSubmQueueR3 - &pThisCC->aQueuesSubm[0];
+                Assert(idxSubmQueue < RT_ELEMENTS(pThis->aQueuesSubm));
+                PNVMEQUEUESUBM pSubmQueue = &pThis->aQueuesSubm[idxSubmQueue];
+
+                RTGCPHYS GCPhysCmd = nvmeQueueConsumerGetNextEntryAddress(&pSubmQueue->Hdr);
+
+                while (   GCPhysCmd != NVME_QUEUE_IS_EMPTY_RTGCPHYS
+                       && RT_LIKELY(ASMAtomicUoReadU32((volatile uint32_t *)&pSubmQueue->Hdr.enmState) != NVMEQUEUESTATE_DEALLOCATED))
+                {
+                    uint16_t u16Cid;
+                    LogFlow(("Wrk#%u: New command found on submission queue %u\n", pWrkThrd->uId, pSubmQueue->Hdr.u16Id));
+
+                    /* Check whether the associated completion queue is overloaded preventing new commands from being processed. */
+                    PNVMEQUEUECOMP pCompQueue = &pThis->aQueuesComp[pSubmQueue->u16CompletionQueueId];
+                    if (RT_UNLIKELY(pCompQueue->fOverloaded))
+                    {
+                        LogRelMax(10, ("Wrk#%u: Associated completion queue is overloaded, stopping command processing\n", pWrkThrd->uId));
+                        break;
+                    }
+
+                    /* Read command from guest memory and process. */
+                    if (pSubmQueue->Hdr.u16Id == NVME_ADM_QUEUE_ID)
+                    {
+                        NVMECMDADM CmdAdm;
+                        nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCmd, &CmdAdm, sizeof(CmdAdm), NVME_CMBSZ_SQS_BIT_IDX);
+
+                        u16Cid = CmdAdm.u.Field.Hdr.u16Cid;
+                        rc = nvmeR3CmdAdminProcess(pDevIns, pThis, pThisCC, pWrkThrd, pSubmQueue, &CmdAdm);
+                    }
+                    else
+                    {
+                        NVMECMDNVM CmdNvm;
+                        nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCmd, &CmdNvm, sizeof(CmdNvm), NVME_CMBSZ_SQS_BIT_IDX);
+
+                        u16Cid = CmdNvm.u.Field.Hdr.u16Cid;
+                        rc = nvmeR3CmdNvmProcess(pDevIns, pThis, pThisCC, pWrkThrd, pSubmQueue, &CmdNvm);
+                    }
+
+                    if (RT_FAILURE(rc))
+                    {
+                        LogRel(("NVMe#%uWrk#%u: Processing %s command %#x returned with error: %Rrc\n",
+                                pDevIns->iInstance, pWrkThrd->uId,
+                                pSubmQueue->Hdr.u16Id == NVME_ADM_QUEUE_ID ? "admin" : "NVM",
+                                u16Cid, rc));
+                        nvmeStateSetFatalError(pThis);
+                        break;
+                    }
+
+                    nvmeQueueConsumerAdvance(&pSubmQueue->Hdr);
+                    GCPhysCmd = nvmeQueueConsumerGetNextEntryAddress(&pSubmQueue->Hdr);
+                }
+
+                /** @todo Destroy if the submission queue is deallocating and we processed all requests. */
+
+                if (RT_UNLIKELY(pThis->enmState != NVMESTATE_READY))
+                    break;
+            }
+        } while (   pThis->enmState == NVMESTATE_READY
+                 && pThread->enmState == PDMTHREADSTATE_RUNNING
+                 && nvmeR3WrkThrdShadowSyncOrArm(pDevIns, pThis, pThisCC, pWrkThrd));
     }
 
     ASMAtomicDecU32(&pThis->cActivities);
@@ -6092,6 +6478,7 @@ static void nvmeR3CtrlReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC)
         pNvmeQueue->Hdr.enmType        = NVMEQUEUETYPE_INVALID;
         pNvmeQueue->cReqsActive        = 0;
         pNvmeQueue->u16CidDeallocating = 0;
+        pNvmeQueue->fShadowTail        = false;
     }
 
     for (unsigned i = 1; i < pThis->cQueuesCompMax; i++)
@@ -6128,6 +6515,10 @@ static void nvmeR3CtrlReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC)
         pNvmeQueue->cWaiters       = 0;
         pNvmeQueueR3->hMtx         = NIL_RTSEMFASTMUTEX;
     }
+
+    /* The guest has to configure shadow doorbells again. */
+    pThis->GCPhysShadowDbs = NIL_RTGCPHYS;
+    pThis->GCPhysEvtIdxs   = NIL_RTGCPHYS;
 
     /*
      * For the admin queues we only reset the head and tail pointers.
@@ -6534,6 +6925,8 @@ static DECLCALLBACK(int) nvmeR3SaveExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM)
     pHlp->pfnSSMPutU8(pSSM,  pThis->uCssSet);
     pHlp->pfnSSMPutU32(pSSM, pThis->u32RegIdx);
     pHlp->pfnSSMPutU32(pSSM, pThis->cbPage);
+    pHlp->pfnSSMPutGCPhys(pSSM, pThis->GCPhysShadowDbs);
+    pHlp->pfnSSMPutGCPhys(pSSM, pThis->GCPhysEvtIdxs);
 
     /* Submission queue states. */
     for (unsigned i = 0; i < pThis->cQueuesSubmMax; i++)
@@ -6546,6 +6939,7 @@ static DECLCALLBACK(int) nvmeR3SaveExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM)
         pHlp->pfnSSMPutU16(pSSM, pQueueSubm->u16CompletionQueueId);
         pHlp->pfnSSMPutU32(pSSM, (uint32_t)pQueueSubm->enmPriority);
         pHlp->pfnSSMPutU16(pSSM, pQueueSubm->u16CidDeallocating);
+        pHlp->pfnSSMPutBool(pSSM, pQueueSubm->fShadowTail);
     }
 
     /* Completion queue states. */
@@ -6790,6 +7184,14 @@ static DECLCALLBACK(int) nvmeR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uin
         pHlp->pfnSSMGetU8(pSSM, &pThis->uCssSet);
         pHlp->pfnSSMGetU32(pSSM, &pThis->u32RegIdx);
         pHlp->pfnSSMGetU32(pSSM, &pThis->cbPage);
+        pThis->GCPhysShadowDbs = NIL_RTGCPHYS;
+        pThis->GCPhysEvtIdxs   = NIL_RTGCPHYS;
+        if (uVersion > NVME_SAVED_STATE_VERSION_PRE_SHADOW_DBS)
+        {
+            pHlp->pfnSSMGetGCPhysV(pSSM, &pThis->GCPhysShadowDbs);
+            rc = pHlp->pfnSSMGetGCPhysV(pSSM, &pThis->GCPhysEvtIdxs);
+            AssertRCReturn(rc, rc);
+        }
 
         /* Submission queue states. */
         AssertReturn(pThis->cQueuesSubmMax <= RT_ELEMENTS(pThis->aQueuesSubm), VERR_INTERNAL_ERROR_3);
@@ -6806,6 +7208,15 @@ static DECLCALLBACK(int) nvmeR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uin
             PDMDEVHLP_SSM_GET_ENUM32_RET(pHlp, pSSM, pQueueSubm->enmPriority, NVMEQUEUESUBMPRIO);
             rc = pHlp->pfnSSMGetU16(pSSM, &pQueueSubm->u16CidDeallocating);
             AssertRCReturn(rc, rc);
+            pQueueSubm->fShadowTail = false;
+            pThisCC->aQueuesSubm[i].idxTailEvt = UINT32_MAX;
+            if (uVersion > NVME_SAVED_STATE_VERSION_PRE_SHADOW_DBS)
+            {
+                rc = pHlp->pfnSSMGetBoolV(pSSM, &pQueueSubm->fShadowTail);
+                AssertRCReturn(rc, rc);
+                AssertLogRelReturn(!pQueueSubm->fShadowTail || nvmeIsShadowDbUsed(pThis, i),
+                                   VERR_SSM_DATA_UNIT_FORMAT_CHANGED);
+            }
 
             if (   pQueueSubm->Hdr.enmState == NVMEQUEUESTATE_ALLOCATED
                 && pQueueSubm->Hdr.u16Id != NVME_ADM_QUEUE_ID)
@@ -7069,6 +7480,19 @@ static DECLCALLBACK(void) nvmeR3Resume(PPDMDEVINS pDevIns)
         pThisCC->fCtrlActivityRefSuspended = false;
         nvmeCtrlActivityRefTake(pThis);
     }
+
+    /*
+     * Let the workers check for commands.  A worker which was stopped by the suspend might not have asked the guest to
+     * write the doorbell registers again.
+     */
+    int rc = RTCritSectEnter(&pThisCC->CritSectWrkThrds);
+    AssertRC(rc);
+    PNVMEWRKTHRD pWrkThrd;
+    RTListForEach(&pThisCC->LstWrkThrds, pWrkThrd, NVMEWRKTHRD, NodeWrkThrdList)
+    {
+        nvmeR3WrkThrdKick(pDevIns, pWrkThrd);
+    }
+    RTCritSectLeave(&pThisCC->CritSectWrkThrds);
 }
 
 
@@ -7300,7 +7724,8 @@ static DECLCALLBACK(int) nvmeR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
                                   "CtrlMemBufLists|"
                                   "CtrlMemBufCqs|"
                                   "CtrlMemBufSqs|"
-                                  "MsiXSupported",
+                                  "MsiXSupported|"
+                                  "ShadowDoorbells",
                                   "");
 
     rc = pHlp->pfnCFGMQueryU16Def(pCfg, "QueuesSubmissionMax", &cQueuesSubmMax, NVME_QUEUES_SUBMISSION_MAX_DEF);
@@ -7387,6 +7812,14 @@ static DECLCALLBACK(int) nvmeR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
         return PDMDEV_SET_ERROR(pDevIns, rc,
                                 N_("NVMe configuration error: failed to read \"MsiXSupported\" as boolean"));
 
+    /** @devcfgm{nvme,ShadowDoorbells,bool,true}
+     * Whether to offer shadow doorbells (doorbell buffer config command) to the guest.
+     * They reduce the number of register writes and thereby VM exits. */
+    rc = pHlp->pfnCFGMQueryBoolDef(pCfg, "ShadowDoorbells", &pThis->fShadowDbsSupported, true);
+    if (RT_FAILURE(rc))
+        return PDMDEV_SET_ERROR(pDevIns, rc,
+                                N_("NVMe configuration error: failed to read \"ShadowDoorbells\" as boolean"));
+
     /*
      * Parse the controller memory buffer related config.
      */
@@ -7468,6 +7901,8 @@ static DECLCALLBACK(int) nvmeR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
     pThis->cCompQueuesWaitersMax = cCompQueuesWaitersMax;
     pThis->u32CtrlMemBufSz       = u32CtrlMemBufSz;
     pThis->GCPhysCtrlMemBuf      = NIL_RTGCPHYS;
+    pThis->GCPhysShadowDbs       = NIL_RTGCPHYS;
+    pThis->GCPhysEvtIdxs         = NIL_RTGCPHYS;
     pThisCC->pDevIns             = pDevIns;
 
     RTListInit(&pThisCC->LstWrkThrds);
