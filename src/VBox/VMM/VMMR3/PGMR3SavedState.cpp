@@ -1423,6 +1423,7 @@ static void pgmR3ScanRamPages(PVM pVM, bool fFinalPass)
      * The RAM.
      */
     RTGCPHYS GCPhysCur = 0;
+    uint32_t cBalloonedPages = 0;
     uint32_t idxLookup;
     uint32_t cLookupEntries;
     PGM_LOCK_VOID(pVM);
@@ -1541,12 +1542,38 @@ static void pgmR3ScanRamPages(PVM pVM, bool fFinalPass)
 
                             case PGM_PAGE_STATE_ZERO:
                             case PGM_PAGE_STATE_BALLOONED:
-                                if (!paLSPages[iPage].fZero)
+                            {
+                                /* If the page was freed while being monitored, pgmPhysFreePage counted
+                                   it as written to.  Undo that or pgmR3LiveVote keeps on counting it. */
+                                if (paLSPages[iPage].fWriteMonitored)
+                                {
+                                    if (PGM_PAGE_IS_WRITTEN_TO(&pCur->aPages[iPage]))
+                                    {
+                                        PGM_PAGE_CLEAR_WRITTEN_TO(pVM, &pCur->aPages[iPage]);
+                                        Assert(pVM->pgm.s.cWrittenToPages > 0);
+                                        pVM->pgm.s.cWrittenToPages--;
+                                    }
+                                    paLSPages[iPage].fWriteMonitored        = 0;
+                                    paLSPages[iPage].fWriteMonitoredJustNow = 0;
+                                    pVM->pgm.s.LiveSave.Ram.cMonitoredPages--;
+                                }
+
+                                /* Ballooned pages are always dirty, because they are only saved in the
+                                   final pass.  The guest may deflate the balloon and use the page again
+                                   before that, and pgmR3LoadMemory cannot load a raw page on top of a
+                                   ballooned one. */
+                                bool const fBallooned = PGM_PAGE_IS_BALLOONED(&pCur->aPages[iPage]);
+                                if (fBallooned)
+                                    cBalloonedPages++;
+                                if (   !paLSPages[iPage].fZero
+                                    || (fBallooned && !paLSPages[iPage].fDirty))
                                 {
                                     if (!paLSPages[iPage].fDirty)
                                     {
                                         paLSPages[iPage].fDirty = 1;
                                         pVM->pgm.s.LiveSave.Ram.cReadyPages--;
+                                        if (paLSPages[iPage].fZero)
+                                            pVM->pgm.s.LiveSave.Ram.cZeroPages--;
                                         pVM->pgm.s.LiveSave.Ram.cDirtyPages++;
                                     }
                                     paLSPages[iPage].fZero = 1;
@@ -1556,6 +1583,7 @@ static void pgmR3ScanRamPages(PVM pVM, bool fFinalPass)
 #endif
                                 }
                                 break;
+                            }
 
                             case PGM_PAGE_STATE_SHARED:
                                 if (!paLSPages[iPage].fShared)
@@ -1627,6 +1655,7 @@ static void pgmR3ScanRamPages(PVM pVM, bool fFinalPass)
            been thru all or not, since using the current count could lead us to
            skip the final range if one was umapped while we yielded the lock. */
     } while (idxLookup < cLookupEntries);
+    pVM->pgm.s.LiveSave.cBalloonedPages = cBalloonedPages;
     PGM_UNLOCK(pVM);
 }
 
@@ -1700,6 +1729,7 @@ static int pgmR3SaveRamPages(PVM pVM, PSSMHANDLE pSSM, bool fLiveSave, uint32_t 
                             continue;
                         if (PGM_PAGE_GET_TYPE(pCurPage) != PGMPAGETYPE_RAM) /* in case of recent remappings */
                             continue;
+                        /* Note! This leaves ballooned pages for the final pass, see pgmR3ScanRamPages. */
                         if (    PGM_PAGE_GET_STATE(pCurPage)
                             !=  (  paLSPages[iPage].fZero
                                  ? PGM_PAGE_STATE_ZERO
@@ -1989,9 +2019,13 @@ static DECLCALLBACK(int)  pgmR3LiveVote(PVM pVM, PSSMHANDLE pSSM, uint32_t uPass
     PGM_LOCK_VOID(pVM);
     uint32_t const cWrittenToPages = pVM->pgm.s.cWrittenToPages;
     PGM_UNLOCK(pVM);
+    /* Leave out the ballooned pages. More passes won't get rid of them, and in the
+       final pass they take no more than a few bytes each. (The balloon may have
+       been deflated and some of the pages saved since the scan, thus the RT_MIN.) */
+    uint32_t const cRamDirtyPages  = pVM->pgm.s.LiveSave.Ram.cDirtyPages;
     uint32_t const cDirtyNow = pVM->pgm.s.LiveSave.Rom.cDirtyPages
                              + pVM->pgm.s.LiveSave.Mmio2.cDirtyPages
-                             + pVM->pgm.s.LiveSave.Ram.cDirtyPages
+                             + cRamDirtyPages - RT_MIN(pVM->pgm.s.LiveSave.cBalloonedPages, cRamDirtyPages)
                              + cWrittenToPages;
     uint32_t i = pVM->pgm.s.LiveSave.iDirtyPagesHistory;
     pVM->pgm.s.LiveSave.acDirtyPagesHistory[i] = cDirtyNow;
@@ -2110,6 +2144,7 @@ static DECLCALLBACK(int) pgmR3LivePrep(PVM pVM, PSSMHANDLE pSSM)
     pVM->pgm.s.LiveSave.Ram.cReadyPages   = 0;
     pVM->pgm.s.LiveSave.Ram.cDirtyPages   = 0;
     pVM->pgm.s.LiveSave.cIgnoredPages     = 0;
+    pVM->pgm.s.LiveSave.cBalloonedPages   = 0;
     pVM->pgm.s.LiveSave.fActive           = true;
     for (unsigned i = 0; i < RT_ELEMENTS(pVM->pgm.s.LiveSave.acDirtyPagesHistory); i++)
         pVM->pgm.s.LiveSave.acDirtyPagesHistory[i] = UINT32_MAX / 2;
