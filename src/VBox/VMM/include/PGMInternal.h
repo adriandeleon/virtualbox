@@ -3284,7 +3284,9 @@ typedef struct PGM
         uint64_t                    uSaveStartNS;
         /** Pages per second (for statistics). */
         uint32_t                    cPagesPerSecond;
-        uint32_t                    cAlignment;
+        /** The number of ballooned pages found by the last RAM scan.  These stay dirty
+         * till the final pass. */
+        uint32_t                    cBalloonedPages;
     } LiveSave;
 
     /** @name   Error injection.
