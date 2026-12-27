@@ -301,6 +301,59 @@ testPgmPhysGetPageSlow(PVMCC pVM, RTGCPHYS GCPhys, PPPGMPAGE ppPage, PPGMRAMRANG
 }
 
 
+/**
+ * Checks that the page TLBs don't keep a page which isn't mapped at the given
+ * address (any longer), but was looked up before taking the PGM lock.
+ */
+static void testStalePageTlb(PVM pVM)
+{
+    uint32_t const cEntries = pVM->pgm.s.RamRangeUnion.cLookupEntries;
+    RTTESTI_CHECK_RETV(cEntries > 1);
+    PVMCPU const    pVCpu       = pVM->apCpusR3[0];
+    RTGCPHYS const  GCPhys      = PGMRAMRANGELOOKUPENTRY_GET_FIRST(pVM->pgm.s.aRamRangeLookup[cEntries - 1]);
+    RTGCPHYS const  GCPhysOther = PGMRAMRANGELOOKUPENTRY_GET_FIRST(pVM->pgm.s.aRamRangeLookup[0]);
+
+    PGM_LOCK_VOID(pVM);
+    PPGMPAGE const  pPage       = pgmPhysGetPage(pVM, GCPhys);
+    PPGMPAGE const  pStalePage  = pgmPhysGetPage(pVM, GCPhysOther);
+    RTTESTI_CHECK(pPage && pStalePage && pPage != pStalePage);
+    if (pPage && pStalePage)
+    {
+        PPGMPAGEMAPTLBE const pLocklessTlbe = &pVCpu->pgm.s.PhysTlb.aEntries[PGM_PAGEMAPTLB_IDX(GCPhys)];
+        PPGMPAGEMAPTLBE       pTlbe         = NULL;
+
+        /* Driverless VMs are in NEM mode, where only the current page can be mapped.
+           Zero pages don't need any mapping, so temporarily turn them into that. */
+        PGMPAGE const SavedPage      = *pPage;
+        PGMPAGE const SavedStalePage = *pStalePage;
+        PGM_PAGE_INIT_ZERO(pPage, pVM, PGMPAGETYPE_RAM);
+        PGM_PAGE_INIT_ZERO(pStalePage, pVM, PGMPAGETYPE_RAM);
+        pgmPhysInvalidatePageMapTLB(pVM, false /*fInRendezvous*/);
+
+        for (uint32_t i = 0; i < 2; i++)
+        {
+            /* The stale page must be returned, but not be found again. In the 2nd
+               round the right page is in the TLBs when we start. */
+            RTTESTI_CHECK_RC(pgmPhysPageQueryLocklessTlbeWithPage(pVCpu, pStalePage, GCPhys, &pTlbe), VINF_SUCCESS);
+            RTTESTI_CHECK(pTlbe == pLocklessTlbe && pTlbe->pPage == pStalePage && pTlbe->pv != NULL);
+            RTTESTI_CHECK(pLocklessTlbe->GCPhys == NIL_RTGCPHYS);
+
+            RTTESTI_CHECK_RC(pgmPhysPageQueryTlbe(pVM, GCPhys, &pTlbe), VINF_SUCCESS);
+            RTTESTI_CHECK(pTlbe->pPage == pPage && pTlbe->GCPhys == GCPhys);
+
+            /* The right page must be cached. */
+            RTTESTI_CHECK_RC(pgmPhysPageQueryLocklessTlbeWithPage(pVCpu, pPage, GCPhys, &pTlbe), VINF_SUCCESS);
+            RTTESTI_CHECK(pTlbe == pLocklessTlbe && pTlbe->pPage == pPage && pTlbe->GCPhys == GCPhys);
+        }
+
+        *pPage      = SavedPage;
+        *pStalePage = SavedStalePage;
+        pgmPhysInvalidatePageMapTLB(pVM, false /*fInRendezvous*/);
+    }
+    PGM_UNLOCK(pVM);
+}
+
+
 /** Wrap the PGMR3PhysRegisterRam call as passing 64-bit int values is
  *  in theory problematic on 32-bit hosts (like we support those). */
 static DECLCALLBACK(int) AddTopRamRange(PVM pVM)
@@ -343,5 +396,8 @@ void testPGM(PVM pVM)
     testPhysGetPage<testPgmPhysGetPageExSlow>(pVM);
     RTTestISub("pgmPhysGetPageAndRangeExSlowLockless (2nd round)");
     testPhysGetPage<testPgmPhysGetPageAndRangeExSlowLockless, true>(pVM);
+
+    RTTestISub("Page TLBs and stale pages");
+    testStalePageTlb(pVM);
 }
 

@@ -3099,6 +3099,10 @@ int pgmPhysPageLoadIntoTlb(PVMCC pVM, RTGCPHYS GCPhys)
  * @param   pPage       Pointer to the PGMPAGE structure corresponding to
  *                      GCPhys.
  * @param   GCPhys      The guest physical address in question.
+ *
+ * @note    When @a pPage was looked up before taking the PGM lock, it may have
+ *          been unmapped in the meantime.  The entry is then only good for the
+ *          caller and will not be found by subsequent queries.
  */
 int pgmPhysPageLoadIntoTlbWithPage(PVMCC pVM, PPGMPAGE pPage, RTGCPHYS GCPhys)
 {
@@ -3141,11 +3145,13 @@ int pgmPhysPageLoadIntoTlbWithPage(PVMCC pVM, PPGMPAGE pPage, RTGCPHYS GCPhys)
 #endif
     }
 #ifdef PGM_WITH_PHYS_TLB
-    if (    PGM_PAGE_GET_TYPE(pPage) < PGMPAGETYPE_ROM_SHADOW
-        ||  PGM_PAGE_GET_TYPE(pPage) > PGMPAGETYPE_ROM)
+    if (    (   PGM_PAGE_GET_TYPE(pPage) < PGMPAGETYPE_ROM_SHADOW
+             || PGM_PAGE_GET_TYPE(pPage) > PGMPAGETYPE_ROM)
+        &&  pgmPhysGetPage(pVM, GCPhys) == pPage)
         pTlbe->GCPhys = GCPhys & ~(RTGCPHYS)GUEST_PAGE_OFFSET_MASK;
     else
-        pTlbe->GCPhys = NIL_RTGCPHYS; /* ROM: Problematic because of the two pages. :-/ */
+        pTlbe->GCPhys = NIL_RTGCPHYS; /* ROM: Problematic because of the two pages. :-/
+                                         Stale page: The TLB flushing has already been done, so nobody would remove it. */
 #else
     pTlbe->GCPhys = NIL_RTGCPHYS;
 #endif
@@ -5437,40 +5443,52 @@ VMM_INT_DECL(int) PGMPhysIemGCPhys2PtrNoLock(PVMCC pVM, PVMCPUCC pVCpu, RTGCPHYS
     PGM_A20_APPLY_TO_VAR(pVCpu, GCPhys);
     Assert(!(GCPhys & X86_PAGE_OFFSET_MASK));
 
+    /*
+     * Wrt to update races, we will try to pretend we beat the update we're
+     * racing.  We do this by sampling the physical TLB revision first, i.e.
+     * before looking up the page, so that the TLB entry / whatever purpose the
+     * caller has with the info will become invalid immediately if it's updated.
+     *
+     * This means the caller will (probably) make use of the returned info
+     * only once and then requery it the next time it is use, getting the
+     * updated info. This would then be just as if the first query got the
+     * PGM lock before the updater.
+     */
+    uint64_t uTlbPhysRev = *puTlbPhysRev;
+    ASMReadFence();
+
     PGMRAMRANGE volatile *pRam;
     PGMPAGE volatile     *pPage;
+    PGMPAGE               PageCopy = { { 0, 0 } };
     int rc = pgmPhysGetPageAndRangeExLockless(pVM, pVCpu, GCPhys, &pPage, &pRam);
     if (RT_SUCCESS(rc))
     {
-        /*
-         * Wrt to update races, we will try to pretend we beat the update we're
-         * racing.  We do this by sampling the physical TLB revision first, so
-         * that the TLB entry / whatever purpose the caller has with the info
-         * will become invalid immediately if it's updated.
-         *
-         * This means the caller will (probably) make use of the returned info
-         * only once and then requery it the next time it is use, getting the
-         * updated info. This would then be just as if the first query got the
-         * PGM lock before the updater.
-         */
         /** @todo make PGMPAGE updates more atomic, possibly flagging complex
          * updates by adding a u1UpdateInProgress field (or revision).
          * This would be especially important when updating the page ID...  */
-        uint64_t uTlbPhysRev = *puTlbPhysRev;
-        PGMPAGE  PageCopy    = { { pPage->au64[0], pPage->au64[1] } };
+        PageCopy.au64[0] = pPage->au64[0];
+        PageCopy.au64[1] = pPage->au64[1];
         if (   uTlbPhysRev      == *puTlbPhysRev
             && PageCopy.au64[0] == pPage->au64[0]
             && PageCopy.au64[1] == pPage->au64[1])
             ASMCompilerBarrier(); /* likely */
         else
         {
+            /* Redo the lookup too, as the page may have been unmapped. */
             PGM_LOCK_VOID(pVM);
             uTlbPhysRev = *puTlbPhysRev;
-            PageCopy.au64[0] = pPage->au64[0];
-            PageCopy.au64[1] = pPage->au64[1];
+            rc = pgmPhysGetPageAndRangeEx(pVM, GCPhys, (PPGMPAGE *)&pPage, (PPGMRAMRANGE *)&pRam);
+            if (RT_SUCCESS(rc))
+            {
+                PageCopy.au64[0] = pPage->au64[0];
+                PageCopy.au64[1] = pPage->au64[1];
+            }
             PGM_UNLOCK(pVM);
         }
+    }
 
+    if (RT_SUCCESS(rc))
+    {
         /*
          * Try optimize for the regular case first: Writable RAM.
          */
@@ -5528,7 +5546,7 @@ VMM_INT_DECL(int) PGMPhysIemGCPhys2PtrNoLock(PVMCC pVM, PVMCPUCC pVCpu, RTGCPHYS
     }
     else
     {
-        *pfTlb |= *puTlbPhysRev | PGMIEMGCPHYS2PTR_F_NO_WRITE | PGMIEMGCPHYS2PTR_F_NO_READ
+        *pfTlb |= uTlbPhysRev | PGMIEMGCPHYS2PTR_F_NO_WRITE | PGMIEMGCPHYS2PTR_F_NO_READ
                |  PGMIEMGCPHYS2PTR_F_NO_MAPPINGR3 | PGMIEMGCPHYS2PTR_F_UNASSIGNED;
         *ppb    = NULL;
         Log6(("PGMPhysIemGCPhys2PtrNoLock: GCPhys=%RGp *ppb=%p *pfTlb=%#RX64 (rc=%Rrc)\n", GCPhys, *ppb, *pfTlb, rc));
