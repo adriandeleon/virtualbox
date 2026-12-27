@@ -242,8 +242,15 @@ void testPhysGetPage(PVM pVM)
 static DECLCALLBACK(int)
 testPgmPhysGetPageAndRangeExSlowLockless(PVMCC pVM, RTGCPHYS GCPhys, PPPGMPAGE ppPage, PPGMRAMRANGE *ppRam)
 {
-    return pgmPhysGetPageAndRangeExSlowLockless(pVM, pVM->apCpusR3[0], GCPhys,
-                                                (PGMPAGE volatile **)ppPage, (PGMRAMRANGE volatile **)ppRam);
+    PVMCPU const   pVCpu    = pVM->apCpusR3[0];
+    uint64_t const cLocking = pVCpu->pgm.s.StatR3RamRangeTlbLocking.c;
+    int const      rc       = pgmPhysGetPageAndRangeExSlowLockless(pVM, pVCpu, GCPhys,
+                                                                   (PGMPAGE volatile **)ppPage, (PGMRAMRANGE volatile **)ppRam);
+
+    /* The locked fallback hides lockless lookup bugs, so check that it wasn't used. */
+    if (RT_SUCCESS(rc) && pVCpu->pgm.s.StatR3RamRangeTlbLocking.c != cLocking)
+        RTTestIFailed("GCPhys=%RGp: Lockless lookup fell back on the locked one!", GCPhys);
+    return rc;
 }
 
 static DECLCALLBACK(int)

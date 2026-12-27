@@ -921,7 +921,7 @@ DECLHIDDEN(int) pgmPhysGetPageAndRangeExSlowLockless(PVMCC pVM, PVMCPUCC pVCpu, 
 
         /* Check how GCPhys relates to the entry: */
         RTGCPHYS const GCPhysEntryFirst = PGMRAMRANGELOOKUPENTRY_GET_FIRST(Entry);
-        if (GCPhys - GCPhysEntryFirst)
+        if (GCPhys < GCPhysEntryFirst)
         {
             if (idxStart < idxLookup)
                 idxEnd = idxLookup;
