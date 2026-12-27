@@ -274,6 +274,16 @@ typedef struct DRVNATDIAG
     volatile uint32_t      iEvent;
 } DRVNATDIAG;
 
+/** @name DRVNAT_WAKEUP_XXX - NAT thread wakeup states (DRVNAT::uWakeupState).
+ * @{ */
+/** The NAT thread is running and will look for work before it polls. */
+#define DRVNAT_WAKEUP_RUNNING   UINT32_C(0)
+/** The NAT thread is polling, or about to, and must be woken up through the control pipe. */
+#define DRVNAT_WAKEUP_POLLING   UINT32_C(1)
+/** There is new work for the NAT thread, it has been woken up or will notice before it polls. */
+#define DRVNAT_WAKEUP_NOTIFIED  UINT32_C(2)
+/** @} */
+
 /**
  * NAT network transport driver instance data.
  *
@@ -314,8 +324,10 @@ typedef struct DRVNAT
     /** The read end of the control pipe. */
     RTPIPE                  hPipeRead;
 #endif
-    /** count of unconsumed bytes sent to notify NAT thread */
-    volatile uint64_t       cbWakeupNotifs;
+    /** NAT thread wakeup state, DRVNAT_WAKEUP_XXX. */
+    volatile uint32_t       uWakeupState;
+    /** Alignment. */
+    uint32_t                u32Alignment0;
 
 #define DRV_PROFILE_COUNTER(name, dsc)     STAMPROFILE Stat ## name
 #define DRV_COUNTING_COUNTER(name, dsc)    STAMCOUNTER Stat ## name
@@ -881,16 +893,22 @@ static void drvNATNotifyNATThread(PDRVNAT pThis, const char *pszWho)
     RT_NOREF(pszWho);
 #endif
     Log3(("Notifying NAT Thread. Culprit: %s\n", pszWho));
+
+    /*
+     * The system call is only necessary if the thread is polling and nobody else has woken it up already.  Otherwise, it
+     * notices the state before it polls the next time, see drvNATAsyncIoThread.  The caller has queued the work (or changed
+     * the thread state) before, and the atomic operation makes sure the thread sees that.
+     */
+    if (ASMAtomicXchgU32(&pThis->uWakeupState, DRVNAT_WAKEUP_NOTIFIED) != DRVNAT_WAKEUP_POLLING)
+        return;
+
 #ifdef RT_OS_WINDOWS
     int cbWritten = send(pThis->ahWakeupSockPair[0], "", 1, NULL);
     if (RT_LIKELY(cbWritten != SOCKET_ERROR))
-    {
-        /* Count how many bites we send down the socket */
-        ASMAtomicIncU64(&pThis->cbWakeupNotifs);
         DRVNAT_DIAG_COUNTER_INC(&pThis->Diag.Counters.cWakeupsSent);
-    }
     else
     {
+        ASMAtomicCmpXchgU32(&pThis->uWakeupState, DRVNAT_WAKEUP_POLLING, DRVNAT_WAKEUP_NOTIFIED); /* The next one tries again. */
         DRVNAT_DIAG_COUNTER_INC(&pThis->Diag.Counters.cWakeupFailures);
         Log4(("Notify NAT Thread Error %d\n", WSAGetLastError()));
     }
@@ -900,13 +918,12 @@ static void drvNATNotifyNATThread(PDRVNAT pThis, const char *pszWho)
     int rc = RTPipeWrite(pThis->hPipeWrite, "", 1, &cbIgnored);
     AssertRC(rc);
     if (RT_SUCCESS(rc))
-    {
-        /* Count how many bites we send down the socket */
-        ASMAtomicIncU64(&pThis->cbWakeupNotifs);
         DRVNAT_DIAG_COUNTER_INC(&pThis->Diag.Counters.cWakeupsSent);
-    }
     else
+    {
+        ASMAtomicCmpXchgU32(&pThis->uWakeupState, DRVNAT_WAKEUP_POLLING, DRVNAT_WAKEUP_NOTIFIED); /* The next one tries again. */
         DRVNAT_DIAG_COUNTER_INC(&pThis->Diag.Counters.cWakeupFailures);
+    }
 #endif
 }
 
@@ -1042,6 +1059,13 @@ static DECLCALLBACK(int) drvNATAsyncIoThread(PPDMDRVINS pDrvIns, PPDMTHREAD pThr
         cMsTimeout = drvNATTimersAdjustTimeoutDown(pThis, cMsTimeout);
         Log4Func(("Timeout adjust to: %d\n", cMsTimeout));
 
+        /*
+         * Announce that we have to be woken up from now on.  If we were notified since the last poll, there might be work
+         * left, so only check the sockets then.
+         */
+        if (!ASMAtomicCmpXchgU32(&pThis->uWakeupState, DRVNAT_WAKEUP_POLLING, DRVNAT_WAKEUP_RUNNING))
+            cMsTimeout = 0;
+
 #ifdef RT_OS_WINDOWS
         int cChangedFDs = WSAPoll(pThis->aPolls, pThis->cSockets, cMsTimeout);
 #else
@@ -1064,6 +1088,9 @@ static DECLCALLBACK(int) drvNATAsyncIoThread(PPDMDRVINS pDrvIns, PPDMTHREAD pThr
 #endif
         }
 
+        /* Whatever is queued from here on might be missed below and must be noticed before polling again. */
+        ASMAtomicXchgU32(&pThis->uWakeupState, DRVNAT_WAKEUP_RUNNING);
+
         Log4Func(("poll\n"));
         slirp_pollfds_poll(pThis->pSlirp, cChangedFDs < 0, drvNAT_GetREventsCb, pThis /* opaque */);
         Log4Func(("management pipe revents = %d\n", pThis->aPolls[0].revents));
@@ -1071,21 +1098,20 @@ static DECLCALLBACK(int) drvNATAsyncIoThread(PPDMDRVINS pDrvIns, PPDMTHREAD pThr
         /*
          * Drain the control pipe if necessary.
          *
-         * Note! drvNATSend is decoupled. We use a control pipe to track how
-         *       many times DrvNAT has been notified that there are packets to
-         *       process. Every time we find that there are, we will drain the
-         *       control pipe of all the notifications. If there is an error
-         *       on reading the pipe, we try again next time around.
+         * Note! The control pipe only interrupts the polling, uWakeupState tells
+         *       whether there is something to do.  There is at most one byte for
+         *       each time we have polled.  A byte arriving late just causes one
+         *       more round.  If there is an error on reading the pipe, we try
+         *       again next time around.
          */
         if (pThis->aPolls[0].revents & (POLLIN|POLLRDNORM|POLLPRI|POLLRDBAND))   /* POLLPRI won't be seen with WSAPoll. */
         {
             Log4(("Draining control pipe.\n"));
-            char achBuf[1024];
+            char achBuf[64];
             size_t cbRead = 0;
-            uint64_t cbWakeupNotifs = ASMAtomicReadU64(&pThis->cbWakeupNotifs);
             int rc = VINF_SUCCESS;
 #ifdef RT_OS_WINDOWS
-            cbRead = recv(pThis->ahWakeupSockPair[1], &achBuf[0], RT_MIN(cbWakeupNotifs, sizeof(achBuf)), NULL);
+            cbRead = recv(pThis->ahWakeupSockPair[1], &achBuf[0], sizeof(achBuf), NULL);
             int iError = WSAGetLastError();
             if(RT_LIKELY(!(cbRead != SOCKET_ERROR)))
             {
@@ -1093,12 +1119,10 @@ static DECLCALLBACK(int) drvNATAsyncIoThread(PPDMDRVINS pDrvIns, PPDMTHREAD pThr
                 rc = VERR_PIPE_IO_ERROR;
             }
 #else
-            rc = RTPipeRead(pThis->hPipeRead, &achBuf[0], RT_MIN(cbWakeupNotifs, sizeof(achBuf)), &cbRead);
+            rc = RTPipeRead(pThis->hPipeRead, &achBuf[0], sizeof(achBuf), &cbRead);
             if (RT_FAILURE(rc))
                 LogRelFunc(("Wakup socket read error in poll loop (%Rrc)\n", rc));
 #endif
-            if(RT_SUCCESS(rc))
-                ASMAtomicSubU64(&pThis->cbWakeupNotifs, cbRead);
         }
 
         /* process _all_ outstanding requests but don't wait */
@@ -1506,12 +1530,14 @@ static void drvNATInfoPortForwarding(PDRVNAT pThis, PCDBGFINFOHLP pHlp)
  */
 static void drvNATInfoPoll(PDRVNAT pThis, PCDBGFINFOHLP pHlp)
 {
+    uint32_t const uWakeupState = ASMAtomicReadU32(&pThis->uWakeupState);
     pHlp->pfnPrintf(pHlp,
                     "Poll/wakeup state:\n"
                     "  poll entries:          %u\n"
                     "  poll capacity:         %u\n"
-                    "  pending wakeups:       %RU64\n",
-                    pThis->cSockets, pThis->uPollCap, ASMAtomicReadU64(&pThis->cbWakeupNotifs));
+                    "  wakeup state:          %s\n",
+                    pThis->cSockets, pThis->uPollCap, uWakeupState == DRVNAT_WAKEUP_RUNNING ? "running"
+                    : uWakeupState == DRVNAT_WAKEUP_POLLING ? "polling" : "notified");
 
     uint32_t const cEntries = RT_MIN(pThis->cSockets, pThis->uPollCap);
     pHlp->pfnPrintf(pHlp, "  Idx  FD        Events  REvents\n");
@@ -2842,8 +2868,7 @@ static DECLCALLBACK(int) drvNATConstruct(PPDMDRVINS pDrvIns, PCFGMNODE pCfg, uin
     rc = RTPipeCreate(&pThis->hPipeRead, &pThis->hPipeWrite, 0 /*fFlags*/);
     AssertRCReturn(rc, rc);
 #endif
-    /* initalize the notifier counter */
-    pThis->cbWakeupNotifs = 0;
+    pThis->uWakeupState = DRVNAT_WAKEUP_RUNNING;
 
     rc = PDMDrvHlpThreadCreate(pDrvIns, &pThis->pSlirpThread, pThis, drvNATAsyncIoThread,
                                drvNATAsyncIoWakeup, 256 * _1K, RTTHREADTYPE_IO, "NAT");
