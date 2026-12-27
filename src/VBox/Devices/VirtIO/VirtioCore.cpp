@@ -211,6 +211,7 @@ DECLINLINE(uint16_t) virtioReadAvailDescIdx(PPDMDEVINS pDevIns, PVIRTIOCORE pVir
                          &uDescIdx, sizeof(uDescIdx));
     return uDescIdx;
 }
+#endif
 
 DECLINLINE(uint16_t) virtioReadAvailUsedEvent(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, PVIRTQUEUE pVirtq)
 {
@@ -222,16 +223,19 @@ DECLINLINE(uint16_t) virtioReadAvailUsedEvent(PPDMDEVINS pDevIns, PVIRTIOCORE pV
                          &uUsedEventIdx, sizeof(uUsedEventIdx));
     return uUsedEventIdx;
 }
-#endif
 
 DECLINLINE(uint16_t) virtioReadAvailRingIdx(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, PVIRTQUEUE pVirtq)
 {
     uint16_t uIdx = 0;
     AssertMsg(pVirtio->fLegacyDriver || IS_DRIVER_OK(pVirtio), ("Called with guest driver not ready\n"));
-    virtioCoreGCPhysRead(pVirtio, pDevIns,
-                         pVirtq->GCPhysVirtqAvail + RT_UOFFSETOF(VIRTQ_AVAIL_T, uIdx),
-                         &uIdx, sizeof(uIdx));
-    return uIdx;
+    int rc = virtioCoreGCPhysRead(pVirtio, pDevIns,
+                                  pVirtq->GCPhysVirtqAvail + RT_UOFFSETOF(VIRTQ_AVAIL_T, uIdx),
+                                  &uIdx, sizeof(uIdx));
+    if (RT_SUCCESS(rc))
+        return uIdx;
+    /* A VM reset disables bus mastering before the workers are stopped, and the reads return 0xff from then on.  Make the
+       queue look empty instead of processing buffers that don't exist. */
+    return pVirtq->uAvailIdxShadow;
 }
 
 DECLINLINE(uint16_t) virtioReadAvailRingFlags(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, PVIRTQUEUE pVirtq)
@@ -303,7 +307,7 @@ DECLINLINE(uint16_t) virtioReadUsedRingFlags(PPDMDEVINS pDevIns, PVIRTIOCORE pVi
     return fFlags;
 }
 
-DECLINLINE(void) virtioWriteUsedAvailEvent(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, PVIRTQUEUE pVirtq, uint32_t uAvailEventIdx)
+DECLINLINE(void) virtioWriteUsedAvailEvent(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, PVIRTQUEUE pVirtq, uint16_t uAvailEventIdx)
 {
     /** VirtIO 1.0 uAvailEventIdx (avail_event) immediately follows ring */
     AssertMsg(pVirtio->fLegacyDriver || IS_DRIVER_OK(pVirtio), ("Called with guest driver not ready\n"));
@@ -593,7 +597,7 @@ DECLHIDDEN(int) virtioCoreR3VirtqAttach(PVIRTIOCORE pVirtio, uint16_t uVirtq, co
     LogFunc(("Attaching %s to VirtIO core\n", pcszName));
     PVIRTQUEUE pVirtq = &pVirtio->aVirtqueues[uVirtq];
     pVirtq->uVirtq = uVirtq;
-    pVirtq->fUsedRingEvent = false;
+    pVirtq->fUsedIdxNotified = false;
     pVirtq->fAttached = true;
     RTStrCopy(pVirtq->szName, sizeof(pVirtq->szName), pcszName);
     return VINF_SUCCESS;
@@ -605,7 +609,7 @@ DECLHIDDEN(int) virtioCoreR3VirtqDetach(PVIRTIOCORE pVirtio, uint16_t uVirtqNbr)
     pVirtq->uVirtq          = 0;
     pVirtq->uAvailIdxShadow = 0;
     pVirtq->uUsedIdxShadow  = 0;
-    pVirtq->fUsedRingEvent  = false;
+    pVirtq->fUsedIdxNotified = false;
     pVirtq->fAttached       = false;
     memset(pVirtq->szName, 0, sizeof(pVirtq->szName));
     return VINF_SUCCESS;
@@ -930,6 +934,23 @@ DECLHIDDEN(void) virtioCoreVirtqEnableNotify(PVIRTIOCORE pVirtio, uint16_t uVirt
 
     if (IS_DRIVER_OK(pVirtio))
     {
+        /*
+         * With VIRTIO_F_EVENT_IDX the guest ignores the flag and notifies us when it adds the buffer with the avail_event
+         * index (VirtIO 1.0, section 2.4.8).  An index we have passed already disables the notifications, so there is
+         * nothing to do for that.  The caller must check the queue for new buffers after enabling them.
+         */
+        if (pVirtio->uDriverFeatures & VIRTIO_F_EVENT_IDX)
+        {
+            if (   fEnable
+                && (pVirtq->uEnable || pVirtio->fLegacyDriver)
+                && pVirtq->GCPhysVirtqUsed)
+            {
+                virtioWriteUsedAvailEvent(pVirtio->pDevInsR3, pVirtio, pVirtq, pVirtq->uAvailIdxShadow);
+                ASMMemoryFence();
+            }
+            return;
+        }
+
         uint16_t fFlags = virtioReadUsedRingFlags(pVirtio->pDevInsR3, pVirtio, pVirtq);
 
         if (fEnable)
@@ -939,6 +960,15 @@ DECLHIDDEN(void) virtioCoreVirtqEnableNotify(PVIRTIOCORE pVirtio, uint16_t uVirt
 
         virtioWriteUsedRingFlags(pVirtio->pDevInsR3, pVirtio, pVirtq, fFlags);
     }
+}
+
+/** API Function: See header file */
+DECLHIDDEN(bool) virtioCoreR3VirtqPrepareWait(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, uint16_t uVirtq)
+{
+    if (!(pVirtio->uDriverFeatures & VIRTIO_F_EVENT_IDX))
+        return true;
+    virtioCoreVirtqEnableNotify(pVirtio, uVirtq, true /* fEnable */);
+    return virtioCoreVirtqAvailBufCount(pDevIns, pVirtio, uVirtq) == 0;
 }
 
 /** API function: See Header file  */
@@ -1232,9 +1262,6 @@ DECLHIDDEN(int) virtioCoreR3VirtqAvailBufGet(PPDMDEVINS pDevIns, PVIRTIOCORE pVi
 
     uint16_t uHeadIdx = virtioReadAvailDescIdx(pDevIns, pVirtio, pVirtq, pVirtq->uAvailIdxShadow);
 
-    if (pVirtio->uDriverFeatures & VIRTIO_F_EVENT_IDX)
-        virtioWriteUsedAvailEvent(pDevIns,pVirtio, pVirtq, pVirtq->uAvailIdxShadow + 1);
-
 #ifdef VIRTIO_REL_INFO_DUMP
     virtioCoreTraceEvent(pVirtio, pVirtq, fRemove ? VIRTIO_CORE_EVENT_AVAIL_GET : VIRTIO_CORE_EVENT_AVAIL_PEEK, pVirtq->uAvailIdxShadow, uHeadIdx);
 #endif /* VIRTIO_REL_INFO_DUMP */
@@ -1299,11 +1326,6 @@ DECLHIDDEN(int) virtioCoreR3VirtqUsedBufPut(PPDMDEVINS pDevIns, PVIRTIOCORE pVir
 
         Assert(!(cbCopy >> 32));
     }
-
-    /* Flag if write-ahead crosses threshold where guest driver indicated it wants event notification */
-    if (pVirtio->uDriverFeatures & VIRTIO_F_EVENT_IDX)
-        if (pVirtq->uUsedIdxShadow == virtioReadAvailUsedEvent(pDevIns, pVirtio, pVirtq))
-            pVirtq->fUsedRingEvent = true;
 
     /*
      * Place used buffer's descriptor in used ring but don't update used ring's slot index.
@@ -1384,10 +1406,6 @@ DECLHIDDEN(int) virtioCoreR3VirtqUsedBufPut(PPDMDEVINS pDevIns, PVIRTIOCORE pVir
             RT_UNTRUSTED_NONVOLATILE_COPY_FENCE(); /* needed? */
             Assert(!(cbCopy >> 32));
         }
-        /* Flag if write-ahead crosses threshold where guest driver indicated it wants event notification */
-        if (pVirtio->uDriverFeatures & VIRTIO_F_EVENT_IDX)
-            if (pVirtq->uUsedIdxShadow == virtioReadAvailUsedEvent(pDevIns, pVirtio, pVirtq))
-                pVirtq->fUsedRingEvent = true;
         /*
          * Place used buffer's descriptor in used ring but don't update used ring's slot index.
          * That will be done with a subsequent client call to virtioCoreVirtqUsedRingSync()
@@ -1506,20 +1524,27 @@ static void virtioCoreNotifyGuestDriver(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio,
 
     if (pVirtio->uDriverFeatures & VIRTIO_F_EVENT_IDX)
     {
-        if (pVirtq->fUsedRingEvent)
+        /*
+         * The guest wants an interrupt when the used index moves past the used_event index (VirtIO 1.0, section 2.4.7.2).
+         * The new used index must be visible to the guest before used_event is read, or both sides could miss each other.
+         */
+        uint16_t const uUsedIdxNew = pVirtq->uUsedIdxShadow;
+        uint16_t const uUsedIdxOld = pVirtq->uUsedIdxNotified;
+        bool const     fOldValid   = pVirtq->fUsedIdxNotified;
+        pVirtq->uUsedIdxNotified = uUsedIdxNew;
+        pVirtq->fUsedIdxNotified = true;
+
+        ASMMemoryFence();
+        uint16_t const uUsedEventIdx = virtioReadAvailUsedEvent(pDevIns, pVirtio, pVirtq);
+        if (   !fOldValid
+            || (uint16_t)(uUsedIdxNew - uUsedEventIdx - 1) < (uint16_t)(uUsedIdxNew - uUsedIdxOld))
         {
-#ifdef IN_RING3
-            Log6Func(("...kicking guest %s, VIRTIO_F_EVENT_IDX set and threshold (%d) reached\n",
-                   pVirtq->szName, (uint16_t)virtioReadAvailUsedEvent(pDevIns, pVirtio, pVirtq)));
-#endif
+            Log6Func(("...kicking guest %s, VIRTIO_F_EVENT_IDX set and threshold (%d) reached\n", pVirtq->szName, uUsedEventIdx));
             virtioNudgeGuest(pDevIns, pVirtio, VIRTIO_ISR_VIRTQ_INTERRUPT, pVirtq->uMsixVector);
-            pVirtq->fUsedRingEvent = false;
             return;
         }
-#ifdef IN_RING3
         Log6Func(("...skip interrupt %s, VIRTIO_F_EVENT_IDX set but threshold (%d) not reached (%d)\n",
-                   pVirtq->szName,(uint16_t)virtioReadAvailUsedEvent(pDevIns, pVirtio, pVirtq), pVirtq->uUsedIdxShadow));
-#endif
+                  pVirtq->szName, uUsedEventIdx, uUsedIdxNew));
     }
     else
     {
@@ -1594,7 +1619,7 @@ static void virtioResetVirtq(PVIRTIOCORE pVirtio, uint16_t uVirtq)
     pVirtq->uQueueSize       = VIRTQ_SIZE;
     pVirtq->uEnable          = false;
     pVirtq->uNotifyOffset    = uVirtq;
-    pVirtq->fUsedRingEvent   = false;
+    pVirtq->fUsedIdxNotified = false;
     pVirtq->uAvailIdxShadow  = 0;
     pVirtq->uUsedIdxShadow   = 0;
     pVirtq->uMsixVector      = uVirtq + 2;
@@ -1983,7 +2008,8 @@ static DECLCALLBACK(VBOXSTRICTRC) virtioLegacyIOPortIn(PPDMDEVINS pDevIns, void 
 
     if (VIRTIO_DEV_CONFIG_MATCH_MEMBER(uDeviceFeatures, VIRTIO_LEGACY_PCI_COMMON_CFG_T, offPort))
     {
-        uint32_t val = pVirtio->uDeviceFeatures & UINT32_C(0xffffffff);
+        /* VIRTIO_F_EVENT_IDX is only offered to modern drivers. */
+        uint32_t val = pVirtio->uDeviceFeatures & UINT32_C(0xffffffff) & ~VIRTIO_F_EVENT_IDX;
         memcpy(pu32, &val, cb);
         VIRTIO_DEV_CONFIG_LOG_ACCESS(uDeviceFeatures,   VIRTIO_LEGACY_PCI_COMMON_CFG_T, offPort);
     }
@@ -2932,6 +2958,7 @@ DECLHIDDEN(int) virtioCoreR3ModernDeviceLoadExec(PVIRTIOCORE pVirtio, PCPDMDEVHL
         AssertRCReturn(rc, rc);
         rc = pHlp->pfnSSMGetU16(      pSSM, &pVirtq->uUsedIdxShadow);
         AssertRCReturn(rc, rc);
+        pVirtq->fUsedIdxNotified = false; /* Not saved. Interrupts the guest once more than necessary, at worst. */
         rc = pHlp->pfnSSMGetMem( pSSM, pVirtq->szName,  sizeof(pVirtq->szName));
         AssertRCReturn(rc, rc);
     }
@@ -3342,6 +3369,13 @@ DECLHIDDEN(int) virtioCoreR3Init(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, PVIRTI
         return PDMDEV_SET_ERROR(pDevIns, rc,
                                 N_("Configuration error: Failed to get the \"MmioBase\" value"));
 
+    /** @devcfgm{virtio, EventIdx, bool, true}
+     * Whether to offer VIRTIO_F_EVENT_IDX to the guest, which reduces the number of notifications in both directions. */
+    bool fEventIdx = true;
+    rc = pHlp->pfnCFGMQueryBoolDef(pDevIns->pCfg, "EventIdx", &fEventIdx, true);
+    if (RT_FAILURE(rc))
+        return PDMDEV_SET_ERROR(pDevIns, rc, N_("Configuration error: Failed to get the \"EventIdx\" value"));
+
 #if 0 /* Until pdmR3DvHlp_PCISetIrq() impl is fixed and Assert that limits vec to 0 is removed
        * VBox legacy MSI support has not been implemented yet
        */
@@ -3356,7 +3390,7 @@ DECLHIDDEN(int) virtioCoreR3Init(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, PVIRTI
      */
     pVirtio->uDeviceType     = pPciParams->uDeviceType;
     pVirtio->uDeviceFeatures = VIRTIO_F_VERSION_1
-                             | VIRTIO_DEV_INDEPENDENT_FEATURES_OFFERED
+                             | (VIRTIO_DEV_INDEPENDENT_FEATURES_OFFERED & ~(fEventIdx ? 0 : VIRTIO_F_EVENT_IDX))
                              | fDevSpecificFeatures;
 
     pVirtio->fLegacyDriver = pVirtio->fOfferLegacy = fOfferLegacy;

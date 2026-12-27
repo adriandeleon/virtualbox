@@ -1610,7 +1610,8 @@ static DECLCALLBACK(int) virtioScsiR3WorkerThread(PPDMDEVINS pDevIns, PPDMTHREAD
     while (pThread->enmState == PDMTHREADSTATE_RUNNING)
     {
         if (    !pWorkerR3->cRedoDescs
-             && IS_VIRTQ_EMPTY(pDevIns, &pThis->Virtio, uVirtqNbr))
+             && IS_VIRTQ_EMPTY(pDevIns, &pThis->Virtio, uVirtqNbr)
+             && virtioCoreR3VirtqPrepareWait(pDevIns, &pThis->Virtio, uVirtqNbr))
         {
             /* Atomic interlocks avoid missing alarm while going to sleep & notifier waking the awoken */
             ASMAtomicWriteBool(&pWorker->fSleeping, true);
@@ -2104,7 +2105,7 @@ static DECLCALLBACK(int) virtioScsiR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSS
      * Call the virtio core to let it load its state.
      */
     rc = virtioCoreR3ModernDeviceLoadExec(&pThis->Virtio, pDevIns->pHlpR3, pSSM,
-                                           uVersion, VIRTIOSCSI_SAVED_STATE_VERSION, pThis->virtioScsiConfig.uNumVirtqs);
+                                           uVersion, VIRTIOSCSI_SAVED_STATE_VERSION, VIRTIOSCSI_VIRTQ_CNT);
 
     /*
      * Nudge request queue workers
@@ -2306,7 +2307,11 @@ static DECLCALLBACK(bool) virtioScsiR3DeviceQuiesced(PPDMDEVINS pDevIns)
     virtioCoreR3VmStateChanged(&pThis->Virtio, pThisCC->enmQuiescingFor);
 
     pThis->fResetting = false;
-    pThisCC->fQuiescing = false;
+
+    /* The workers keep running until all devices and drivers have been suspended.  Don't let them submit new requests to
+       the suspended drivers, virtioScsiR3Resume() clears the flag. */
+    if (pThisCC->enmQuiescingFor == kvirtIoVmStateChangedReset)
+        pThisCC->fQuiescing = false;
 
     return true;
 }
@@ -2534,6 +2539,7 @@ static DECLCALLBACK(int) virtioScsiR3Construct(PPDMDEVINS pDevIns, int iInstance
     PDMDEV_VALIDATE_CONFIG_RETURN(pDevIns, "NumTargets"
                                            "|Bootable"
                                            "|MmioBase"
+                                           "|EventIdx"
                                            "|Irq", "");
 
     int rc = pHlp->pfnCFGMQueryU32Def(pCfg, "NumTargets", &pThis->cTargets, 1);

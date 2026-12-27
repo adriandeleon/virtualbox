@@ -128,6 +128,23 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Storage: Fixed restoring the saved state of a virtual machine
+          using the virtio-scsi controller, which could fail with Linux
+          guests</para>
+      </listitem>
+
+      <listitem>
+        <para>Storage: Fixed virtio-scsi requests being sent to suspended
+          disks when pausing or saving a virtual machine, and invalid
+          requests being processed while resetting it</para>
+      </listitem>
+
+      <listitem>
+        <para>virtio-net, virtio-scsi: Improved the performance by sending
+          fewer notifications between the guest and the host</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed copying a part of a buffer overwriting the rest of the
           destination buffer in guests using the VMSVGA graphics controller, and
           the copy is now done on the host GPU when possible</para>

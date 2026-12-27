@@ -249,7 +249,7 @@ static const VIRTIO_FEATURES_LIST s_aCoreFeatures[] =
     { VIRTIO_F_RING_INDIRECT_DESC,      "   RING_INDIRECT_DESC   Driver can use descriptors with VIRTQ_DESC_F_INDIRECT flag set\n" },
 };
 
-#define VIRTIO_DEV_INDEPENDENT_FEATURES_OFFERED ( 0 )            /**< TBD: Add VIRTIO_F_INDIRECT_DESC           */
+#define VIRTIO_DEV_INDEPENDENT_FEATURES_OFFERED ( VIRTIO_F_EVENT_IDX ) /**< TBD: Add VIRTIO_F_INDIRECT_DESC     */
 #define VIRTIO_DEV_INDEPENDENT_LEGACY_FEATURES_OFFERED ( 0 )     /**< Only offered to legacy drivers            */
 
 #define VIRTIO_ISR_VIRTQ_INTERRUPT           RT_BIT_32(0)        /**< Virtq interrupt bit of ISR register       */
@@ -431,8 +431,9 @@ typedef struct VIRTQUEUE
     uint16_t                    uUsedIdxShadow;                   /**< Consumer's position in used ring          */
     uint16_t                    uVirtq;                           /**< Index of this queue                       */
     char                        szName[32];                       /**< Dev-specific name of queue                */
-    bool                        fUsedRingEvent;                   /**< Flags if used idx to notify guest reached */
+    bool                        fUsedIdxNotified;                 /**< Set if uUsedIdxNotified is valid          */
     bool                        fAttached;                        /**< Flags if dev-specific client attached     */
+    uint16_t                    uUsedIdxNotified;                 /**< Used idx at the last interrupt decision   */
 } VIRTQUEUE, *PVIRTQUEUE;
 
 /**
@@ -735,6 +736,21 @@ DECLHIDDEN(bool) virtioCoreR3VirtqIsEnabled(PVIRTIOCORE pVirtio, uint16_t uVirtq
  * @param   fEnable     Selects notification mode (enabled or disabled)
  */
 DECLHIDDEN(void) virtioCoreVirtqEnableNotify(PVIRTIOCORE pVirtio, uint16_t uVirtqNbr, bool fEnable);
+
+/**
+ * Prepares for waiting for the guest to add buffers to an empty virtq.
+ *
+ * With VIRTIO_F_EVENT_IDX the guest only notifies the device about new buffers after it has been asked to. This asks for
+ * a notification and checks the queue again, as the guest might have added buffers in the meantime. Clients which don't
+ * control the notifications with virtioCoreVirtqEnableNotify() must call this before they wait.
+ *
+ * @param   pDevIns     The device instance.
+ * @param   pVirtio     Pointer to the shared virtio state.
+ * @param   uVirtqNbr   Virtq number
+ *
+ * @returns true if the queue is still empty and it is safe to wait, false if it must be processed first.
+ */
+DECLHIDDEN(bool) virtioCoreR3VirtqPrepareWait(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, uint16_t uVirtqNbr);
 
 /**
  * Notifies guest (via ISR or MSI-X) of device configuration change
