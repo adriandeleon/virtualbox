@@ -228,10 +228,14 @@ DECLINLINE(uint16_t) virtioReadAvailRingIdx(PPDMDEVINS pDevIns, PVIRTIOCORE pVir
 {
     uint16_t uIdx = 0;
     AssertMsg(pVirtio->fLegacyDriver || IS_DRIVER_OK(pVirtio), ("Called with guest driver not ready\n"));
-    virtioCoreGCPhysRead(pVirtio, pDevIns,
-                         pVirtq->GCPhysVirtqAvail + RT_UOFFSETOF(VIRTQ_AVAIL_T, uIdx),
-                         &uIdx, sizeof(uIdx));
-    return uIdx;
+    int rc = virtioCoreGCPhysRead(pVirtio, pDevIns,
+                                  pVirtq->GCPhysVirtqAvail + RT_UOFFSETOF(VIRTQ_AVAIL_T, uIdx),
+                                  &uIdx, sizeof(uIdx));
+    if (RT_SUCCESS(rc))
+        return uIdx;
+    /* A VM reset disables bus mastering before the workers are stopped, and the reads return 0xff from then on.  Make the
+       queue look empty instead of processing buffers that don't exist. */
+    return pVirtq->uAvailIdxShadow;
 }
 
 DECLINLINE(uint16_t) virtioReadAvailRingFlags(PPDMDEVINS pDevIns, PVIRTIOCORE pVirtio, PVIRTQUEUE pVirtq)
