@@ -1678,6 +1678,9 @@ typedef struct NVMEQUEUECOMP
 /** Pointer to the shared state of a completion queue. */
 typedef NVMEQUEUECOMP *PNVMEQUEUECOMP;
 
+/** NVMEQUEUECOMPR3::uPhaseTag value: The phase tag is not known yet. */
+#define NVME_COMP_QUEUE_PHASE_UNKNOWN   UINT16_MAX
+
 /**
  * NVMe completion queue ring-3 state.
  */
@@ -1687,6 +1690,11 @@ typedef struct NVMEQUEUECOMPR3
     RTLISTANCHORR3                  LstCompletionsWaiting;
     /** Fast mutex semaphore protecting the completion queue against concurrent access. */
     R3PTRTYPE(RTSEMFASTMUTEX)       hMtx;
+    /** The phase tag for the next completion entry (0 or NVME_CQ_ENTRY_PHASE_TAG), NVME_COMP_QUEUE_PHASE_UNKNOWN if it has
+     * to be determined from the entry in guest memory first.  Protected by NVMEQUEUECOMPR3::hMtx. */
+    uint16_t                        uPhaseTag;
+    /** Alignment. */
+    uint16_t                        au16Alignment0[3];
 } NVMEQUEUECOMPR3;
 /** Pointer to the ring-3 state of a completion queue. */
 typedef NVMEQUEUECOMPR3 *PNVMEQUEUECOMPR3;
@@ -3954,21 +3962,32 @@ static int nvmeR3CompQueueEntryPost(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pTh
     Assert(pQueueComp->u32IntrVec == 0 || nvmeIsMSIEnabled(pDevIns->apPciDevs[0]));
     AssertReturn(GCPhysCe != NVME_QUEUE_IS_FULL_RTGCPHYS, VERR_INTERNAL_ERROR);
 
-    /* Reading the completion entry is unfortunately necessary due to the phase tag inversion... */
-    nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCe, &Ce, sizeof(Ce), NVME_CMBSZ_CQS_BIT_IDX);
+    /*
+     * The phase tag is inverted with each pass through the queue.  Only read the old entry for the first one posted after the
+     * queue was created or restored, as accessing guest memory is expensive when several queues are busy.
+     */
+    PNVMEQUEUECOMPR3 pQueueCompR3 = &pThisCC->aQueuesComp[pQueueComp - &pThis->aQueuesComp[0]];
+    if (pQueueCompR3->uPhaseTag == NVME_COMP_QUEUE_PHASE_UNKNOWN)
+    {
+        RT_ZERO(Ce);
+        nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCe, &Ce, sizeof(Ce), NVME_CMBSZ_CQS_BIT_IDX);
+        pQueueCompR3->uPhaseTag = (Ce.u16StsPh & NVME_CQ_ENTRY_PHASE_TAG) ^ NVME_CQ_ENTRY_PHASE_TAG;
+    }
 
-    bool fPhaseTag = RT_BOOL(Ce.u16StsPh & NVME_CQ_ENTRY_PHASE_TAG);
     Ce.u32CmdSpecific = u32CmdSpecific;
+    Ce.u32Rsvd        = 0;
     Ce.u16SqHead      = (uint16_t)ASMAtomicReadU32(&pQueueSubm->Hdr.idxHead);
     Ce.u16SqId        = pQueueSubm->Hdr.u16Id;
     Ce.u16Cid         = u16Cid;
-    Ce.u16StsPh       = fPhaseTag ? 0 : NVME_CQ_ENTRY_PHASE_TAG;
+    Ce.u16StsPh       = pQueueCompR3->uPhaseTag;
     Ce.u16StsPh      |= fMore ? NVME_CQ_ENTRY_MORE : 0;
     Ce.u16StsPh      |= fDnr  ? NVME_CQ_ENTRY_DNR  : 0;
     Ce.u16StsPh      |= NVME_CQ_ENTRY_SCT_SET(u8Sct);
     Ce.u16StsPh      |= NVME_CQ_ENTRY_SC_SET(u8Sc);
 
     nvmeQueueProducerAdvance(&pQueueComp->Hdr);
+    if (pQueueComp->Hdr.idxTail == 0)
+        pQueueCompR3->uPhaseTag ^= NVME_CQ_ENTRY_PHASE_TAG;
 
     /* Write back. */
     int rc = nvmeR3PhysWrite(pDevIns, pThis, pThisCC, GCPhysCe, &Ce, sizeof(Ce), NVME_CMBSZ_CQS_BIT_IDX);
@@ -4852,6 +4871,7 @@ static int nvmeR3CmdAdminProcessCqCreate(PPDMDEVINS pDevIns, PNVME pThis, PNVMEC
     pIoQueueComp->u32IntrVec           = u32IntrVec;
     pIoQueueComp->cSubmQueuesRef       = 0;
     pIoQueueComp->fOverloaded          = false;
+    pIoQueueCompR3->uPhaseTag          = NVME_COMP_QUEUE_PHASE_UNKNOWN;
     RTListInit(&pIoQueueCompR3->LstCompletionsWaiting);
 
     ASMAtomicWriteU32((volatile uint32_t *)&pIoQueueComp->Hdr.enmState, NVMEQUEUESTATE_ALLOCATED);
@@ -6514,6 +6534,7 @@ static void nvmeR3CtrlReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC)
         pNvmeQueue->cSubmQueuesRef = 0;
         pNvmeQueue->cWaiters       = 0;
         pNvmeQueueR3->hMtx         = NIL_RTSEMFASTMUTEX;
+        pNvmeQueueR3->uPhaseTag    = NVME_COMP_QUEUE_PHASE_UNKNOWN;
     }
 
     /* The guest has to configure shadow doorbells again. */
@@ -6528,6 +6549,7 @@ static void nvmeR3CtrlReset(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC)
 
     pThis->aQueuesComp[NVME_ADM_QUEUE_ID].Hdr.idxHead = 0;
     pThis->aQueuesComp[NVME_ADM_QUEUE_ID].Hdr.idxTail = 0;
+    pThisCC->aQueuesComp[NVME_ADM_QUEUE_ID].uPhaseTag = NVME_COMP_QUEUE_PHASE_UNKNOWN;
 
     ASMAtomicCmpXchgSize(&pThis->enmState, NVMESTATE_INIT, NVMESTATE_RESETTING, fRcXchg);
     Assert(fRcXchg || pThis->enmState == NVMESTATE_INIT);
@@ -7247,6 +7269,8 @@ static DECLCALLBACK(int) nvmeR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uin
             AssertLogRelMsgReturn(pQueueComp->cWaiters <= pThis->cCompQueuesWaitersMax,
                                   ("%u, max %u\n", pQueueComp->cWaiters, pThis->cCompQueuesWaitersMax),
                                   VERR_INTERNAL_ERROR_4);
+
+            pQueueCompR3->uPhaseTag = NVME_COMP_QUEUE_PHASE_UNKNOWN; /* Can be determined from the guest memory. */
 
             /** @todo Clear all previous waiting completions. */
             RTListInit(&pQueueCompR3->LstCompletionsWaiting);
