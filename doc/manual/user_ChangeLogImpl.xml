@@ -128,6 +128,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Storage: Fixed virtio-scsi requests being sent to suspended
+          disks when pausing or saving a virtual machine, and invalid
+          requests being processed while resetting it</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed copying a part of a buffer overwriting the rest of the
           destination buffer in guests using the VMSVGA graphics controller, and
           the copy is now done on the host GPU when possible</para>

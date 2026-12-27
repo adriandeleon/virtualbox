@@ -2306,7 +2306,11 @@ static DECLCALLBACK(bool) virtioScsiR3DeviceQuiesced(PPDMDEVINS pDevIns)
     virtioCoreR3VmStateChanged(&pThis->Virtio, pThisCC->enmQuiescingFor);
 
     pThis->fResetting = false;
-    pThisCC->fQuiescing = false;
+
+    /* The workers keep running until all devices and drivers have been suspended.  Don't let them submit new requests to
+       the suspended drivers, virtioScsiR3Resume() clears the flag. */
+    if (pThisCC->enmQuiescingFor == kvirtIoVmStateChangedReset)
+        pThisCC->fQuiescing = false;
 
     return true;
 }
