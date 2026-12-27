@@ -116,6 +116,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>NVMe: Fixed possible corruption of the data being written to a
+          virtual disk while the virtual machine is reset</para>
+      </listitem>
+
+      <listitem>
         <para>NVMe: Added support for shadow doorbells, which reduce the CPU load
           and improve the write performance under heavy load in guests using them,
           for example Linux with an ICH9 chipset</para>
