@@ -2848,8 +2848,7 @@ static int virtioNetR3TransmitPkts(PPDMDEVINS pDevIns, PVIRTIONET pThis, PVIRTIO
     virtioNetR3SetWriteLed(pThisCC, true);
 
     /* Disable notifications until all available descriptors have been processed */
-    if (!(pVirtio->uDriverFeatures & VIRTIO_F_EVENT_IDX))
-        virtioCoreVirtqEnableNotify(&pThis->Virtio, pTxVirtq->uIdx, false /* fEnable */);
+    virtioCoreVirtqEnableNotify(&pThis->Virtio, pTxVirtq->uIdx, false /* fEnable */);
 
     int rc;
     VIRTQBUF_T VirtqBuf;
@@ -2980,8 +2979,7 @@ static int virtioNetR3TransmitPkts(PPDMDEVINS pDevIns, PVIRTIONET pThis, PVIRTIO
          * after we have checked it on being empty, but before we re-enabled
          * notifications.
          */
-        if (!(pVirtio->uDriverFeatures & VIRTIO_F_EVENT_IDX)
-            && IS_VIRTQ_EMPTY(pDevIns, &pThis->Virtio, pTxVirtq->uIdx))
+        if (IS_VIRTQ_EMPTY(pDevIns, &pThis->Virtio, pTxVirtq->uIdx))
             virtioCoreVirtqEnableNotify(&pThis->Virtio, pTxVirtq->uIdx, true /* fEnable */);
     }
 #ifdef VIRTIO_REL_INFO_DUMP
@@ -3264,7 +3262,9 @@ static DECLCALLBACK(int) virtioNetR3WorkerThread(PPDMDEVINS pDevIns, PPDMTHREAD 
     while (   pThread->enmState != PDMTHREADSTATE_TERMINATING
            && pThread->enmState != PDMTHREADSTATE_TERMINATED)
     {
-        if (IS_VIRTQ_EMPTY(pDevIns, &pThis->Virtio,  pVirtq->uIdx))
+        /* Tx notifications are controlled by virtioNetR3TransmitPkts. */
+        if (   IS_VIRTQ_EMPTY(pDevIns, &pThis->Virtio,  pVirtq->uIdx)
+            && (!pVirtq->fCtlVirtq || virtioCoreR3VirtqPrepareWait(pDevIns, &pThis->Virtio, pVirtq->uIdx)))
         {
             /*  Precisely coordinated atomic interlocks avoid a race condition that results in hung thread
              *  wherein a sloppily coordinated wake-up notification during a transition into or out
@@ -3643,6 +3643,7 @@ static DECLCALLBACK(int) virtioNetR3Construct(PPDMDEVINS pDevIns, int iInstance,
                                            "|StatNo"
                                            "|Legacy"
                                            "|MmioBase"
+                                           "|EventIdx"
                                            "|Irq", "");
 
     /* Get config params */

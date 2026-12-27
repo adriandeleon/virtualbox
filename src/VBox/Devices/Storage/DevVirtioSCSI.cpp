@@ -1610,7 +1610,8 @@ static DECLCALLBACK(int) virtioScsiR3WorkerThread(PPDMDEVINS pDevIns, PPDMTHREAD
     while (pThread->enmState == PDMTHREADSTATE_RUNNING)
     {
         if (    !pWorkerR3->cRedoDescs
-             && IS_VIRTQ_EMPTY(pDevIns, &pThis->Virtio, uVirtqNbr))
+             && IS_VIRTQ_EMPTY(pDevIns, &pThis->Virtio, uVirtqNbr)
+             && virtioCoreR3VirtqPrepareWait(pDevIns, &pThis->Virtio, uVirtqNbr))
         {
             /* Atomic interlocks avoid missing alarm while going to sleep & notifier waking the awoken */
             ASMAtomicWriteBool(&pWorker->fSleeping, true);
@@ -2538,6 +2539,7 @@ static DECLCALLBACK(int) virtioScsiR3Construct(PPDMDEVINS pDevIns, int iInstance
     PDMDEV_VALIDATE_CONFIG_RETURN(pDevIns, "NumTargets"
                                            "|Bootable"
                                            "|MmioBase"
+                                           "|EventIdx"
                                            "|Irq", "");
 
     int rc = pHlp->pfnCFGMQueryU32Def(pCfg, "NumTargets", &pThis->cTargets, 1);
