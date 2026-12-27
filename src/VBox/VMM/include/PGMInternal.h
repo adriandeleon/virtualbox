@@ -1798,6 +1798,48 @@ typedef PGMPAGER3MAPTLB *PPGMPAGER3MAPTLB;
 /** @} */
 
 
+#ifndef VBOX_WITH_ONLY_PGM_NEM_MODE
+/** @name Ring-3 TLB for reading guest RAM without owning the PGM lock.
+ *
+ * This is used by any ring-3 thread, see pgmR3PhysReadLockless.  Only plain,
+ * allocated RAM pages are entered.  Entries are modified while owning the PGM
+ * lock, in ring-3 as well as in ring-0.
+ *
+ * @{
+ */
+
+/**
+ * Lockless read TLB entry.
+ */
+typedef struct PGMPHYSREADTLBE
+{
+    /** Sequence number, odd while the entry is being modified.  A reader must
+     * discard what it has read if this has changed in the meantime.  */
+    uint64_t volatile                               uSeqNo;
+    /** Address of the page, NIL_RTGCPHYS if the entry is invalid. */
+    RTGCPHYS volatile                               GCPhys;
+    /** The guest page. */
+    R3PTRTYPE(PGMPAGE volatile * volatile)          pPage;
+    /** The ring-3 mapping of the page. */
+    R3PTRTYPE(uint8_t const * volatile)             pbPage;
+} PGMPHYSREADTLBE;
+AssertCompileSize(PGMPHYSREADTLBE, 32);
+/** Pointer to a lockless read TLB entry. */
+typedef PGMPHYSREADTLBE *PPGMPHYSREADTLBE;
+
+/** The number of entries in the lockless read TLB, must be a power of two. */
+#define PGM_PHYSREADTLB_ENTRIES         256
+/**
+ * Calculates the index of the lockless read TLB entry for the given address.
+ * @returns TLB index.
+ * @param   a_GCPhys    The guest physical address.
+ */
+#define PGM_PHYSREADTLB_IDX(a_GCPhys)   ( ((a_GCPhys) >> GUEST_PAGE_SHIFT) & (PGM_PHYSREADTLB_ENTRIES - 1) )
+
+/** @} */
+#endif /* !VBOX_WITH_ONLY_PGM_NEM_MODE */
+
+
 /** @name Ring-0 page mapping TLB
  * @{  */
 /**
@@ -3209,6 +3251,15 @@ typedef struct PGM
     PGMPAGER3MAPTLB                 PhysTlbR3;
     /** The page mapping TLB for ring-0. */
     PGMPAGER0MAPTLB                 PhysTlbR0;
+#ifndef VBOX_WITH_ONLY_PGM_NEM_MODE
+    /** The TLB for reading guest RAM without owning the lock (ring-3 only). */
+    PGMPHYSREADTLBE                 aPhysReadTlb[PGM_PHYSREADTLB_ENTRIES];
+    /** @cfgm{/PGM/LocklessReads, bool, true}
+     * Whether aPhysReadTlb is used. */
+    bool                            fLocklessReads;
+    /** Padding. */
+    bool                            afPadding5[31];
+#endif
 
     /** The number of handy pages. */
     uint32_t                        cHandyPages;
@@ -3349,6 +3400,7 @@ AssertCompileMemberAlignment(PGM, PhysTlbR3, 32);
 AssertCompileMemberAlignment(PGM, PhysTlbR0, 32);
 # ifndef VBOX_WITH_ONLY_PGM_NEM_MODE
 AssertCompileMemberAlignment(PGM, ChunkR3Map, 16);
+AssertCompileMemberAlignment(PGM, aPhysReadTlb, 32);
 AssertCompileMemberAlignment(PGM, HCPhysZeroPg, 8);
 # endif
 AssertCompileMemberAlignment(PGM, aHandyPages, 8);
@@ -4004,6 +4056,10 @@ DECLHIDDEN(void)            pgmR3PhysChunkInvalidateTLB(PVM pVM, bool fInRendezv
 void            pgmPhysInvalidRamRangeTlbs(PVMCC pVM);
 void            pgmPhysInvalidatePageMapTLB(PVMCC pVM, bool fInRendezvous);
 void            pgmPhysInvalidatePageMapTLBEntry(PVMCC pVM, RTGCPHYS GCPhys);
+#if defined(IN_RING3) && !defined(VBOX_WITH_ONLY_PGM_NEM_MODE)
+void            pgmR3PhysReadTlbLoad(PVM pVM, PPGMPAGE pPage, RTGCPHYS GCPhys, void const *pvSrc);
+bool            pgmR3PhysReadLockless(PVM pVM, RTGCPHYS GCPhys, void *pvBuf, size_t cbRead);
+#endif
 DECLHIDDEN(PPGMRAMRANGE)    pgmPhysGetRangeSlow(PVMCC pVM, RTGCPHYS GCPhys);
 DECLHIDDEN(PPGMRAMRANGE)    pgmPhysGetRangeAtOrAboveSlow(PVMCC pVM, RTGCPHYS GCPhys);
 DECLHIDDEN(PPGMPAGE)        pgmPhysGetPageSlow(PVMCC pVM, RTGCPHYS GCPhys);

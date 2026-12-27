@@ -101,6 +101,9 @@ VMMR0DECL(int) PGMR0SharedModuleCheck(PVMCC pVM, PGVM pGVM, VMCPUID idCpu, PGMMS
                     PageDesc.HCPhys = PGM_PAGE_GET_HCPHYS(pPage);
                     PageDesc.GCPhys = Walk.GCPhys;
 
+                    /* The page may be freed by GMM, so make sure that nobody reads it without owning the lock. */
+                    pgmPhysInvalidatePageMapTLBEntry(pVM, PageDesc.GCPhys);
+
                     rc = GMMR0SharedModuleCheckPage(pGVM, pModule, idxRegion, idxPage, &PageDesc);
                     if (RT_FAILURE(rc))
                         break;

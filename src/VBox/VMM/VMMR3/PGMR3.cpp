@@ -911,6 +911,16 @@ VMMR3DECL(int) PGMR3Init(PVM pVM)
     AssertLogRelRCReturn(rc, rc);
     for (uint32_t i = 0; i < RT_ELEMENTS(pVM->pgm.s.ChunkR3Map.Tlb.aEntries); i++)
         pVM->pgm.s.ChunkR3Map.Tlb.aEntries[i].idChunk = NIL_GMM_CHUNKID;
+
+    for (uint32_t i = 0; i < RT_ELEMENTS(pVM->pgm.s.aPhysReadTlb); i++)
+        pVM->pgm.s.aPhysReadTlb[i].GCPhys = NIL_RTGCPHYS;
+    /** @cfgm{/PGM/LocklessReads, boolean, true}
+     * Whether ring-3 may read guest RAM without taking the PGM lock.  Never done
+     * when chunks may be unmapped or when using the simplified memory mode. */
+    rc = CFGMR3QueryBoolDef(pCfgPGM, "LocklessReads", &pVM->pgm.s.fLocklessReads, true);
+    AssertLogRelRCReturn(rc, rc);
+    if (pVM->pgm.s.ChunkR3Map.cMax != UINT32_MAX || PGM_IS_IN_NEM_MODE(pVM))
+        pVM->pgm.s.fLocklessReads = false;
 #endif
 
     /*
