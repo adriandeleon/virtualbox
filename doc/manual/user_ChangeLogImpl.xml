@@ -153,6 +153,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>VMM: Improved the performance of virtual NVMe disks under heavy load
+          by reading guest memory without waiting for other threads</para>
+      </listitem>
+
+      <listitem>
         <para>Storage: Fixed restoring the saved state of a virtual machine
           using the virtio-scsi controller, which could fail with Linux
           guests</para>

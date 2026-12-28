@@ -133,6 +133,11 @@ VMMR3DECL(int) PGMR3PhysReadExternal(PVM pVM, RTGCPHYS GCPhys, void *pvBuf, size
     AssertMsgReturn(cbRead > 0, ("don't even think about reading zero bytes!\n"), VINF_SUCCESS);
     LogFlow(("PGMR3PhysReadExternal: %RGp %d\n", GCPhys, cbRead));
 
+#ifndef VBOX_WITH_ONLY_PGM_NEM_MODE
+    if (pgmR3PhysReadLockless(pVM, GCPhys, pvBuf, cbRead))
+        return VINF_SUCCESS;
+#endif
+
     PGM_LOCK_VOID(pVM);
 
     /*
@@ -179,6 +184,9 @@ VMMR3DECL(int) PGMR3PhysReadExternal(PVM pVM, RTGCPHYS GCPhys, void *pvBuf, size
                 int rc = pgmPhysGCPhys2CCPtrInternalReadOnly(pVM, pPage, pRam->GCPhys + off, &pvSrc, &PgMpLck);
                 if (RT_SUCCESS(rc))
                 {
+#ifndef VBOX_WITH_ONLY_PGM_NEM_MODE
+                    pgmR3PhysReadTlbLoad(pVM, pPage, pRam->GCPhys + off, pvSrc);
+#endif
                     pgmPhysMemCopyWrapper<true>(pvBuf, pvSrc, cb);
                     pgmPhysReleaseInternalPageMappingLock(pVM, &PgMpLck);
                 }

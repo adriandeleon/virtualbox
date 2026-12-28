@@ -2109,6 +2109,121 @@ VMM_INT_DECL(int) PGMPhysGCPhys2HCPhys(PVMCC pVM, RTGCPHYS GCPhys, PRTHCPHYS pHC
 }
 
 
+#ifndef VBOX_WITH_ONLY_PGM_NEM_MODE
+
+/**
+ * Invalidates an entry in the lockless read TLB.
+ *
+ * Any reader which is using the entry will notice and discard what it has read.
+ *
+ * @param   pTlbe       The entry.
+ *
+ * @note    The caller owns the PGM lock and must do this before the page is
+ *          given back to GMM.
+ */
+DECLINLINE(void) pgmPhysReadTlbInvalidateEntry(PPGMPHYSREADTLBE pTlbe)
+{
+    /* The other members don't change, so there is no need for an odd sequence number. */
+    ASMAtomicUoWriteU64(&pTlbe->GCPhys, NIL_RTGCPHYS);
+    ASMAtomicAddU64(&pTlbe->uSeqNo, 2); /* Full memory barrier. */
+}
+
+# ifdef IN_RING3
+
+/**
+ * Enters a page which was just read into the lockless read TLB, if suitable.
+ *
+ * @param   pVM         The cross context VM structure.
+ * @param   pPage       The page.
+ * @param   GCPhys      The guest physical address that was read.
+ * @param   pvSrc       The ring-3 mapping of @a GCPhys.
+ */
+void pgmR3PhysReadTlbLoad(PVM pVM, PPGMPAGE pPage, RTGCPHYS GCPhys, void const *pvSrc)
+{
+    PGM_LOCK_ASSERT_OWNER(pVM);
+
+    /*
+     * Only plain RAM with its own page.  The zero page, shared pages, ROM, MMIO2
+     * and so on are left to the locked code.
+     */
+    if (   !pVM->pgm.s.fLocklessReads
+        || PGM_PAGE_GET_TYPE(pPage) != PGMPAGETYPE_RAM
+        || (   PGM_PAGE_GET_STATE(pPage) != PGM_PAGE_STATE_ALLOCATED
+            && PGM_PAGE_GET_STATE(pPage) != PGM_PAGE_STATE_WRITE_MONITORED))
+        return;
+
+    PPGMPHYSREADTLBE const pTlbe      = &pVM->pgm.s.aPhysReadTlb[PGM_PHYSREADTLB_IDX(GCPhys)];
+    RTGCPHYS const         GCPhysPage = GCPhys & ~(RTGCPHYS)GUEST_PAGE_OFFSET_MASK;
+    if (pTlbe->GCPhys != GCPhysPage)
+    {
+        ASMAtomicIncU64(&pTlbe->uSeqNo); /* Odd; full memory barrier. */
+        pTlbe->GCPhys = GCPhysPage;
+        pTlbe->pPage  = pPage;
+        pTlbe->pbPage = (uint8_t const *)((uintptr_t)pvSrc & ~(uintptr_t)GUEST_PAGE_OFFSET_MASK);
+        ASMAtomicIncU64(&pTlbe->uSeqNo); /* Even; full memory barrier. */
+    }
+}
+
+
+/**
+ * Tries to read guest RAM without taking the PGM lock.
+ *
+ * The page may be freed or replaced at any time while we're reading it, and may
+ * even be given to a different VM.  That is harmless in itself, because GMM
+ * leaves chunks mapped for as long as the VM exists (fLocklessReads is false if
+ * chunks may be unmapped).  What we have read must not be used then, though.  The
+ * TLB entry is always invalidated before a page is given back, so when the entry
+ * is unchanged after reading, the page was ours the whole time and the result is
+ * the same as if we had owned the lock.
+ *
+ * Handlers can be registered without the TLB being flushed, so their state is
+ * checked each time.
+ *
+ * @returns true if read, false if the caller has to take the lock and do the read
+ *          the regular way.  The buffer content is undefined in the latter case.
+ * @param   pVM         The cross context VM structure.
+ * @param   GCPhys      The guest physical address to read from.
+ * @param   pvBuf       Where to store the data.  Not accessible to the guest.
+ * @param   cbRead      How much to read.
+ *
+ * @thread  Any.
+ */
+bool pgmR3PhysReadLockless(PVM pVM, RTGCPHYS GCPhys, void *pvBuf, size_t cbRead)
+{
+    size_t const offPage = (size_t)(GCPhys & GUEST_PAGE_OFFSET_MASK);
+    if (cbRead > GUEST_PAGE_SIZE - offPage)
+        return false;
+
+    PPGMPHYSREADTLBE const pTlbe  = &pVM->pgm.s.aPhysReadTlb[PGM_PHYSREADTLB_IDX(GCPhys)];
+    uint64_t const         uSeqNo = ASMAtomicUoReadU64(&pTlbe->uSeqNo);
+    ASMReadFence();
+    RTGCPHYS const          GCPhysPage = pTlbe->GCPhys;
+    PGMPAGE volatile * const pPage     = pTlbe->pPage;
+    uint8_t const * const   pbPage     = pTlbe->pbPage;
+    ASMReadFence();
+    if (   (uSeqNo & 1)
+        || GCPhysPage != GCPhys - offPage
+        || ASMAtomicUoReadU64(&pTlbe->uSeqNo) != uSeqNo)
+        return false;
+
+    PGMPAGE PageCopy;
+    PageCopy.au64[0] = ASMAtomicUoReadU64(&pPage->au64[0]);
+    PageCopy.au64[1] = 0; /* not used */
+    if (   PGM_PAGE_GET_TYPE_NA(&PageCopy) != PGMPAGETYPE_RAM
+        || PGM_PAGE_HAS_ACTIVE_ALL_HANDLERS(&PageCopy))
+        return false;
+
+    ASMCompilerBarrier(); /* ASMReadFence isn't one. */
+    pgmPhysMemCopyWrapper<true>(pvBuf, pbPage + offPage, cbRead);
+    ASMCompilerBarrier();
+
+    ASMReadFence();
+    return ASMAtomicUoReadU64(&pTlbe->uSeqNo) == uSeqNo;
+}
+
+# endif /* IN_RING3 */
+#endif /* !VBOX_WITH_ONLY_PGM_NEM_MODE */
+
 /**
  * Invalidates all page mapping TLBs.
  *
@@ -2135,6 +2250,12 @@ void pgmPhysInvalidatePageMapTLB(PVMCC pVM, bool fInRendezvous)
         pVM->pgm.s.PhysTlbR3.aEntries[i].pMap = 0;
         pVM->pgm.s.PhysTlbR3.aEntries[i].pv = 0;
     }
+
+#ifndef VBOX_WITH_ONLY_PGM_NEM_MODE
+    for (unsigned i = 0; i < RT_ELEMENTS(pVM->pgm.s.aPhysReadTlb); i++)
+        if (pVM->pgm.s.aPhysReadTlb[i].GCPhys != NIL_RTGCPHYS)
+            pgmPhysReadTlbInvalidateEntry(&pVM->pgm.s.aPhysReadTlb[i]);
+#endif
 
     /* For the per VCPU lockless TLBs, we only invalid the GCPhys members so that
        anyone concurrently using the entry can safely continue to do so while any
@@ -2181,6 +2302,12 @@ void pgmPhysInvalidatePageMapTLBEntry(PVMCC pVM, RTGCPHYS GCPhys)
     pVM->pgm.s.PhysTlbR3.aEntries[idx].pPage = 0;
     pVM->pgm.s.PhysTlbR3.aEntries[idx].pMap = 0;
     pVM->pgm.s.PhysTlbR3.aEntries[idx].pv = 0;
+
+#ifndef VBOX_WITH_ONLY_PGM_NEM_MODE
+    PPGMPHYSREADTLBE const pReadTlbe = &pVM->pgm.s.aPhysReadTlb[PGM_PHYSREADTLB_IDX(GCPhys)];
+    if (pReadTlbe->GCPhys == (GCPhys & ~(RTGCPHYS)GUEST_PAGE_OFFSET_MASK))
+        pgmPhysReadTlbInvalidateEntry(pReadTlbe);
+#endif
 
     /* For the per VCPU lockless TLBs, we only invalid the GCPhys member so that
        anyone concurrently using the entry can safely continue to do so while any
@@ -4186,6 +4313,11 @@ VMMDECL(VBOXSTRICTRC) PGMPhysRead(PVMCC pVM, RTGCPHYS GCPhys, void *pvBuf, size_
     STAM_COUNTER_INC(&pVM->pgm.s.Stats.CTX_MID_Z(Stat,PhysRead));
     STAM_COUNTER_ADD(&pVM->pgm.s.Stats.CTX_MID_Z(Stat,PhysReadBytes), cbRead);
 
+#if defined(IN_RING3) && !defined(VBOX_WITH_ONLY_PGM_NEM_MODE)
+    if (pgmR3PhysReadLockless(pVM, GCPhys, pvBuf, cbRead))
+        return VINF_SUCCESS;
+#endif
+
     PGM_LOCK_VOID(pVM);
 
     /*
@@ -4225,6 +4357,9 @@ VMMDECL(VBOXSTRICTRC) PGMPhysRead(PVMCC pVM, RTGCPHYS GCPhys, void *pvBuf, size_
                     int rc = pgmPhysGCPhys2CCPtrInternalReadOnly(pVM, pPage, pRam->GCPhys + off, &pvSrc, &PgMpLck);
                     if (RT_SUCCESS(rc))
                     {
+#if defined(IN_RING3) && !defined(VBOX_WITH_ONLY_PGM_NEM_MODE)
+                        pgmR3PhysReadTlbLoad(pVM, pPage, pRam->GCPhys + off, pvSrc);
+#endif
                         pgmPhysMemCopyWrapper<true>(pvBuf, pvSrc, cb);
                         pgmPhysReleaseInternalPageMappingLock(pVM, &PgMpLck);
                     }
