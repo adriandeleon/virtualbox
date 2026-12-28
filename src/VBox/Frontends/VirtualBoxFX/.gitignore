@@ -1,0 +1,4 @@
+/target/
+# Debug builds of VBoxSVC/VirtualBoxVM write logs and debugger scripts into the working directory.
+*.log
+*.VBoxDbg

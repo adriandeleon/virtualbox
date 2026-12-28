@@ -1,0 +1,268 @@
+/* VirtualBoxFX styles on top of the AtlantaFX theme; colours come from its looked-up -color-* tokens. */
+
+.vm-cell {
+    -fx-padding: 6 8 6 4;
+    -fx-spacing: 12;
+    -fx-alignment: center-left;
+}
+
+.state-dot {
+    -fx-min-width: 10;
+    -fx-min-height: 10;
+    -fx-max-width: 10;
+    -fx-max-height: 10;
+    -fx-background-radius: 5;
+    -fx-background-color: -color-fg-subtle;
+}
+.state-dot.running { -fx-background-color: -color-success-emphasis; }
+.state-dot.paused  { -fx-background-color: -color-warning-emphasis; }
+.state-dot.saved   { -fx-background-color: -color-accent-emphasis; }
+.state-dot.busy    { -fx-background-color: -color-accent-fg; }
+.state-dot.error   { -fx-background-color: -color-danger-emphasis; }
+
+.state-chip {
+    -fx-padding: 2 10;
+    -fx-background-radius: 10;
+    -fx-background-color: -color-neutral-muted;
+    -fx-text-fill: -color-fg-default;
+}
+.state-chip.running { -fx-background-color: -color-success-muted; -fx-text-fill: -color-success-fg; }
+.state-chip.paused  { -fx-background-color: -color-warning-muted; -fx-text-fill: -color-warning-fg; }
+.state-chip.saved   { -fx-background-color: -color-accent-muted;  -fx-text-fill: -color-accent-fg; }
+.state-chip.busy    { -fx-background-color: -color-accent-subtle; -fx-text-fill: -color-accent-fg; }
+.state-chip.error   { -fx-background-color: -color-danger-muted;  -fx-text-fill: -color-danger-fg; }
+
+.details-pane {
+    -fx-background-color: -color-bg-default;
+}
+
+.status-bar {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: -color-border-default transparent transparent transparent;
+}
+
+.group-cell {
+    -fx-padding: 6 8 6 2;
+    -fx-alignment: center-left;
+}
+
+.operations-pane {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: transparent transparent transparent -color-border-default;
+}
+.operations-pane .list-view {
+    -fx-background-color: transparent;
+    -fx-border-width: 0;
+}
+
+/* ---- Icons (Ikonli font icons follow the theme's colours) ---- */
+.ikonli-font-icon {
+    -fx-icon-size: 16px;
+    -fx-icon-color: -color-fg-default;
+}
+.tool-bar .button .ikonli-font-icon,
+.tool-bar .toggle-button .ikonli-font-icon,
+.tool-bar .split-menu-button > .label .ikonli-font-icon {
+    -fx-icon-size: 18px;
+}
+.button.flat.accent .ikonli-font-icon  { -fx-icon-color: -color-accent-fg; }
+.button.flat.success .ikonli-font-icon,
+.split-menu-button.success > .label .ikonli-font-icon { -fx-icon-color: -color-success-fg; }
+.button.flat.danger .ikonli-font-icon  { -fx-icon-color: -color-danger-fg; }
+.button:disabled .ikonli-font-icon,
+.split-menu-button:disabled .ikonli-font-icon { -fx-opacity: 0.45; }
+.toggle-button:selected .ikonli-font-icon { -fx-icon-color: -color-fg-emphasis; }
+
+.detail-key .ikonli-font-icon,
+.group-icon,
+.snapshot-icon {
+    -fx-icon-color: -color-fg-muted;
+    -fx-icon-size: 18px;
+}
+.group-icon { -fx-icon-color: -color-accent-fg; }
+.snapshot-icon.current { -fx-icon-color: -color-accent-fg; }
+.details-title .ikonli-font-icon { -fx-icon-color: -color-accent-fg; }
+.details-scroll, .details-scroll > .viewport { -fx-background-color: transparent; }
+.details-section { -fx-spacing: 6px; }
+.details-section-bar { -fx-border-color: transparent transparent -color-border-muted transparent; }
+.details-section-title { -fx-font-weight: bold; -fx-padding: 4px 8px 4px 0; }
+.details-rows { -fx-padding: 0 0 0 24px; }
+/* A number out of range; the theme gives a field in a spinner no border to colour. */
+.spinner > .text-field:danger { -fx-text-fill: -color-danger-fg; }
+/* A value that a click changes looks like the others until the mouse or the focus is on it. */
+.details-link { -fx-padding: 0; -fx-text-fill: -color-fg-default; -fx-underline: false; }
+.details-link:hover, .details-link:focus-visible { -fx-text-fill: -color-accent-fg; -fx-underline: true; }
+.window-bar {
+    -fx-padding: 6px;
+    -fx-border-color: -color-border-default;
+    -fx-border-radius: 4px;
+    -fx-background-color: -color-bg-subtle;
+    -fx-background-radius: 4px;
+}
+.window-bar .menu-button:left-out > .label { -fx-opacity: 0.55; }
+.window-bar .toggle-button { -fx-opacity: 0.55; }
+.window-bar .toggle-button:selected { -fx-opacity: 1; }
+.details-rows .danger { -fx-text-fill: -color-danger-fg; }
+.screen-preview {
+    -fx-background-color: black;
+    -fx-border-color: -color-border-default;
+}
+.screen-preview .label { -fx-text-fill: #b0b0b0; -fx-text-alignment: center; }
+.empty-state .ikonli-font-icon { -fx-icon-color: -color-fg-subtle; }
+
+.dialog-icon         { -fx-icon-size: 40px; }
+.dialog-icon.accent  { -fx-icon-color: -color-accent-fg; }
+.dialog-icon.danger  { -fx-icon-color: -color-danger-fg; }
+
+.op-icon            { -fx-icon-size: 20px; }
+.op-icon.running    { -fx-icon-color: -color-accent-fg; }
+.op-icon.succeeded  { -fx-icon-color: -color-success-fg; }
+.op-icon.failed     { -fx-icon-color: -color-danger-fg; }
+
+/* State dot as a badge on the OS icon in machine rows. */
+.state-dot.badge {
+    -fx-min-width: 12;
+    -fx-min-height: 12;
+    -fx-max-width: 12;
+    -fx-max-height: 12;
+    -fx-background-radius: 6;
+    -fx-border-color: -color-bg-default;
+    -fx-border-width: 2;
+    -fx-border-radius: 6;
+}
+
+/* ---- Menus: in the title bar (HeaderBar) or under a normal one ---- */
+.title-bar {
+    -fx-background-color: -color-bg-subtle;
+    -fx-border-color: transparent transparent -color-border-muted transparent;
+    -fx-min-height: 38px;
+}
+.title-bar .app-menu-bar {
+    -fx-background-color: transparent;
+    -fx-border-width: 0;
+    -fx-padding: 0 0 0 6px;
+}
+.title-bar-title {
+    -fx-text-fill: -color-fg-muted;
+    -fx-font-weight: bold;
+}
+.app-menu-bar .menu-item .ikonli-font-icon { -fx-icon-size: 16px; }
+
+/* ---- Settings dialog ---- */
+.settings-dialog .settings-sections .list-cell { -fx-padding: 7px 10px; }
+.settings-read-only {
+    -fx-padding: 8px 12px;
+    -fx-background-color: -color-warning-subtle;
+    -fx-text-fill: -color-warning-fg;
+}
+.settings-read-only .ikonli-font-icon { -fx-icon-color: -color-warning-fg; }
+/* A running or saved machine: some settings can change. */
+.settings-partial {
+    -fx-padding: 8px 12px;
+    -fx-background-color: -color-accent-subtle;
+    -fx-text-fill: -color-accent-fg;
+}
+.settings-partial .ikonli-font-icon { -fx-icon-color: -color-accent-fg; }
+.settings-problems { -fx-padding: 8px 20px 0 200px; }
+.settings-problems .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }
+.settings-toolbar { -fx-padding: 2px 4px; }
+
+/* ---- Tools window ---- */
+.tools-toolbar { -fx-padding: 8px 12px; }
+.tools-tabs > .tab-header-area { -fx-padding: 4px 8px 0 8px; }
+.tools-status {
+    -fx-padding: 6px 12px;
+    -fx-border-color: -color-border-muted transparent transparent transparent;
+}
+.tools-value, .tools-value:focused {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-padding: 0;
+}
+.tools-problem .ikonli-font-icon { -fx-icon-color: -color-danger-fg; }
+
+/* Log viewer */
+/* The font comes from the View menu (LogViewer.applyOptions); unwrapped lines get a fixed height there. */
+.log-view .list-cell {
+    -fx-font-family: "monospace";
+    -fx-font-size: 12px;
+    -fx-padding: 1px 8px;
+}
+.log-view:wrap .list-cell { -fx-alignment: top-left; }
+.log-view .log-text { -fx-fill: -color-fg-default; }
+.log-view .list-cell:match { -fx-background-color: -color-warning-subtle; }
+.log-view .list-cell:match:selected { -fx-background-color: -color-accent-subtle; }
+.log-line-number {
+    -fx-text-fill: -color-fg-subtle;
+    -fx-min-width: 68px;
+    -fx-alignment: center-right;
+    -fx-cursor: hand;
+}
+.log-line-number .ikonli-font-icon { -fx-icon-color: -color-accent-fg; }
+
+/* Keys of the host key combination and terms of the log filter: click to remove. */
+.chip { -fx-padding: 4 8 4 10; -fx-background-radius: 12; -fx-border-radius: 12; }
+
+/* Preferences > Shortcuts. */
+.shortcuts-table .shortcut-keys:changed { -fx-font-weight: bold; }
+.shortcuts-table .shortcut-keys:clash   { -fx-text-fill: -color-danger-fg; }
+
+/* Drag and drop in the machine tree: into a group, or between rows. */
+.machine-tree .tree-cell:drop-into { -fx-background-color: -color-accent-subtle; }
+.machine-tree .tree-cell:drop-before {
+    -fx-border-color: -color-accent-emphasis transparent transparent transparent;
+    -fx-border-width: 2px 0 0 0;
+}
+.machine-tree .tree-cell:drop-after {
+    -fx-border-color: transparent transparent -color-accent-emphasis transparent;
+    -fx-border-width: 0 0 2px 0;
+}
+.machine-card {
+    -fx-padding: 10 14;
+    -fx-border-color: -color-border-muted;
+    -fx-border-radius: 6px;
+    -fx-background-radius: 6px;
+}
+.machine-card .hyperlink { -fx-padding: 0; }
+.drag-count {
+    -fx-padding: 6 12;
+    -fx-background-color: -color-accent-emphasis;
+    -fx-text-fill: -color-fg-emphasis;
+    -fx-background-radius: 6px;
+}
+
+/* VM activity. The colours stay apart with the usual kinds of colour blindness, in both themes; ladder() picks by the background. */
+.activity-pane {
+    -activity-0: ladder(-color-bg-default, #338ced 49%, #257de0 50%);
+    -activity-1: ladder(-color-bg-default, #e76624 49%, #f47230 50%);
+}
+.activity-card {
+    -fx-padding: 12 14;
+    -fx-border-color: -color-border-muted;
+    -fx-border-radius: 6px;
+}
+.activity-grid { -fx-stroke: -color-border-muted; }
+.activity-cursor { -fx-stroke: -color-fg-muted; }
+.activity-line {
+    -fx-stroke-width: 2px;
+    -fx-stroke-line-cap: round;
+    -fx-stroke-line-join: round;
+    -fx-fill: transparent;
+}
+.activity-line.series-0 { -fx-stroke: -activity-0; }
+.activity-line.series-1 { -fx-stroke: -activity-1; }
+.activity-area { -fx-stroke: transparent; -fx-opacity: 0.1; }
+.activity-area.series-0 { -fx-fill: -activity-0; }
+.activity-area.series-1 { -fx-fill: -activity-1; }
+.activity-key { -fx-min-width: 14; -fx-max-width: 14; -fx-min-height: 3; -fx-max-height: 3; -fx-background-radius: 1.5; }
+.activity-key.series-0, .activity-meter-part.series-0 { -fx-background-color: -activity-0; }
+.activity-key.series-1, .activity-meter-part.series-1 { -fx-background-color: -activity-1; }
+.activity-tip {
+    -fx-padding: 6 10;
+    -fx-background-color: -color-bg-overlay;
+    -fx-background-radius: 6px;
+    -fx-border-color: -color-border-default;
+    -fx-border-radius: 6px;
+}
+.activity-meter { -fx-min-height: 8; -fx-max-height: 8; -fx-background-color: -color-neutral-muted; -fx-background-radius: 4; }
+.activity-meter-part { -fx-background-radius: 4; }

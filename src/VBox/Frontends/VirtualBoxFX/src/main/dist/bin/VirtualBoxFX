@@ -1,0 +1,210 @@
+#!/bin/sh
+#
+# VirtualBoxFX launcher: runs the manager on the Java runtime of this package.
+#
+# VirtualBoxFX talks to VBoxSVC through the Java XPCOM bridge of a VirtualBox
+# built with VBOX_WITH_JXPCOM := 1 (vboxjxpcom.jar and libvboxjxpcom.so). The
+# bridge has to come from the VirtualBox whose VBoxSVC it talks to, so it is
+# not in this package. The VirtualBox folder is, of these, the first that has
+# the bridge:
+#   --vbox-home DIR, then $VBOXFX_VBOX_HOME,
+#   the build output this package was made from (@VBOX_BIN@),
+#   /usr/lib/virtualbox, /opt/VirtualBox.
+#
+# Arguments starting with -D or -X go to Java, e.g. -Dvboxfx.theme=dark;
+# $VBOXFX_JAVA_OPTIONS adds more Java options.
+#
+# --install-desktop-entry adds VirtualBoxFX to the desktop's application menu
+# for this user (a .desktop file in $XDG_DATA_HOME/applications that starts
+# this launcher, with --vbox-home if one is given); --remove-desktop-entry
+# takes it away again. With --file-types the entry also opens machines,
+# appliances and extension packs from the file manager. That is asked for
+# apart because such an entry comes before the one of an installed VirtualBox.
+#
+# Files to open: machines (.vbox), appliances (.ova, .ovf), extension packs
+# (.vbox-extpack) and installer images (.iso).
+#
+
+usage()
+{
+    echo "Usage: $0 [--vbox-home DIR] [-Dproperty=value ...] [FILE ...]"
+    echo "       $0 [--vbox-home DIR] --install-desktop-entry [--file-types]"
+    echo "       $0 --remove-desktop-entry"
+}
+
+# A .desktop file value. As an Exec argument ($2 = arg) it is put in double
+# quotes, inside which \ " ` and $ get a backslash; then, as in any value,
+# each backslash is doubled. (A % would be written %%, but GLib looks for the
+# program before it reads %%, so install refuses paths with a % instead.)
+desktop_value()
+{
+    if [ "$2" = arg ]; then
+        printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g')"
+    else
+        printf '%s' "$1" | sed -e 's/\\/\\\\/g'
+    fi
+}
+
+self=$(readlink -f "$0" 2>/dev/null || echo "$0")
+here=$(cd "$(dirname "$self")/.." && pwd) || exit 1
+
+vbox_home=${VBOXFX_VBOX_HOME:-}
+vbox_home_arg=
+desktop=
+file_types=
+# Goes through the arguments once, putting the Java ones and the files back at the end.
+count=$#
+while [ "$count" -gt 0 ]; do
+    arg=$1
+    shift
+    count=$((count - 1))
+    case "$arg" in
+        --vbox-home)
+            [ "$count" -gt 0 ] || { usage >&2; exit 2; }
+            vbox_home=$1
+            vbox_home_arg=$1
+            shift
+            count=$((count - 1))
+            ;;
+        --vbox-home=*)
+            vbox_home=${arg#--vbox-home=}
+            vbox_home_arg=$vbox_home
+            ;;
+        --install-desktop-entry)
+            desktop=install
+            ;;
+        --remove-desktop-entry)
+            desktop=remove
+            ;;
+        --file-types)
+            file_types=1
+            ;;
+        -D*|-X*)
+            set -- "$@" "$arg"
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -*)
+            echo "$0: unknown argument: $arg" >&2
+            usage >&2
+            exit 2
+            ;;
+        *)
+            set -- "$@" "$arg"
+            ;;
+    esac
+done
+if [ -n "$file_types" ] && [ "$desktop" != install ]; then
+    echo "$0: --file-types goes with --install-desktop-entry." >&2
+    exit 2
+fi
+
+entry=${XDG_DATA_HOME:-$HOME/.local/share}/applications/virtualboxfx.desktop
+# Both replace or remove only a file this launcher wrote.
+if [ -n "$desktop" ] && [ -e "$entry" ] && ! grep -q '^X-VirtualBoxFX=true$' "$entry"; then
+    echo "$0: $entry was not made by VirtualBoxFX; it is kept." >&2
+    exit 1
+fi
+if [ "$desktop" = remove ]; then
+    if [ ! -f "$entry" ]; then
+        echo "There is no $entry."
+        exit 0
+    fi
+    rm -f -- "$entry" || exit 1
+    echo "Removed $entry."
+    exit 0
+fi
+if [ "$desktop" = install ]; then
+    if [ -n "$vbox_home_arg" ]; then
+        vbox_home_arg=$(cd "$vbox_home_arg" && pwd) || exit 1
+    fi
+    case "$here$vbox_home_arg" in
+        *%*)
+            echo "$0: GNOME cannot start a program from a folder with % in its path; move the package." >&2
+            exit 1
+            ;;
+    esac
+    exec_line=$(desktop_value "$here/bin/VirtualBoxFX" arg)
+    if [ -n "$vbox_home_arg" ]; then
+        exec_line="$exec_line --vbox-home $(desktop_value "$vbox_home_arg" arg)"
+    fi
+    if [ -n "$file_types" ]; then
+        exec_line="$exec_line %F"
+    fi
+    mkdir -p "$(dirname "$entry")" || exit 1
+    {
+        echo "[Desktop Entry]"
+        echo "Type=Application"
+        echo "Name=VirtualBoxFX"
+        echo "GenericName=Virtual Machine Manager"
+        echo "Comment=Create and manage VirtualBox virtual machines"
+        printf 'Exec=%s\n' "$exec_line" # Not echo: dash's echo would take the backslashes.
+        printf 'Icon=%s\n' "$(desktop_value "$here/share/icons/virtualboxfx.svg")"
+        echo "Terminal=false"
+        echo "Categories=Emulator;System;"
+        if [ -n "$file_types" ]; then # As VirtualBox's own entry.
+            types=application/x-virtualbox
+            echo "MimeType=$types-vbox;$types-vbox-extpack;$types-ovf;$types-ova;"
+        fi
+        echo "StartupWMClass=org.vboxfx.VBoxFxApp" # JavaFX names the windows after the Application class.
+        echo "X-VirtualBoxFX=true"
+    } > "$entry" || exit 1
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q "$(dirname "$entry")"
+    fi
+    echo "Wrote $entry."
+    exit 0
+fi
+
+bridge=sdk/bindings/xpcom/java/vboxjxpcom.jar
+if [ -z "$vbox_home" ]; then
+    for dir in "@VBOX_BIN@" /usr/lib/virtualbox /opt/VirtualBox; do
+        if [ -f "$dir/$bridge" ]; then
+            vbox_home=$dir
+            break
+        fi
+    done
+fi
+if [ -z "$vbox_home" ] || [ ! -f "$vbox_home/$bridge" ] || [ ! -f "$vbox_home/libvboxjxpcom.so" ]; then
+    echo "$0: no Java XPCOM bridge found${vbox_home:+ in $vbox_home}." >&2
+    echo "VirtualBoxFX needs a VirtualBox built with VBOX_WITH_JXPCOM := 1, which has" >&2
+    echo "$bridge and libvboxjxpcom.so; name its folder with --vbox-home DIR." >&2
+    exit 1
+fi
+vbox_home=$(cd "$vbox_home" && pwd) || exit 1
+
+# Java's options go before the module and the files after it. sh has only this
+# one list, so it goes round twice: a copy to take the files from later, then
+# the options, the module, and the files.
+count=$#
+set -- "$@" "$@"
+left=$count
+while [ "$left" -gt 0 ]; do
+    arg=$1
+    shift
+    left=$((left - 1))
+    case "$arg" in
+        -*) set -- "$@" "$arg" ;;
+    esac
+done
+set -- "$@" --module-path "$here/lib/virtualboxfx.jar:$vbox_home/$bridge" --module org.vboxfx/org.vboxfx.Launcher
+left=$count
+while [ "$left" -gt 0 ]; do
+    arg=$1
+    shift
+    left=$((left - 1))
+    case "$arg" in
+        -*) ;;
+        *) set -- "$@" "$arg" ;;
+    esac
+done
+
+# shellcheck disable=SC2086 # VBOXFX_JAVA_OPTIONS holds several options.
+exec "$here/runtime/bin/java" \
+    --enable-native-access=javafx.graphics,vboxjxpcom,org.vboxfx \
+    "-Dvbox.home=$vbox_home" \
+    "-Djava.library.path=$vbox_home" \
+    $VBOXFX_JAVA_OPTIONS \
+    "$@"
