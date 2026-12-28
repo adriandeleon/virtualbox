@@ -137,6 +137,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>USB: Fixed possible hang when powering off or suspending a VM with
+          an emulated OHCI controller</para>
+      </listitem>
+
+      <listitem>
         <para>VMM: Fixed live snapshots and teleportation not finishing when guest
           memory is ballooned</para>
       </listitem>

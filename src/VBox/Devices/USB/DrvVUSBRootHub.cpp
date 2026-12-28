@@ -704,6 +704,19 @@ static void vusbRhR3FrameRateCalcNew(PVUSBROOTHUB pThis, bool fIdle)
 
 
 /**
+ * Marks the current frame as done and notifies PDM if it is waiting for that.
+ *
+ * @param   pThis     The roothub instance data.
+ */
+static void vusbRhR3FrameProcessingDone(PVUSBROOTHUB pThis)
+{
+    ASMAtomicXchgBool(&pThis->fFrameProcessing, false);
+    if (ASMAtomicReadBool(&pThis->fSuspended))
+        PDMDrvHlpAsyncNotificationCompleted(pThis->pDrvIns);
+}
+
+
+/**
  * The core frame processing routine keeping track of the elapsed time and calling into
  * the device emulation above us to do the work.
  *
@@ -724,6 +737,16 @@ DECLHIDDEN(uint64_t) vusbRhR3ProcessFrame(PVUSBROOTHUB pThis, bool fCallback)
 
     if (ASMAtomicXchgBool(&pThis->fFrameProcessing, true))
         return pThis->nsWait;
+
+    /*
+     * Don't touch the guest memory when the VM isn't running, see vusbRhR3SuspendOrPowerOff.
+     * This must be checked after setting fFrameProcessing.
+     */
+    if (ASMAtomicReadBool(&pThis->fSuspended))
+    {
+        vusbRhR3FrameProcessingDone(pThis);
+        return pThis->nsWait;
+    }
 
     if (   tsNanoStart > pThis->tsFrameProcessed
         && tsNanoStart - pThis->tsFrameProcessed >= 750 * RT_NS_1US)
@@ -749,7 +772,7 @@ DECLHIDDEN(uint64_t) vusbRhR3ProcessFrame(PVUSBROOTHUB pThis, bool fCallback)
                      tsNanoStart, pThis->tsFrameProcessed));
     }
 
-    ASMAtomicXchgBool(&pThis->fFrameProcessing, false);
+    vusbRhR3FrameProcessingDone(pThis);
     LogFlowFunc(("returns %llu\n", tsNext));
     return tsNext;
 }
@@ -1547,16 +1570,68 @@ static DECLCALLBACK(void *) vusbRhQueryInterface(PPDMIBASE pInterface, const cha
 
 
 /**
+ * @callback_method_impl{FNPDMDRVASYNCNOTIFY,
+ * Checks whether the last frame is done after suspending or powering off the VM.}
+ */
+static DECLCALLBACK(bool) vusbRhR3IsAsyncSuspendOrPowerOffDone(PPDMDRVINS pDrvIns)
+{
+    PVUSBROOTHUB pThis = PDMINS_2_DATA(pDrvIns, PVUSBROOTHUB);
+    return !ASMAtomicReadBool(&pThis->fFrameProcessing);
+}
+
+
+/**
+ * Common worker for vusbRhSuspend and vusbRhPowerOff which stops processing frames.
+ *
+ * Frames are processed on the periodic frame thread and, when an URB completes, on
+ * the URB I/O thread of a device.  Accessing guest memory from there may require an
+ * EMT (MMIO or access handlers).  So, no frame must be active when EMT(0) waits for
+ * one of these threads later, i.e. when PDM suspends its threads or when the URBs
+ * are canceled while detaching the devices during VM destruction.
+ *
+ * EMT(0) processes requests while waiting for the asynchronous notification.
+ *
+ * @param   pDrvIns     The driver instance.
+ */
+static void vusbRhR3SuspendOrPowerOff(PPDMDRVINS pDrvIns)
+{
+    PVUSBROOTHUB pThis = PDMINS_2_DATA(pDrvIns, PVUSBROOTHUB);
+
+    ASMAtomicXchgBool(&pThis->fSuspended, true);
+    if (!vusbRhR3IsAsyncSuspendOrPowerOffDone(pDrvIns))
+        PDMDrvHlpSetAsyncNotification(pDrvIns, vusbRhR3IsAsyncSuspendOrPowerOffDone);
+}
+
+
+/**
+ * @interface_method_impl{PDMDRVREG,pfnSuspend}
+ */
+static DECLCALLBACK(void) vusbRhSuspend(PPDMDRVINS pDrvIns)
+{
+    vusbRhR3SuspendOrPowerOff(pDrvIns);
+}
+
+
+/**
+ * @interface_method_impl{PDMDRVREG,pfnPowerOff}
+ */
+static DECLCALLBACK(void) vusbRhPowerOff(PPDMDRVINS pDrvIns)
+{
+    vusbRhR3SuspendOrPowerOff(pDrvIns);
+}
+
+
+/**
  * @interface_method_impl{PDMDRVREG,pfnResume}
  */
 static DECLCALLBACK(void) vusbRhResume(PPDMDRVINS pDrvIns)
 {
+    PVUSBROOTHUB   pThis     = PDMINS_2_DATA(pDrvIns, PVUSBROOTHUB);
     VMRESUMEREASON enmReason = PDMDrvHlpVMGetResumeReason(pDrvIns);
 
     LogFlowFunc(("enmReason=%u\n", enmReason));
     if (enmReason == VMRESUMEREASON_STATE_SAVED)
     {
-        PVUSBROOTHUB pThis = PDMINS_2_DATA(pDrvIns, PVUSBROOTHUB);
         PVUSBDEV     aPortsOld[VUSB_DEVICES_MAX];
         unsigned     i;
         /* Save the current data. */
@@ -1582,6 +1657,8 @@ static DECLCALLBACK(void) vusbRhResume(PPDMDRVINS pDrvIns)
         }
         ASMAtomicXchgBool(&pThis->fSavingState, false);
     }
+
+    ASMAtomicXchgBool(&pThis->fSuspended, false);
 }
 
 
@@ -1930,7 +2007,7 @@ const PDMDRVREG g_DrvVUSBRootHub =
     /* pfnReset */
     NULL,
     /* pfnSuspend */
-    NULL,
+    vusbRhSuspend,
     /* pfnResume */
     vusbRhResume,
     /* pfnAttach */
@@ -1938,7 +2015,7 @@ const PDMDRVREG g_DrvVUSBRootHub =
     /* pfnDetach */
     NULL,
     /* pfnPowerOff */
-    NULL,
+    vusbRhPowerOff,
     /* pfnSoftReset */
     NULL,
     /* u32EndVersion */
