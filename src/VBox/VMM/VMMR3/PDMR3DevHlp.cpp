@@ -2133,8 +2133,10 @@ static DECLCALLBACK(int) pdmR3DevHlp_PCIIORegionRegister(PPDMDEVINS pDevIns, PPD
      * Validate input.
      */
     VM_ASSERT_EMT0_RETURN(pVM, VERR_VM_THREAD_NOT_EMT);
-    AssertLogRelMsgReturn(VMR3GetState(pVM) == VMSTATE_CREATING,
-                          ("caller='%s'/%d: %s\n", pDevIns->pReg->szName, pDevIns->iInstance, VMR3GetStateName(VMR3GetState(pVM))),
+    /* Loading is for PDMPCIDEV::pfnRegionLoadChangeHookR3 callbacks. */
+    VMSTATE const enmVMState = VMR3GetState(pVM);
+    AssertLogRelMsgReturn(enmVMState == VMSTATE_CREATING || enmVMState == VMSTATE_LOADING,
+                          ("caller='%s'/%d: %s\n", pDevIns->pReg->szName, pDevIns->iInstance, VMR3GetStateName(enmVMState)),
                           VERR_WRONG_ORDER);
 
     if (iRegion >= VBOX_PCI_NUM_REGIONS)

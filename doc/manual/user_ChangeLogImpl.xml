@@ -111,6 +111,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>NVMe: Fixed Windows 11 guests failing to boot from an NVMe disk with
+          the stop code INACCESSIBLE_BOOT_DEVICE</para>
+      </listitem>
+
+      <listitem>
         <para>NVMe: Fixed the controller getting stuck or failing when the guest
           resets it during disk I/O, and a VM reset hanging afterwards</para>
       </listitem>

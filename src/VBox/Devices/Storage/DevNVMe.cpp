@@ -121,6 +121,11 @@
 #define NVME_PCI_MSI_CAP_OFS           0x80
 /** Where the MSI-X capability starts. */
 #define NVME_PCI_MSIX_CAP_OFS          (NVME_PCI_MSI_CAP_OFS + VBOX_MSI_CAP_SIZE_64)
+/** The BAR for the index/data I/O ports (only for old saved states, see
+ *  nvmeR3PciRegionLoadChangeHook). */
+#define NVME_PCI_IDX_DATA_BAR          2
+/** Number of index/data I/O ports. */
+#define NVME_PCI_IDX_DATA_PORTS        8
 /** The BAR for the MSI-X related functionality. */
 #define NVME_PCI_MSIX_BAR              5
 /** The BAR for the memory controller buffer. */
@@ -1939,7 +1944,8 @@ typedef struct NVME
 
     /** PCI Region \#0: MMIO */
     IOMMMIOHANDLE                   hMmio;
-    /** PCI Region \#2: MMIO */
+    /** PCI Region \#2: I/O ports, only registered with the PCI device when loading
+     * an old saved state. */
     IOMIOPORTHANDLE                 hIoPorts;
     /** PCI Region \#0: MMIO2 / ram, optional. */
     PGMMMIO2HANDLE                  hMmio2;
@@ -6765,6 +6771,34 @@ static DECLCALLBACK(int) nvmeR3MapUnmapCtrlMemBuf(PPDMDEVINS pDevIns, PPDMPCIDEV
 }
 
 
+/**
+ * @interface_method_impl{PDMPCIDEV,pfnRegionLoadChangeHookR3}
+ *
+ * The controller used to expose the optional index/data I/O port BAR.  Bring it
+ * back when loading a saved state which has it, so the guest doesn't lose a
+ * resource it already knows about.  It is gone again after a power cycle.
+ */
+static DECLCALLBACK(int) nvmeR3PciRegionLoadChangeHook(PPDMDEVINS pDevIns, PPDMPCIDEV pPciDev, uint32_t iRegion,
+                                                       uint64_t cbRegion, PCIADDRESSSPACE enmType,
+                                                       PFNPCIIOREGIONOLDSETTER pfnOldSetter, PFNPCIIOREGIONSWAP pfnSwapRegions)
+{
+    PNVME pThis = PDMDEVINS_2_DATA(pDevIns, PNVME);
+    RT_NOREF(pPciDev, pfnOldSetter, pfnSwapRegions);
+    Assert(pPciDev == pDevIns->apPciDevs[0]);
+
+    /* UINT32_MAX means a state from before the region sizes and types were saved. */
+    if (   iRegion == UINT32_MAX
+        || (   iRegion  == NVME_PCI_IDX_DATA_BAR
+            && cbRegion == NVME_PCI_IDX_DATA_PORTS
+            && enmType  == PCI_ADDRESS_SPACE_IO))
+    {
+        LogRel(("NVMe#%u: Old saved state, enabling the index/data I/O ports\n", pDevIns->iInstance));
+        return PDMDevHlpPCIIORegionRegisterIo(pDevIns, NVME_PCI_IDX_DATA_BAR, NVME_PCI_IDX_DATA_PORTS, pThis->hIoPorts);
+    }
+    return VINF_SUCCESS;
+}
+
+
 /* -=-=-=-=- Helper -=-=-=-=- */
 
 /**
@@ -8035,16 +8069,25 @@ static DECLCALLBACK(int) nvmeR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
     AssertRCReturn(rc, rc);
 
 
-    /* Region #2: I/O ports. */
+    /*
+     * Region #2: I/O ports.
+     *
+     * These are optional and only useful for real mode code.  The PCI region is
+     * not registered, because the Windows 11 NVMe driver fails to start (code 10)
+     * when it finds it together with the memory regions for MSI-X or the controller
+     * memory buffer.  nvmeR3PciRegionLoadChangeHook registers it for old saved states.
+     */
     static const IOMIOPORTDESC s_aExtDescs[] =
     {
         { "IDX", "IDX", NULL, NULL},   { "unused", "unused", NULL, NULL }, { "unused", "unused", NULL, NULL }, { "unused", "unused", NULL, NULL },
         { "DATA", "DATA", NULL, NULL}, { "unused", "unused", NULL, NULL }, { "unused", "unused", NULL, NULL }, { "unused", "unused", NULL, NULL },
         { NULL, NULL, NULL, NULL },
     };
-    rc = PDMDevHlpPCIIORegionCreateIo(pDevIns, 2 /*iPciRegion*/, 8 /*cPorts*/, nvmeIdxDataWrite, nvmeIdxDataRead,
-                                      NULL /*pvUser*/, "NVMe IDX/DATA", s_aExtDescs, &pThis->hIoPorts);
+    rc = PDMDevHlpIoPortCreate(pDevIns, NVME_PCI_IDX_DATA_PORTS, pPciDev, NVME_PCI_IDX_DATA_BAR << 16,
+                               nvmeIdxDataWrite, nvmeIdxDataRead, NULL /*pvUser*/, "NVMe IDX/DATA", s_aExtDescs,
+                               &pThis->hIoPorts);
     AssertRCReturn(rc, rc);
+    pPciDev->pfnRegionLoadChangeHookR3 = nvmeR3PciRegionLoadChangeHook;
 
     /* Region #3: Controller memory buffer region, optional. */
     if (pThis->cbCtrlMemBuf)
