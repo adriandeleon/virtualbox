@@ -2058,6 +2058,8 @@ typedef struct NVMERC
 /**
  * Memory buffer callback.
  *
+ * @returns true if successful, false if the data could not be read from the
+ *          guest memory and the content of the S/G buffer must not be used.
  * @param   pDevIns The device instance.
  * @param   pThis   The NVMe controller shared instance data.
  * @param   pThisCC The NVMe controller ring-3 instance data.
@@ -2070,7 +2072,7 @@ typedef struct NVMERC
  *                  On return this contains the remaining amount if
  *                  cbCopy < *pcbSkip or 0 otherwise.
  */
-typedef DECLCALLBACKTYPE(void, FNNVMER3MEMCOPYCALLBACK,(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, RTGCPHYS GCPhys,
+typedef DECLCALLBACKTYPE(bool, FNNVMER3MEMCOPYCALLBACK,(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, RTGCPHYS GCPhys,
                                                         PRTSGBUF pSgBuf, size_t cbCopy, size_t *pcbSkip));
 /** Pointer to a memory copy buffer callback. */
 typedef FNNVMER3MEMCOPYCALLBACK *PFNNVMER3MEMCOPYCALLBACK;
@@ -3967,11 +3969,14 @@ static int nvmeR3CompQueueEntryPost(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pTh
      * queue was created or restored, as accessing guest memory is expensive when several queues are busy.
      */
     PNVMEQUEUECOMPR3 pQueueCompR3 = &pThisCC->aQueuesComp[pQueueComp - &pThis->aQueuesComp[0]];
-    if (pQueueCompR3->uPhaseTag == NVME_COMP_QUEUE_PHASE_UNKNOWN)
+    uint16_t uPhaseTag = pQueueCompR3->uPhaseTag;
+    if (uPhaseTag == NVME_COMP_QUEUE_PHASE_UNKNOWN)
     {
         RT_ZERO(Ce);
-        nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCe, &Ce, sizeof(Ce), NVME_CMBSZ_CQS_BIT_IDX);
-        pQueueCompR3->uPhaseTag = (Ce.u16StsPh & NVME_CQ_ENTRY_PHASE_TAG) ^ NVME_CQ_ENTRY_PHASE_TAG;
+        int rc2 = nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCe, &Ce, sizeof(Ce), NVME_CMBSZ_CQS_BIT_IDX);
+        uPhaseTag = (Ce.u16StsPh & NVME_CQ_ENTRY_PHASE_TAG) ^ NVME_CQ_ENTRY_PHASE_TAG;
+        if (RT_SUCCESS(rc2))
+            pQueueCompR3->uPhaseTag = uPhaseTag;
     }
 
     Ce.u32CmdSpecific = u32CmdSpecific;
@@ -3979,14 +3984,15 @@ static int nvmeR3CompQueueEntryPost(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pTh
     Ce.u16SqHead      = (uint16_t)ASMAtomicReadU32(&pQueueSubm->Hdr.idxHead);
     Ce.u16SqId        = pQueueSubm->Hdr.u16Id;
     Ce.u16Cid         = u16Cid;
-    Ce.u16StsPh       = pQueueCompR3->uPhaseTag;
+    Ce.u16StsPh       = uPhaseTag;
     Ce.u16StsPh      |= fMore ? NVME_CQ_ENTRY_MORE : 0;
     Ce.u16StsPh      |= fDnr  ? NVME_CQ_ENTRY_DNR  : 0;
     Ce.u16StsPh      |= NVME_CQ_ENTRY_SCT_SET(u8Sct);
     Ce.u16StsPh      |= NVME_CQ_ENTRY_SC_SET(u8Sc);
 
     nvmeQueueProducerAdvance(&pQueueComp->Hdr);
-    if (pQueueComp->Hdr.idxTail == 0)
+    if (   pQueueComp->Hdr.idxTail == 0
+        && pQueueCompR3->uPhaseTag != NVME_COMP_QUEUE_PHASE_UNKNOWN)
         pQueueCompR3->uPhaseTag ^= NVME_CQ_ENTRY_PHASE_TAG;
 
     /* Write back. */
@@ -4150,7 +4156,7 @@ static void nvmeR3AsyncEvtComplete(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThi
  *
  * @copydoc FNNVMER3MEMCOPYCALLBACK
  */
-static DECLCALLBACK(void) nvmeR3CopyBufferFromPrpWorker(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
+static DECLCALLBACK(bool) nvmeR3CopyBufferFromPrpWorker(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
                                                         RTGCPHYS GCPhys, PRTSGBUF pSgBuf, size_t cbCopy, size_t *pcbSkip)
 {
     size_t cbSkipped = RT_MIN(cbCopy, *pcbSkip);
@@ -4164,10 +4170,18 @@ static DECLCALLBACK(void) nvmeR3CopyBufferFromPrpWorker(PPDMDEVINS pDevIns, PNVM
         void *pvSeg = RTSgBufGetNextSegment(pSgBuf, &cbSeg);
 
         AssertPtr(pvSeg);
-        nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhys, pvSeg, cbSeg, NVME_CMBSZ_RDS_BIT_IDX);
+        int rc = nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhys, pvSeg, cbSeg, NVME_CMBSZ_RDS_BIT_IDX);
+        if (RT_FAILURE(rc))
+        {
+            /* For example a VM reset disables bus mastering while requests are still being processed. */
+            LogFlowFunc(("Reading %zu bytes from %RGp failed with %Rrc\n", cbSeg, GCPhys, rc));
+            return false;
+        }
         GCPhys += cbSeg;
         cbCopy -= cbSeg;
     }
+
+    return true;
 }
 
 /**
@@ -4175,7 +4189,7 @@ static DECLCALLBACK(void) nvmeR3CopyBufferFromPrpWorker(PPDMDEVINS pDevIns, PNVM
  *
  * @copydoc FNNVMER3MEMCOPYCALLBACK
  */
-static DECLCALLBACK(void) nvmeR3CopyBufferToPrpWorker(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
+static DECLCALLBACK(bool) nvmeR3CopyBufferToPrpWorker(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
                                                       RTGCPHYS GCPhys, PRTSGBUF pSgBuf, size_t cbCopy, size_t *pcbSkip)
 {
     size_t cbSkipped = RT_MIN(cbCopy, *pcbSkip);
@@ -4193,6 +4207,8 @@ static DECLCALLBACK(void) nvmeR3CopyBufferToPrpWorker(PPDMDEVINS pDevIns, PNVME 
         GCPhys += cbSeg;
         cbCopy -= cbSeg;
     }
+
+    return true;
 }
 
 /**
@@ -4201,7 +4217,7 @@ static DECLCALLBACK(void) nvmeR3CopyBufferToPrpWorker(PPDMDEVINS pDevIns, PNVME 
  *
  * @returns Flag whether walking the PRP list succeeded.
  * @retval  true if walking the PRP list succeeded.
- * @retval  false if a malformed PRP entry was encoountered while walking the list.
+ * @retval  false if a malformed PRP entry was encoountered while walking the list, or the guest memory could not be read.
  * @param   pDevIns         The device instance.
  * @param   pThis           The NVMe controller shared instance data.
  * @param   pThisCC         The NVMe controller ring-3 instance data.
@@ -4237,7 +4253,10 @@ static bool nvmeR3PrpListWalk(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, 
 
         /* Read part of PRP list in. */
         LogFlowFunc(("Reading PRP list: GCPhysPrpList=%RGp cPrpsRead=%u\n", GCPhysPrpList, cPrpsRead));
-        nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysPrpList, &aPrps[0], cPrpsRead * sizeof(NVMEPRP), NVME_CMBSZ_LISTS_BIT_IDX);
+        int rc = nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysPrpList, &aPrps[0], cPrpsRead * sizeof(NVMEPRP),
+                                NVME_CMBSZ_LISTS_BIT_IDX);
+        if (RT_FAILURE(rc))
+            return false;
 
         /* Check whether the last element in the read PRPs points us to another PRP list. */
         if (   cPrpsRead == cPrpsLeftInPage
@@ -4276,7 +4295,8 @@ static bool nvmeR3PrpListWalk(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, 
 
             cbCopy = RT_MIN(cbCopy, cbHost);
 
-            pfnCopyWorker(pDevIns, pThis, pThisCC, GCPhysCur, pSgBuf, cbCopy, &cbSkip);
+            if (!pfnCopyWorker(pDevIns, pThis, pThisCC, GCPhysCur, pSgBuf, cbCopy, &cbSkip))
+                return false;
             cbHost -= cbCopy;
             cbLeft -= cbCopy;
         }
@@ -4294,7 +4314,7 @@ static bool nvmeR3PrpListWalk(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, 
  * and the given host buffer.
  * @returns Flag whether the copy was successful.
  * @retval  true if copying succeded.
- * @retval  false if a malformed PRP entry was encountered.
+ * @retval  false if a malformed PRP entry was encountered, or the guest memory could not be read.
  * @param   pDevIns         The device instance.
  * @param   pThis           The NVMe controller shared instance data.
  * @param   pThisCC         The NVMe controller ring-3 instance data.
@@ -4333,7 +4353,8 @@ static bool nvmeR3PrpCopy(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, PFNN
 
     Assert(cbHost);
     cbCopy = RT_MIN(cbCopy, cbHost);
-    pfnCopyWorker(pDevIns, pThis, pThisCC, GCPhysCur, pSgBuf, cbCopy, &cbSkip);
+    if (!pfnCopyWorker(pDevIns, pThis, pThisCC, GCPhysCur, pSgBuf, cbCopy, &cbSkip))
+        return false;
     cbLeft -= cbCopy;
     cbHost -= cbCopy;
 
@@ -4362,7 +4383,7 @@ static bool nvmeR3PrpCopy(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, PFNN
             LogFlowFunc(("Remaining data fits into buffer pointed to by Prp2\n"));
             GCPhysCur = NVME_PRP_TO_GCPHYS(Prp2, pThis->uMpsSet);
 
-            pfnCopyWorker(pDevIns, pThis, pThisCC, GCPhysCur, pSgBuf, RT_MIN(cbLeft, cbHost), &cbSkip);
+            fSuccess = pfnCopyWorker(pDevIns, pThis, pThisCC, GCPhysCur, pSgBuf, RT_MIN(cbLeft, cbHost), &cbSkip);
         }
     }
 
@@ -4400,7 +4421,7 @@ DECLINLINE(bool) nvmeR3CopySgBufToPrps(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC 
  *
  * @returns Flag whether the copy was successful.
  * @retval  true if copying succeded.
- * @retval  false if a malformed PRP entry was encountered.
+ * @retval  false if a malformed PRP entry was encountered, or the guest memory could not be read.
  * @param   pDevIns         The device instance.
  * @param   pThis           The NVMe controller shared instance data.
  * @param   pThisCC         The NVMe controller ring-3 instance data.
@@ -5866,11 +5887,15 @@ static DECLCALLBACK(int) nvmeR3WorkerLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
                         break;
                     }
 
-                    /* Read command from guest memory and process. */
+                    /* Read command from guest memory and process.  If that fails, for example because a VM reset disabled bus
+                       mastering, leave the command in the queue instead of processing garbage. */
                     if (pSubmQueue->Hdr.u16Id == NVME_ADM_QUEUE_ID)
                     {
                         NVMECMDADM CmdAdm;
-                        nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCmd, &CmdAdm, sizeof(CmdAdm), NVME_CMBSZ_SQS_BIT_IDX);
+                        int rc2 = nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCmd, &CmdAdm, sizeof(CmdAdm),
+                                                 NVME_CMBSZ_SQS_BIT_IDX);
+                        if (RT_FAILURE(rc2))
+                            break;
 
                         u16Cid = CmdAdm.u.Field.Hdr.u16Cid;
                         rc = nvmeR3CmdAdminProcess(pDevIns, pThis, pThisCC, pWrkThrd, pSubmQueue, &CmdAdm);
@@ -5878,7 +5903,10 @@ static DECLCALLBACK(int) nvmeR3WorkerLoop(PPDMDEVINS pDevIns, PPDMTHREAD pThread
                     else
                     {
                         NVMECMDNVM CmdNvm;
-                        nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCmd, &CmdNvm, sizeof(CmdNvm), NVME_CMBSZ_SQS_BIT_IDX);
+                        int rc2 = nvmeR3PhysRead(pDevIns, pThis, pThisCC, GCPhysCmd, &CmdNvm, sizeof(CmdNvm),
+                                                 NVME_CMBSZ_SQS_BIT_IDX);
+                        if (RT_FAILURE(rc2))
+                            break;
 
                         u16Cid = CmdNvm.u.Field.Hdr.u16Cid;
                         rc = nvmeR3CmdNvmProcess(pDevIns, pThis, pThisCC, pWrkThrd, pSubmQueue, &CmdNvm);
