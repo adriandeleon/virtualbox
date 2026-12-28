@@ -423,6 +423,8 @@ typedef struct VUSBROOTHUB
     volatile bool              fFrameProcessing;
     /** Flag whether we are in the middle of saving the VM state. */
     volatile bool              fSavingState;
+    /** Flag whether the VM is suspended or powered off and no frames must be processed. */
+    volatile bool              fSuspended;
 
 #if HC_ARCH_BITS == 32
     uint32_t                   Alignment1;
