@@ -7135,11 +7135,10 @@ static DECLCALLBACK(int) nvmeR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uin
 
     LogFlow(("nvmeR3LoadExec:\n"));
 
-    Assert(uPass == SSM_PASS_FINAL); NOREF(uPass);
     if (uVersion > NVME_SAVED_STATE_VERSION)
         return VERR_SSM_UNSUPPORTED_DATA_UNIT_VERSION;
 
-    /* Verify the config first. */
+    /* Verify the config first.  This is all there is in the live pass, see nvmeR3LiveExec. */
     int rc = pHlp->pfnSSMGetU16(pSSM,  &u16);
     AssertRCReturn(rc, rc);
     if (u16 != pThis->cQueuesSubmMax)
