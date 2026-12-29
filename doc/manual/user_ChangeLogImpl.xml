@@ -255,6 +255,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>NAT: Improved the performance when a guest sends large amounts of data
+          over TCP and IPv4</para>
+      </listitem>
+
+      <listitem>
         <para>Main: Fixed saving the state of a virtual machine sometimes
           failing with "The object is not ready", and the saved state then
           being lost when VirtualBox was restarted</para>

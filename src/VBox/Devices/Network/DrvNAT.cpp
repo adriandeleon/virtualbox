@@ -646,6 +646,40 @@ static void drvNATFreeSgBuf(PDRVNAT pThis, PPDMSCATTERGATHER pSgBuf)
 }
 
 /**
+ * Checks whether a GSO frame can be given to libslirp as one big packet.
+ *
+ * libslirp terminates the guest's TCP connections and only looks at the data
+ * stream, so it doesn't matter how the data was cut into segments.  That isn't
+ * the case for UDP, and libslirp rejects IPv6 packets larger than the MTU.
+ *
+ * The headers come from the guest, so make sure they agree with the (already
+ * validated) GSO context.  The checksum code goes by the header lengths found in
+ * the headers and would otherwise read beyond the end of a short frame.
+ *
+ * @returns true if it can be passed on whole, false if it must be segmented.
+ * @param   pGso                The GSO context, validated by PDMNetGsoIsValid.
+ * @param   pbFrame             The frame.
+ * @param   cbFrame             The size of the frame.
+ */
+static bool drvNATIsGsoFrameFitForDirectUse(PCPDMNETWORKGSO pGso, uint8_t const *pbFrame, size_t cbFrame)
+{
+    if (   pGso->u8Type  != PDMNETWORKGSOTYPE_IPV4_TCP
+        || pGso->offHdr1 != sizeof(RTNETETHERHDR)
+        || cbFrame - pGso->offHdr1 > UINT16_MAX /* The IPv4 total length field is 16-bit. */)
+        return false;
+
+    PCRTNETETHERHDR const pEthHdr = (PCRTNETETHERHDR)pbFrame;
+    PCRTNETIPV4 const     pIpHdr  = (PCRTNETIPV4)&pbFrame[pGso->offHdr1];
+    PCRTNETTCP const      pTcpHdr = (PCRTNETTCP)&pbFrame[pGso->offHdr2];
+    return pEthHdr->EtherType == RT_H2N_U16_C(RTNET_ETHERTYPE_IPV4)
+        && pIpHdr->ip_v == 4
+        && pIpHdr->ip_hl * 4U == (unsigned)pGso->offHdr2 - pGso->offHdr1
+        && pIpHdr->ip_p == RTNETIPV4_PROT_TCP
+        && (pIpHdr->ip_off & ~RT_H2N_U16_C(RTNETIPV4_FLAGS_DF)) == 0 /* Anything but DF goes to libslirp's reassembly. */
+        && pTcpHdr->th_off * 4U == (unsigned)pGso->cbHdrsTotal - pGso->offHdr2;
+}
+
+/**
  * Worker function for drvNATSend().
  *
  * @param   pThis               Pointer to the NAT instance.
@@ -684,7 +718,20 @@ static DECLCALLBACK(void) drvNATSendWorker(PDRVNAT pThis, PPDMSCATTERGATHER pSgB
      * Do not attempt to segment frames with invalid GSO parameters.
      */
     PCPDMNETWORKGSO pGso = (PCPDMNETWORKGSO)pSgBuf->pvUser;
-    if (PDMNetGsoIsValid(pGso, sizeof(*pGso), pSgBuf->cbUsed))
+    if (!PDMNetGsoIsValid(pGso, sizeof(*pGso), pSgBuf->cbUsed))
+        DRVNAT_DIAG_COUNTER_INC(&pThis->Diag.Counters.cDropInvalidGso);
+    else if (drvNATIsGsoFrameFitForDirectUse(pGso, (uint8_t const *)pSgBuf->aSegs[0].pvSeg, pSgBuf->cbUsed))
+    {
+        /*
+         * Skip the segmentation, libslirp would only put the pieces back together.
+         */
+        LogFlowFunc(("GSO %p LB %#zx - passing it on whole\n", pSgBuf->aSegs[0].pvSeg, pSgBuf->cbUsed));
+        PDMNetGsoPrepForDirectUse(pGso, pSgBuf->aSegs[0].pvSeg, pSgBuf->cbUsed, PDMNETCSUMTYPE_COMPLETE);
+        DRVNAT_DIAG_COUNTER_INC(&pThis->Diag.Counters.cGuestToNatFrames);
+        DRVNAT_DIAG_COUNTER_ADD(&pThis->Diag.Counters.cbGuestToNat, (uint64_t)pSgBuf->cbUsed);
+        slirp_input(pThis->pSlirp, (uint8_t const *)pSgBuf->aSegs[0].pvSeg, (int)pSgBuf->cbUsed);
+    }
+    else
     {
         uint32_t const cSegs = PDMNetGsoCalcSegmentCount(pGso, pSgBuf->cbUsed);
         Assert(cSegs > 1);
@@ -710,8 +757,6 @@ static DECLCALLBACK(void) drvNATSendWorker(PDRVNAT pThis, PPDMSCATTERGATHER pSgB
             slirp_input(pThis->pSlirp, pbSeg, (int)cbSeg);
         }
     }
-    else
-        DRVNAT_DIAG_COUNTER_INC(&pThis->Diag.Counters.cDropInvalidGso);
 
     drvNATFreeSgBuf(pThis, pSgBuf);
     LogFlowFuncLeave();
