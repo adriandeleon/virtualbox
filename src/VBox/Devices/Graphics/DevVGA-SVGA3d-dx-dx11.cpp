@@ -10272,6 +10272,15 @@ static DECLCALLBACK(int) vmsvga3dBackDXBeginQuery(PVGASTATECC pThisCC, PVMSVGA3D
         return VERR_INVALID_PARAMETER;
 
     DXQUERY *pDXQuery = &pDXContext->pBackendDXContext->paQuery[queryId];
+
+    /* The guest does not need the result of the query if it begins the query again. */
+    if (   (pDXQuery->u32QueryFlags & DX_QUERY_F_PENDING)
+        && pDXQuery->svgaQueryType != SVGA3D_QUERYTYPE_TIMESTAMP)
+    {
+        RTListNodeRemove(&pDXQuery->nodePendingQuery);
+        pDXQuery->u32QueryFlags &= ~DX_QUERY_F_PENDING;
+    }
+
     int rc = dxBeginQuery(pThisCC, pDXQuery);
     return rc;
 }
@@ -11986,18 +11995,16 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetCOTable(PVGASTATECC pThisCC, PVMSVGA3D
             {
                 /* Reinsert pending queries of this context to the list of pending queries
                  * because the addresses of DXQUERY structures will change.
-                 * Start with removing the structures.
+                 * Start with removing the structures. DX_QUERY_F_PENDING stays set for the entries which are kept.
                  */
                 for (uint32_t i = 0; i < pBackendDXContext->cQuery; ++i)
                 {
                     DXQUERY *pDXQuery = &pBackendDXContext->paQuery[i];
-                    if (pDXQuery->u32QueryFlags & DX_QUERY_F_PENDING)
+                    if (i >= cValidEntries)
+                        dxDestroyQuery(pDXQuery); /* No longer used. This also removes a pending query from the list. */
+                    else if (pDXQuery->u32QueryFlags & DX_QUERY_F_PENDING)
                         RTListNodeRemove(&pDXQuery->nodePendingQuery);
                 }
-
-                /* Destroy the no longer used entries. */
-                for (uint32_t i = cValidEntries; i < pBackendDXContext->cQuery; ++i)
-                    dxDestroyQuery(&pBackendDXContext->paQuery[i]);
             }
 
             rc = dxCOTableRealloc((void **)&pBackendDXContext->paQuery, &pBackendDXContext->cQuery,
