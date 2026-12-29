@@ -167,6 +167,12 @@ namespace dxvk {
 
     if (!(formatInfo->aspectMask & VK_IMAGE_ASPECT_PLANE_0_BIT)) {
       if (usageInfo.viewFormatCount) {
+#ifdef VBOX
+        // Vulkan requires the image format itself to be in the list.
+        if (m_viewFormats.empty())
+          localViewFormats.push_back(m_info.format);
+#endif
+
         for (uint32_t i = 0; i < m_viewFormats.size(); i++)
           localViewFormats.push_back(m_viewFormats[i]);
 
@@ -271,6 +277,11 @@ namespace dxvk {
 
     if (usageInfo.colorSpace != VK_COLOR_SPACE_MAX_ENUM_KHR)
       m_info.colorSpace = usageInfo.colorSpace;
+
+#ifdef VBOX
+    if (usageInfo.viewFormatCount && m_viewFormats.empty())
+      m_viewFormats.push_back(m_info.format);
+#endif
 
     for (uint32_t i = 0; i < usageInfo.viewFormatCount; i++) {
       if (!isViewCompatible(usageInfo.viewFormats[i]))

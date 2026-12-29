@@ -181,6 +181,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Linux hosts: 3D: Fixed OpenGL texture views with a different format
+          and cube map views of texture arrays in Linux guests using the VMSVGA
+          graphics controller</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed missing or wrong graphics caused by reusing memory which
           still contained shader constants in guests using the VMSVGA graphics
           controller</para>

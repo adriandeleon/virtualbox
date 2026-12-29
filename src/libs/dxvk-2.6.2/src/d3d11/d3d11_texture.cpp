@@ -385,6 +385,73 @@ namespace dxvk {
   }
 
 
+#ifdef VBOX
+  void D3D11CommonTexture::ExtendViewCompatibility(UINT BindFlags, DXGI_FORMAT Format, bool Cube) {
+    if (!HasImage() || (m_desc.BindFlags & BindFlags) != BindFlags || GetPlaneCount() != 1)
+      return;
+
+    DxvkImageCreateInfo imageInfo = m_image->info();
+    VkFormat viewFormat = m_device->LookupFormat(Format, GetFormatMode()).Format;
+
+    DxvkImageUsageInfo usageInfo;
+
+    if (viewFormat != VK_FORMAT_UNDEFINED && !m_image->isViewCompatible(viewFormat)) {
+      // Vulkan allows views with a different format if the element size is
+      // the same. Leave out compressed formats, their blocks cover more pixels.
+      auto baseFormatInfo = lookupFormatInfo(imageInfo.format);
+      auto viewFormatInfo = lookupFormatInfo(viewFormat);
+
+      if (baseFormatInfo->aspectMask  != VK_IMAGE_ASPECT_COLOR_BIT
+       || viewFormatInfo->aspectMask  != VK_IMAGE_ASPECT_COLOR_BIT
+       || baseFormatInfo->elementSize != viewFormatInfo->elementSize
+       || baseFormatInfo->flags.test(DxvkFormatFlag::BlockCompressed)
+       || viewFormatInfo->flags.test(DxvkFormatFlag::BlockCompressed)
+       || !CheckFormatFeatureSupport(viewFormat, GetImageFormatFeatures(BindFlags)))
+        return;
+
+      usageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+      usageInfo.viewFormatCount = 1;
+      usageInfo.viewFormats = &viewFormat;
+    }
+
+    if (Cube && !(imageInfo.flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)) {
+      if (imageInfo.type != VK_IMAGE_TYPE_2D
+       || imageInfo.extent.width != imageInfo.extent.height
+       || imageInfo.numLayers < 6
+       || imageInfo.sampleCount != VK_SAMPLE_COUNT_1_BIT)
+        return;
+
+      usageInfo.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    }
+
+    if (!usageInfo.flags || !m_image->canRelocate())
+      return;
+
+    imageInfo.flags |= usageInfo.flags;
+
+    if (!CheckImageSupport(&imageInfo, imageInfo.tiling))
+      return;
+
+    // This replaces the backing storage and copies the content. Wait for it
+    // since the caller reads the image properties in order to check the view.
+    auto chunk = m_device->AllocCsChunk(DxvkCsChunkFlag::SingleUse);
+
+    chunk->push([
+      cImage      = m_image,
+      cUsageInfo  = usageInfo
+    ] (DxvkContext* ctx) {
+      try {
+        ctx->ensureImageCompatibility(cImage, cUsageInfo);
+      } catch (const DxvkError& e) {
+        Logger::err(e.message());
+      }
+    });
+
+    m_device->GetContext()->InjectCsChunk(DxvkCsQueue::HighPriority, std::move(chunk), true);
+  }
+#endif
+
+
   void D3D11CommonTexture::SetDebugName(const char* pName) {
     if (m_image) {
       m_device->GetContext()->InjectCs(DxvkCsQueue::HighPriority, [
