@@ -230,6 +230,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>3D: Fixed drawing of instanced, indexed and very large triangle fans
+          in guests using the VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed programs which were running when the VM state was saved
           drawing nothing or with missing graphics after the state was restored
           in guests using the VMSVGA graphics controller</para>
