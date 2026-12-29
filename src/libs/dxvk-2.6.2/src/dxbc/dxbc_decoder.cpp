@@ -1,4 +1,7 @@
 #include "dxbc_decoder.h"
+#ifdef VBOX
+#include "dxbc_util.h"
+#endif
 
 namespace dxvk {
   
@@ -310,6 +313,71 @@ namespace dxvk {
   }
   
   
+#ifdef VBOX
+  /**
+   * \brief Checks register indices
+   *
+   * The analyzer and the compiler use register indices as array
+   * indices, but the shader code comes from an untrusted guest.
+   */
+  static void checkRegisterIndex(const DxbcRegister& reg) {
+    uint32_t minDim = 1;
+    uint32_t idxId = 0;
+    uint32_t limit = 0;
+
+    switch (reg.type) {
+      case DxbcOperandType::Temp:
+        limit = 4096;
+        break;
+
+      case DxbcOperandType::IndexableTemp:
+        minDim = 2;
+        limit = 4096;
+        break;
+
+      case DxbcOperandType::Input:
+      case DxbcOperandType::Output:
+      case DxbcOperandType::InputControlPoint:
+      case DxbcOperandType::OutputControlPoint:
+      case DxbcOperandType::InputPatchConstant:
+        // The last index is the register, others are the vertex
+        idxId = reg.idxDim ? reg.idxDim - 1 : 0;
+        limit = DxbcMaxInterfaceRegs;
+        break;
+
+      case DxbcOperandType::ConstantBuffer:
+        minDim = 2;
+        limit = DxbcConstBufBindingCount;
+        break;
+
+      case DxbcOperandType::Sampler:
+        limit = DxbcSamplerBindingCount;
+        break;
+
+      case DxbcOperandType::Resource:
+        limit = DxbcResourceBindingCount;
+        break;
+
+      case DxbcOperandType::UnorderedAccessView:
+        limit = DxbcUavBindingCount;
+        break;
+
+      case DxbcOperandType::ThreadGroupSharedMemory:
+        // 32 KiB in total, at least 4 bytes for each register
+        limit = 8192;
+        break;
+
+      default:
+        return;
+    }
+
+    if (reg.idxDim < minDim || uint32_t(reg.idx[idxId].offset) >= limit)
+      throw DxvkError(str::format("DxbcDecodeContext: Invalid register index: ",
+        reg.type, " ", uint32_t(reg.idx[idxId].offset)));
+  }
+
+
+#endif
   void DxbcDecodeContext::decodeRegister(DxbcCodeSlice& code, DxbcRegister& reg, DxbcScalarType type) {
     const uint32_t token = code.read();
     
@@ -327,6 +395,9 @@ namespace dxvk {
     this->decodeOperandExtensions(code, reg, token);
     this->decodeOperandImmediates(code, reg);
     this->decodeOperandIndex(code, reg, token);
+#ifdef VBOX
+    checkRegisterIndex(reg);
+#endif
   }
   
   

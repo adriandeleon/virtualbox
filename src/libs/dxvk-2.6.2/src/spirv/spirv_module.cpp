@@ -4,6 +4,16 @@
 
 namespace dxvk {
   
+#ifdef VBOX
+  // Invalid shaders can use registers or resources that they do not
+  // declare. Reject them.
+  static void checkPointer(uint32_t pointerId) {
+    if (!pointerId)
+      throw DxvkError("SpirvModule: Undeclared variable");
+  }
+
+
+#endif
   SpirvModule::SpirvModule(uint32_t version)
   : m_version(version) {
     this->instImportGlsl450();
@@ -986,6 +996,10 @@ namespace dxvk {
           uint32_t                composite,
           uint32_t                indexCount,
     const uint32_t*               indexArray) {
+#ifdef VBOX
+    checkPointer(composite);
+
+#endif
     uint32_t resultId = this->allocateId();
     
     m_code.putIns (spv::OpAccessChain, 4 + indexCount);
@@ -3061,6 +3075,10 @@ namespace dxvk {
           uint32_t                typeId,
           uint32_t                pointerId,
     const SpirvMemoryOperands&    operands) {
+#ifdef VBOX
+    checkPointer(pointerId);
+
+#endif
     uint32_t resultId = this->allocateId();
     
     m_code.putIns (spv::OpLoad, 4 + getMemoryOperandWordCount(operands));
@@ -3084,6 +3102,10 @@ namespace dxvk {
           uint32_t                pointerId,
           uint32_t                valueId,
     const SpirvMemoryOperands&    operands) {
+#ifdef VBOX
+    checkPointer(pointerId);
+
+#endif
     m_code.putIns (spv::OpStore, 3 + getMemoryOperandWordCount(operands));
     m_code.putWord(pointerId);
     m_code.putWord(valueId);
@@ -3225,6 +3247,10 @@ namespace dxvk {
           uint32_t                image,
           uint32_t                coordinates,
           uint32_t                sample) {
+#ifdef VBOX
+    checkPointer(image);
+
+#endif
     uint32_t resultId = this->allocateId();
     
     m_code.putIns (spv::OpImageTexelPointer, 6);

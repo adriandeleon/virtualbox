@@ -120,6 +120,12 @@ namespace dxvk {
     } catch (const DxvkError& e) {
       Logger::err(e.message());
       return E_INVALIDARG;
+#ifdef VBOX
+    } catch (const std::exception& e) {
+      // Invalid shader code can cause for example std::out_of_range
+      Logger::err(e.what());
+      return E_INVALIDARG;
+#endif
     }
     
     // Insert the new module into the lookup table. If another thread

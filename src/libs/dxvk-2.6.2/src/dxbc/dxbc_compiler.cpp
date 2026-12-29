@@ -4,6 +4,13 @@ namespace dxvk {
 
   constexpr uint32_t Icb_BindingSlotId   = 14;
   constexpr uint32_t Icb_MaxBakedDwords  = 64;
+#ifdef VBOX
+  // D3D11 limits. The shader code comes from an untrusted guest.
+  constexpr uint32_t DxbcMaxControlPoints = 32;
+  constexpr uint32_t DxbcMaxGsInstances   = 32;
+  constexpr uint32_t DxbcMaxGsOutputVertices   = 1024;
+  constexpr uint32_t DxbcMaxGsOutputComponents = 1024;
+#endif
   
   DxbcCompiler::DxbcCompiler(
     const std::string&        fileName,
@@ -366,6 +373,11 @@ namespace dxvk {
     // dcl_index_range has one operand:
     //    (0) Range start, either an input or output register
     //    (1) Range end
+#ifdef VBOX
+    if (!ins.dst[0].idxDim)
+      throw DxvkError("DxbcCompiler: dcl_index_range without a register index");
+
+#endif
     uint32_t index = ins.dst[0].idxDim - 1u;
 
     DxbcIndexRange range = { };
@@ -607,6 +619,10 @@ namespace dxvk {
       case DxbcOperandType::InputForkInstanceId:
       case DxbcOperandType::InputJoinInstanceId: {
         auto phase = this->getCurrentHsForkJoinPhase();
+#ifdef VBOX
+        if (!phase)
+          throw DxvkError("DxbcCompiler: Hull shader instance ID outside of a fork or join phase");
+#endif
         
         phase->instanceIdPtr = m_module.newVar(
           m_module.defPointerType(
@@ -1336,6 +1352,11 @@ namespace dxvk {
   void DxbcCompiler::emitDclMaxOutputVertexCount(const DxbcShaderInstruction& ins) {
     // dcl_max_output_vertex_count has one operand:
     //    (imm0) The maximum number of vertices
+#ifdef VBOX
+    if (ins.imm[0].u32 > DxbcMaxGsOutputVertices || m_gs.outputVertexCount)
+      throw DxvkError("DxbcCompiler: Invalid geometry shader output vertex count");
+
+#endif
     m_gs.outputVertexCount = ins.imm[0].u32;
     
     m_module.setOutputVertices(m_entryPointId, m_gs.outputVertexCount);
@@ -1345,12 +1366,22 @@ namespace dxvk {
   void DxbcCompiler::emitDclInputControlPointCount(const DxbcShaderInstruction& ins) {
     // dcl_input_control_points has the control point
     // count embedded within the opcode token.
+#ifdef VBOX
+    if (ins.controls.controlPointCount() > DxbcMaxControlPoints)
+      throw DxvkError("DxbcCompiler: Invalid input control point count");
+
+#endif
     if (m_programInfo.type() == DxbcProgramType::HullShader) {
       m_hs.vertexCountIn = ins.controls.controlPointCount();
       
       emitDclInputArray(m_hs.vertexCountIn);    
     } else {
       m_ds.vertexCountIn = ins.controls.controlPointCount();
+#ifdef VBOX
+      // Zero is valid here if the shader reads no control
+      // points, but SPIR-V does not allow empty arrays.
+      m_ds.vertexCountIn = std::max(1u, m_ds.vertexCountIn);
+#endif
       
       m_ds.inputPerPatch  = emitTessInterfacePerPatch (spv::StorageClassInput);
       m_ds.inputPerVertex = emitTessInterfacePerVertex(spv::StorageClassInput, m_ds.vertexCountIn);
@@ -1362,6 +1393,14 @@ namespace dxvk {
     // dcl_output_control_points has the control point
     // count embedded within the opcode token.
     m_hs.vertexCountOut = ins.controls.controlPointCount();
+#ifdef VBOX
+    if (m_hs.vertexCountOut > DxbcMaxControlPoints)
+      throw DxvkError("DxbcCompiler: Invalid output control point count");
+
+    // Zero is valid in D3D11 if the domain shader reads no control
+    // points, but Vulkan requires at least one output vertex.
+    m_hs.vertexCountOut = std::max(1u, m_hs.vertexCountOut);
+#endif
     
     m_hs.outputPerPatch  = emitTessInterfacePerPatch(spv::StorageClassPrivate);
     m_hs.outputPerVertex = emitTessInterfacePerVertex(spv::StorageClassOutput, m_hs.vertexCountOut);
@@ -1445,6 +1484,11 @@ namespace dxvk {
   void DxbcCompiler::emitDclGsInstanceCount(const DxbcShaderInstruction& ins) {
     // dcl_gs_instance_count has one operand:
     //    (imm0) Number of geometry shader invocations
+#ifdef VBOX
+    if (ins.imm[0].u32 > DxbcMaxGsInstances)
+      throw DxvkError("DxbcCompiler: Invalid geometry shader instance count");
+
+#endif
     m_module.setInvocations(m_entryPointId, ins.imm[0].u32);
     m_gs.invocationCount = ins.imm[0].u32;
   }
@@ -3360,6 +3404,13 @@ namespace dxvk {
   
   
   void DxbcCompiler::emitHullShaderInstCnt(const DxbcShaderInstruction& ins) {
+#ifdef VBOX
+    // There are at most 32 patch constants with 4 components, so that
+    // more instances are not useful, but each of them emits code.
+    if (!this->getCurrentHsForkJoinPhase() || ins.imm[0].u32 > 128)
+      throw DxvkError("DxbcCompiler: Invalid hull shader phase instance count");
+
+#endif
     this->getCurrentHsForkJoinPhase()->instanceCount = ins.imm[0].u32;
   }
   
@@ -5539,6 +5590,10 @@ namespace dxvk {
       
       case DxbcOperandType::InputForkInstanceId:
       case DxbcOperandType::InputJoinInstanceId:
+#ifdef VBOX
+        if (!getCurrentHsForkJoinPhase())
+          throw DxvkError("DxbcCompiler: Hull shader instance ID outside of a fork or join phase");
+#endif
         return DxbcRegisterPointer {
           { DxbcScalarType::Uint32, 1 },
           getCurrentHsForkJoinPhase()->instanceIdPtr };
@@ -6827,7 +6882,15 @@ namespace dxvk {
     for (auto e = m_osgn->begin(); e != m_osgn->end(); e++) {
       if (e->systemValue == sv) {
         DxbcRegisterPointer srcPtr = m_oRegs.at(e->registerId);
+#ifdef VBOX
+        // The shader may not declare the output if it never writes it.
+        // The value is undefined then, use zero so that nothing is clipped.
+        DxbcRegisterValue srcValue = srcPtr.id
+          ? emitValueLoad(srcPtr)
+          : emitBuildZeroVector({ DxbcScalarType::Float32, 4 });
+#else
         DxbcRegisterValue srcValue = emitValueLoad(srcPtr);
+#endif
         
         for (uint32_t i = 0; i < 4; i++) {
           if (e->componentMask[i]) {
@@ -7171,6 +7234,11 @@ namespace dxvk {
   
   
   void DxbcCompiler::emitHsFinalize() {
+#ifdef VBOX
+    if (!m_hs.vertexCountIn || !m_hs.vertexCountOut)
+      throw DxvkError("DxbcCompiler: Hull shader without control points");
+
+#endif
     if (m_hs.cpPhase.functionId == 0)
       m_hs.cpPhase = this->emitNewHullShaderPassthroughPhase();
     
@@ -7197,6 +7265,11 @@ namespace dxvk {
   
   
   void DxbcCompiler::emitDsFinalize() {
+#ifdef VBOX
+    if (!m_ds.vertexCountIn)
+      throw DxvkError("DxbcCompiler: Domain shader without control point count");
+
+#endif
     this->emitMainFunctionBegin();
     m_module.opFunctionCall(
       m_module.defVoidType(),
@@ -7209,6 +7282,13 @@ namespace dxvk {
   
   
   void DxbcCompiler::emitGsFinalize() {
+#ifdef VBOX
+    // The limit applies to all vertices that one invocation can
+    // emit. All output variables count, even if they are unused.
+    if (m_gs.outputVertexCount * m_gs.outputComponentCount > DxbcMaxGsOutputComponents)
+      throw DxvkError("DxbcCompiler: Geometry shader output too large");
+
+#endif
     if (!m_gs.invocationCount)
       m_module.setInvocations(m_entryPointId, 1);
 
@@ -7288,6 +7368,11 @@ namespace dxvk {
       if (sigEntry == nullptr)
         continue;
       
+#ifdef VBOX
+      if (sigEntry->registerId >= DxbcMaxInterfaceRegs)
+        throw DxvkError("DxbcCompiler: Invalid stream output register");
+
+#endif
       DxbcRegisterInfo varInfo;
       varInfo.type.ctype = DxbcScalarType::Float32;
       varInfo.type.ccount = xfbEntry->componentCount;
@@ -7478,6 +7563,11 @@ namespace dxvk {
     uint32_t t_ptr = m_module.defPointerType(t_arr, storageClass);
     uint32_t varId = m_module.newVar(t_ptr, storageClass);
     
+#ifdef VBOX
+    if (storageClass == spv::StorageClassOutput)
+      m_gs.outputComponentCount += length;
+
+#endif
     m_module.decorateBuiltIn(varId, builtIn);
     m_module.setDebugName(varId,
       builtIn == spv::BuiltInClipDistance
@@ -7806,6 +7896,17 @@ namespace dxvk {
 
   uint32_t DxbcCompiler::emitNewVariable(const DxbcRegisterInfo& info) {
     const uint32_t ptrTypeId = this->getPointerTypeId(info);
+#ifdef VBOX
+
+    if (info.sclass == spv::StorageClassOutput) {
+      // Valid geometry shaders have no output arrays
+      if (m_programInfo.type() == DxbcProgramType::GeometryShader && info.type.alength)
+        throw DxvkError("DxbcCompiler: Invalid geometry shader output array");
+
+      m_gs.outputComponentCount += info.type.ccount;
+    }
+
+#endif
     return m_module.newVar(ptrTypeId, info.sclass);
   }
   
@@ -8176,7 +8277,11 @@ namespace dxvk {
     
     DxbcRegisterInfo info;
     info.type.ctype   = DxbcScalarType::Float32;
+#ifdef VBOX
+    info.type.ccount  = m_xRegs.at(regId).ccount;
+#else
     info.type.ccount  = m_xRegs[regId].ccount;
+#endif
     info.type.alength = 0;
     info.sclass       = spv::StorageClassPrivate;
     

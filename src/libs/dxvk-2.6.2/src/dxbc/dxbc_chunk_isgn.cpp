@@ -23,6 +23,11 @@ namespace dxvk {
       entry.systemValue     = static_cast<DxbcSystemValue>(reader.readu32());
       entry.componentType   = componentTypes.at(reader.readu32());
       entry.registerId      = reader.readu32();
+#ifdef VBOX
+      // Untrusted. ~0u is used for outputs without a register, like oDepth.
+      if (entry.registerId >= DxbcMaxInterfaceRegs && entry.registerId != ~0u)
+        throw DxvkError("DxbcIsgn: Invalid register index");
+#endif
 
       uint32_t mask = reader.readu32();
 

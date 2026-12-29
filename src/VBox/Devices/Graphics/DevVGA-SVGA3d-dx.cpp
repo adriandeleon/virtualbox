@@ -2557,6 +2557,17 @@ static int dxBindShader(DXShaderInfo *pShaderInfo, void const *pvShaderBytecode,
                 uint32_t const cbSignature = cSignature * sizeof(SVGA3dDXSignatureEntry);
                 ASSERT_GUEST_RETURN(cbSignaturesAvail >= cbSignature, VERR_INVALID_PARAMETER);
 
+                SVGA3dDXSignatureEntry const *paSignatureEntry = (SVGA3dDXSignatureEntry const *)&pSignatureHeader[1];
+                for (uint32_t i = 0; i < cSignature; ++i)
+                {
+                    /* Register index is equal to 0xFFFFFFFF for outputs without a register, for example oDepth. */
+                    ASSERT_GUEST_RETURN(   (   paSignatureEntry[i].registerIndex < SVGA3D_DX_SM41_MAX_VERTEXINPUTREGISTERS
+                                            || paSignatureEntry[i].registerIndex == UINT32_C(0xFFFFFFFF))
+                                        && paSignatureEntry[i].semanticName < SVGADX_SIGNATURE_SEMANTIC_NAME_MAX
+                                        && paSignatureEntry[i].componentType <= 3 /* float */,
+                                        VERR_INVALID_PARAMETER);
+                }
+
                 /* The shader does not need guesswork. */
                 pShaderInfo->fGuestSignatures = true;
 

@@ -2361,6 +2361,81 @@ static HRESULT dxRasterizerStateCreate(DXDEVICE *pDevice, SVGACOTableDXRasterize
 }
 
 
+/**
+ * Checks that the part of a texture which the guest selected for a view exists.
+ *
+ * The number of selected elements can be too large, it is limited to the available elements by D3D11.
+ *
+ * @returns true if the view starts within the texture.
+ * @param   pSurface        The texture.
+ * @param   enmDimension    The resource dimension of the view.
+ * @param   iMipmap         The first mipmap level of the view.
+ * @param   iFirstElement   The first array element, or the first slice of a 3D texture.
+ * @param   cElements       Number of array elements or slices.
+ * @param   cMinElements    The minimum number of array elements for such a view.
+ */
+static bool dxIsTextureViewValid(PVMSVGA3DSURFACE pSurface, SVGA3dResourceType enmDimension, uint32_t iMipmap,
+                                 uint32_t iFirstElement, uint32_t cElements, uint32_t cMinElements)
+{
+    /* Views of multisample textures do not have a mipmap level. */
+    if (   iMipmap >= pSurface->cLevels
+        && pSurface->surfaceDesc.multisampleCount <= 1)
+        return false;
+
+    uint32_t cAvailable = pSurface->surfaceDesc.numArrayElements;
+    if (enmDimension == SVGA3D_RESOURCE_TEXTURE3D)
+        cAvailable = iMipmap < pSurface->cLevels ? pSurface->paMipmapLevels[iMipmap].mipmapSize.depth : 0;
+    else if (enmDimension != SVGA3D_RESOURCE_TEXTURECUBE && cAvailable <= 1)
+        return true; /* Not an array, the elements are not used. */
+
+    return cElements >= cMinElements
+        && cAvailable >= cMinElements
+        && iFirstElement <= cAvailable - cMinElements;
+}
+
+
+/**
+ * Checks that the part of a buffer which the guest selected for a view exists, and limits the view to the buffer size.
+ *
+ * @returns true if the view starts within the buffer.
+ * @param   pSurface        The buffer.
+ * @param   enmFormat       The format of the view. SVGA3D_BUFFER for a structured buffer.
+ * @param   fRaw            Whether this is a raw view, i.e. the elements are 32 bit integers.
+ * @param   iFirstElement   The first element of the view.
+ * @param   pcElements      Number of elements. Reduced if there are less elements in the buffer.
+ */
+static bool dxIsBufferViewValid(PVMSVGA3DSURFACE pSurface, SVGA3dSurfaceFormat enmFormat, bool fRaw,
+                                uint32_t iFirstElement, UINT *pcElements)
+{
+    if (pSurface->pBackendSurface->enmResType != VMSVGA3D_RESTYPE_BUFFER)
+        return false;
+
+    D3D11_BUFFER_DESC desc;
+    RT_ZERO(desc);
+    pSurface->pBackendSurface->u.pBuffer->GetDesc(&desc);
+
+    uint32_t cbElement;
+    if (fRaw)
+        cbElement = sizeof(uint32_t);
+    else if (enmFormat == SVGA3D_BUFFER)
+        cbElement = desc.StructureByteStride;
+    else
+    {
+        uint32_t u32Ignored;
+        cbElement = vmsvga3dSurfaceFormatSize(enmFormat, &u32Ignored, &u32Ignored, &u32Ignored);
+    }
+    if (!cbElement)
+        return false;
+
+    uint32_t const cAvailable = desc.ByteWidth / cbElement;
+    if (iFirstElement >= cAvailable)
+        return false;
+
+    *pcElements = RT_MIN(*pcElements, cAvailable - iFirstElement);
+    return *pcElements > 0;
+}
+
+
 static HRESULT dxRenderTargetViewCreate(PVGASTATECC pThisCC, SVGACOTableDXRTViewEntry const *pEntry, VMSVGA3DSURFACE *pSurface, ID3D11RenderTargetView **pp)
 {
     DXDEVICE *pDevice = dxDeviceGet(pThisCC->svga.p3dState);
@@ -2377,8 +2452,12 @@ static HRESULT dxRenderTargetViewCreate(PVGASTATECC pThisCC, SVGACOTableDXRTView
             desc.ViewDimension = D3D11_RTV_DIMENSION_BUFFER;
             desc.Buffer.FirstElement = pEntry->desc.buffer.firstElement;
             desc.Buffer.NumElements = pEntry->desc.buffer.numElements;
+            ASSERT_GUEST_RETURN(dxIsBufferViewValid(pSurface, pEntry->format, false /* fRaw */, pEntry->desc.buffer.firstElement,
+                                                    &desc.Buffer.NumElements), E_INVALIDARG);
             break;
         case SVGA3D_RESOURCE_TEXTURE1D:
+            ASSERT_GUEST_RETURN(dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mipSlice,
+                                                     pEntry->desc.tex.firstArraySlice, pEntry->desc.tex.arraySize, 1), E_INVALIDARG);
             if (pSurface->surfaceDesc.numArrayElements <= 1)
             {
                 desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE1D;
@@ -2393,6 +2472,8 @@ static HRESULT dxRenderTargetViewCreate(PVGASTATECC pThisCC, SVGACOTableDXRTView
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE2D:
+            ASSERT_GUEST_RETURN(dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mipSlice,
+                                                     pEntry->desc.tex.firstArraySlice, pEntry->desc.tex.arraySize, 1), E_INVALIDARG);
             if (pSurface->surfaceDesc.numArrayElements <= 1)
             {
                 desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
@@ -2419,12 +2500,16 @@ static HRESULT dxRenderTargetViewCreate(PVGASTATECC pThisCC, SVGACOTableDXRTView
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE3D:
+            ASSERT_GUEST_RETURN(dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex3D.mipSlice,
+                                                     pEntry->desc.tex3D.firstW, pEntry->desc.tex3D.wSize, 1), E_INVALIDARG);
             desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE3D;
             desc.Texture3D.MipSlice = pEntry->desc.tex3D.mipSlice;
             desc.Texture3D.FirstWSlice = pEntry->desc.tex3D.firstW;
             desc.Texture3D.WSize = pEntry->desc.tex3D.wSize;
             break;
         case SVGA3D_RESOURCE_TEXTURECUBE:
+            ASSERT_GUEST_RETURN(dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mipSlice,
+                                                     0, 6, 6), E_INVALIDARG);
             desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
             desc.Texture2DArray.MipSlice = pEntry->desc.tex.mipSlice;
             desc.Texture2DArray.FirstArraySlice = 0;
@@ -2435,6 +2520,8 @@ static HRESULT dxRenderTargetViewCreate(PVGASTATECC pThisCC, SVGACOTableDXRTView
             desc.ViewDimension = D3D11_RTV_DIMENSION_BUFFER;
             desc.Buffer.FirstElement = pEntry->desc.buffer.firstElement;
             desc.Buffer.NumElements = pEntry->desc.buffer.numElements;
+            ASSERT_GUEST_RETURN(dxIsBufferViewValid(pSurface, pEntry->format, false /* fRaw */, pEntry->desc.buffer.firstElement,
+                                                    &desc.Buffer.NumElements), E_INVALIDARG);
             break;
         default:
             ASSERT_GUEST_FAILED_RETURN(E_INVALIDARG);
@@ -2463,8 +2550,13 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
             desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
             desc.Buffer.FirstElement = pEntry->desc.buffer.firstElement;
             desc.Buffer.NumElements = pEntry->desc.buffer.numElements;
+            ASSERT_GUEST_RETURN(dxIsBufferViewValid(pSurface, pEntry->format, false /* fRaw */, pEntry->desc.buffer.firstElement,
+                                                    &desc.Buffer.NumElements), E_INVALIDARG);
             break;
         case SVGA3D_RESOURCE_TEXTURE1D:
+            ASSERT_GUEST_RETURN(   pEntry->desc.tex.mipLevels > 0
+                                && dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mostDetailedMip,
+                                                        pEntry->desc.tex.firstArraySlice, pEntry->desc.tex.arraySize, 1), E_INVALIDARG);
             if (pSurface->surfaceDesc.numArrayElements <= 1)
             {
                 desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE1D;
@@ -2481,6 +2573,9 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE2D:
+            ASSERT_GUEST_RETURN(   pEntry->desc.tex.mipLevels > 0
+                                && dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mostDetailedMip,
+                                                        pEntry->desc.tex.firstArraySlice, pEntry->desc.tex.arraySize, 1), E_INVALIDARG);
             if (pSurface->surfaceDesc.numArrayElements <= 1)
             {
                 desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
@@ -2509,6 +2604,9 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE3D:
+            ASSERT_GUEST_RETURN(   pEntry->desc.tex.mipLevels > 0
+                                && dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mostDetailedMip,
+                                                        0, 1, 1), E_INVALIDARG);
             desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
             desc.Texture3D.MostDetailedMip = pEntry->desc.tex.mostDetailedMip;
             desc.Texture3D.MipLevels = pEntry->desc.tex.mipLevels;
@@ -2516,12 +2614,19 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
         case SVGA3D_RESOURCE_TEXTURECUBE:
             if (pSurface->surfaceDesc.numArrayElements <= 6)
             {
+                ASSERT_GUEST_RETURN(   pEntry->desc.tex.mipLevels > 0
+                                    && dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mostDetailedMip,
+                                                            0, 6, 6), E_INVALIDARG);
                 desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
                 desc.TextureCube.MostDetailedMip = pEntry->desc.tex.mostDetailedMip;
                 desc.TextureCube.MipLevels = pEntry->desc.tex.mipLevels;
             }
             else
             {
+                ASSERT_GUEST_RETURN(   pEntry->desc.tex.mipLevels > 0
+                                    && dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mostDetailedMip,
+                                                            pEntry->desc.tex.firstArraySlice, pEntry->desc.tex.arraySize, 6),
+                                    E_INVALIDARG);
                 desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
                 desc.TextureCubeArray.MostDetailedMip = pEntry->desc.tex.mostDetailedMip;
                 desc.TextureCubeArray.MipLevels = pEntry->desc.tex.mipLevels;
@@ -2533,6 +2638,9 @@ static HRESULT dxShaderResourceViewCreate(PVGASTATECC pThisCC, SVGACOTableDXSRVi
             desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
             desc.BufferEx.FirstElement = pEntry->desc.bufferex.firstElement;
             desc.BufferEx.NumElements = pEntry->desc.bufferex.numElements;
+            ASSERT_GUEST_RETURN(dxIsBufferViewValid(pSurface, pEntry->format,
+                                                    RT_BOOL(pEntry->desc.bufferex.flags & SVGA3D_BUFFEREX_SRV_RAW),
+                                                    pEntry->desc.bufferex.firstElement, &desc.BufferEx.NumElements), E_INVALIDARG);
             desc.BufferEx.Flags = pEntry->desc.bufferex.flags;
             break;
         default:
@@ -2562,9 +2670,14 @@ static HRESULT dxUnorderedAccessViewCreate(PVGASTATECC pThisCC, SVGACOTableDXUAV
             desc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
             desc.Buffer.FirstElement = pEntry->desc.buffer.firstElement;
             desc.Buffer.NumElements = pEntry->desc.buffer.numElements;
+            ASSERT_GUEST_RETURN(dxIsBufferViewValid(pSurface, pEntry->format,
+                                                    RT_BOOL(pEntry->desc.buffer.flags & SVGA3D_UABUFFER_RAW),
+                                                    pEntry->desc.buffer.firstElement, &desc.Buffer.NumElements), E_INVALIDARG);
             desc.Buffer.Flags = pEntry->desc.buffer.flags;
             break;
         case SVGA3D_RESOURCE_TEXTURE1D:
+            ASSERT_GUEST_RETURN(dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mipSlice,
+                                                     pEntry->desc.tex.firstArraySlice, pEntry->desc.tex.arraySize, 1), E_INVALIDARG);
             if (pSurface->surfaceDesc.numArrayElements <= 1)
             {
                 desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE1D;
@@ -2579,6 +2692,8 @@ static HRESULT dxUnorderedAccessViewCreate(PVGASTATECC pThisCC, SVGACOTableDXUAV
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE2D:
+            ASSERT_GUEST_RETURN(dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->desc.tex.mipSlice,
+                                                     pEntry->desc.tex.firstArraySlice, pEntry->desc.tex.arraySize, 1), E_INVALIDARG);
             if (pSurface->surfaceDesc.numArrayElements <= 1)
             {
                 desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
@@ -2623,6 +2738,8 @@ static HRESULT dxDepthStencilViewCreate(PVGASTATECC pThisCC, SVGACOTableDXDSView
     switch (pEntry->resourceDimension)
     {
         case SVGA3D_RESOURCE_TEXTURE1D:
+            ASSERT_GUEST_RETURN(dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->mipSlice,
+                                                     pEntry->firstArraySlice, pEntry->arraySize, 1), E_INVALIDARG);
             if (pSurface->surfaceDesc.numArrayElements <= 1)
             {
                 desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE1D;
@@ -2637,6 +2754,8 @@ static HRESULT dxDepthStencilViewCreate(PVGASTATECC pThisCC, SVGACOTableDXDSView
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE2D:
+            ASSERT_GUEST_RETURN(dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->mipSlice,
+                                                     pEntry->firstArraySlice, pEntry->arraySize, 1), E_INVALIDARG);
             if (pSurface->surfaceDesc.numArrayElements <= 1)
             {
                 desc.ViewDimension = pSurface->surfaceDesc.multisampleCount > 1
@@ -2663,6 +2782,8 @@ static HRESULT dxDepthStencilViewCreate(PVGASTATECC pThisCC, SVGACOTableDXDSView
             }
             break;
         case SVGA3D_RESOURCE_TEXTURECUBE:
+            ASSERT_GUEST_RETURN(dxIsTextureViewValid(pSurface, pEntry->resourceDimension, pEntry->mipSlice,
+                                                     pEntry->firstArraySlice, pEntry->arraySize, 1), E_INVALIDARG);
             /* Cube is a 6 elements array. */
             desc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
             desc.Texture2DArray.MipSlice = pEntry->mipSlice;
@@ -9352,7 +9473,14 @@ static void dxSetupPipeline(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
                 rc = vboxDXMatchShaderSignatures(pThisCC, pDXContext, pDXShader);
 
                 if (RT_SUCCESS(rc))
+                {
+                    /* Free the code from a previous attempt if the host did not accept the shader. */
+                    RTMemFree(pDXShader->pvDXBC);
+                    pDXShader->pvDXBC = NULL;
+                    pDXShader->cbDXBC = 0;
+
                     rc = DXShaderCreateDXBC(&pDXShader->shaderInfo, &pDXShader->pvDXBC, &pDXShader->cbDXBC);
+                }
 
                 if (RT_SUCCESS(rc))
                 {
