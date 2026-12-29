@@ -2031,6 +2031,11 @@ namespace dxvk {
     enabled.extDepthBiasControl.depthBiasExact                                  = supported.extDepthBiasControl.depthBiasExact;
     enabled.extDepthBiasControl.leastRepresentableValueForceUnormRepresentation = supported.extDepthBiasControl.leastRepresentableValueForceUnormRepresentation;
 
+#ifdef VBOX
+    // Unordered access views of some slices of a 3D texture
+    enabled.extImageSlicedViewOf3D.imageSlicedViewOf3D            = supported.extImageSlicedViewOf3D.imageSlicedViewOf3D;
+#endif
+
     return enabled;
   }
   

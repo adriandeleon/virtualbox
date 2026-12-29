@@ -105,6 +105,17 @@ namespace dxvk {
           viewInfo.mipCount   = 1;
           viewInfo.layerIndex = 0;
           viewInfo.layerCount = 1;
+#ifdef VBOX
+          {
+            // Limit the view to the requested slices, if it is not for all of them
+            uint32_t depth = texture->GetImage()->mipLevelExtent(viewInfo.mipIndex).depth;
+
+            if (pDesc->Texture3D.WSize < depth && pDevice->GetDXVKDevice()->features().extImageSlicedViewOf3D.imageSlicedViewOf3D) {
+              viewInfo.sliceIndex = pDesc->Texture3D.FirstWSlice;
+              viewInfo.sliceCount = pDesc->Texture3D.WSize;
+            }
+          }
+#endif
           break;
           
         default:
@@ -412,6 +423,10 @@ namespace dxvk {
         break;
       
       case D3D11_UAV_DIMENSION_TEXTURE3D:
+#ifdef VBOX
+        if (pDesc->Texture3D.FirstWSlice >= numLayers || !pDesc->Texture3D.WSize)
+          return E_INVALIDARG;
+#endif
         if (pDesc->Texture3D.WSize > numLayers - pDesc->Texture3D.FirstWSlice)
           pDesc->Texture3D.WSize = numLayers - pDesc->Texture3D.FirstWSlice;
         break;

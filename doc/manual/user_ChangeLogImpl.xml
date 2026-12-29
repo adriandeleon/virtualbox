@@ -187,6 +187,13 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>3D: Fixed shaders writing to 3D textures, and on Linux hosts wrong
+          graphics when a shader uses a texture as an image while it is also
+          used in another way, in guests using the VMSVGA graphics
+          controller</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed pixel shaders losing their writes to buffers and images
           (unordered access views) after a guest screen update in guests using
           the VMSVGA graphics controller</para>

@@ -2203,6 +2203,7 @@ namespace dxvk {
     if (TestRtvUavHazards(0, nullptr, NumUAVs, ppUnorderedAccessViews))
       return;
 
+#ifndef VBOX // See TestRtvUavHazards
     // Unbind previously bound conflicting UAVs
     int32_t uavId = m_state.uav.mask.findNext(0);
 
@@ -2225,6 +2226,7 @@ namespace dxvk {
         uavId = m_state.uav.mask.findNext(StartSlot + NumUAVs);
       }
     }
+#endif
 
     // Actually bind the given UAVs
     for (uint32_t i = 0; i < NumUAVs; i++) {
@@ -2241,7 +2243,9 @@ namespace dxvk {
         if (!DirtyComputeUnorderedAccessView(StartSlot + i, !uav))
           BindUnorderedAccessView(DxbcProgramType::ComputeShader, StartSlot + i, uav);
 
+#ifndef VBOX // See TestRtvUavHazards
         ResolveCsSrvHazards(uav);
+#endif
       }
     }
 
@@ -5349,7 +5353,9 @@ namespace dxvk {
             if (!DirtyGraphicsUnorderedAccessView(i))
               BindUnorderedAccessView(DxbcProgramType::PixelShader, i, uav);
 
+#ifndef VBOX // See TestRtvUavHazards
             ResolveOmSrvHazards(uav);
+#endif
 
             if (NumRTVs == D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL)
               needsUpdate |= ResolveOmRtvHazards(uav);
@@ -5403,6 +5409,13 @@ namespace dxvk {
     if (NumRTVs == D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) NumRTVs = 0;
     if (NumUAVs == D3D11_KEEP_UNORDERED_ACCESS_VIEWS)           NumUAVs = 0;
 
+#ifdef VBOX
+    // A resource with an unordered access view may have other views bound at the same time,
+    // which D3D11 does not allow. OpenGL guests use that, and Vulkan has no problem with it as
+    // such images are always in the GENERAL layout. D3D11 ignores the entire call in this case,
+    // so a draw would use the targets of the previous one.
+#endif
+
     for (uint32_t i = 0; i < NumRTVs; i++) {
       auto rtv = static_cast<D3D11RenderTargetView*>(ppRTVs[i]);
 
@@ -5414,14 +5427,17 @@ namespace dxvk {
           return true;
       }
 
+#ifndef VBOX
       if (rtv->HasBindFlag(D3D11_BIND_UNORDERED_ACCESS)) {
         for (uint32_t j = 0; j < NumUAVs; j++) {
           if (CheckViewOverlap(rtv, static_cast<D3D11UnorderedAccessView*>(ppUAVs[j])))
             return true;
         }
       }
+#endif
     }
 
+#ifndef VBOX
     for (uint32_t i = 0; i < NumUAVs; i++) {
       auto uav = static_cast<D3D11UnorderedAccessView*>(ppUAVs[i]);
 
@@ -5433,6 +5449,7 @@ namespace dxvk {
           return true;
       }
     }
+#endif
 
     return false;
   }
@@ -5445,20 +5462,24 @@ namespace dxvk {
     bool hazard = false;
 
     if (ShaderStage == DxbcProgramType::ComputeShader) {
+#ifndef VBOX // See TestRtvUavHazards
       int32_t uav = m_state.uav.mask.findNext(0);
 
       while (uav >= 0 && !hazard) {
         hazard = CheckViewOverlap(pView, m_state.uav.views[uav].ptr());
         uav = m_state.uav.mask.findNext(uav + 1);
       }
+#endif
     } else {
       hazard = CheckViewOverlap(pView, m_state.om.dsv.ptr());
 
       for (uint32_t i = 0; !hazard && i < m_state.om.maxRtv; i++)
         hazard = CheckViewOverlap(pView, m_state.om.rtvs[i].ptr());
 
+#ifndef VBOX // See TestRtvUavHazards
       for (uint32_t i = 0; !hazard && i < m_state.om.maxUav; i++)
         hazard = CheckViewOverlap(pView, m_state.om.uavs[i].ptr());
+#endif
     }
 
     return hazard;
