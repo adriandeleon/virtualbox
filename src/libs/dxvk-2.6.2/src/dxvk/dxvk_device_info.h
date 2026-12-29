@@ -56,6 +56,9 @@ namespace dxvk {
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT        extFragmentShaderInterlock;
     VkBool32                                                  extFullScreenExclusive;
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT        extGraphicsPipelineLibrary;
+#ifdef VBOX
+    VkPhysicalDeviceImageSlicedViewOf3DFeaturesEXT            extImageSlicedViewOf3D;
+#endif
     VkBool32                                                  extHdrMetadata;
     VkPhysicalDeviceLineRasterizationFeaturesEXT              extLineRasterization;
     VkBool32                                                  extMemoryBudget;

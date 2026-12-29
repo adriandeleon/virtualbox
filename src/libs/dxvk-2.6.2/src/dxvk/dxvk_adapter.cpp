@@ -258,6 +258,9 @@ namespace dxvk {
         && CHECK_FEATURE_NEED(extDepthBiasControl.floatRepresentation)
         && CHECK_FEATURE_NEED(extDepthBiasControl.depthBiasExact)
         && CHECK_FEATURE_NEED(extGraphicsPipelineLibrary.graphicsPipelineLibrary)
+#ifdef VBOX
+        && CHECK_FEATURE_NEED(extImageSlicedViewOf3D.imageSlicedViewOf3D)
+#endif
         && CHECK_FEATURE_NEED(extMemoryBudget)
         && CHECK_FEATURE_NEED(extMemoryPriority.memoryPriority)
         && CHECK_FEATURE_NEED(extNonSeamlessCubeMap.nonSeamlessCubeMap)
@@ -478,6 +481,13 @@ namespace dxvk {
       m_deviceFeatures.khrPresentId.presentId &&
       m_deviceFeatures.khrPresentWait.presentWait;
 
+#ifdef VBOX
+    // The NVIDIA driver (seen with 620.70.10) uses the wrong memory layout for views of some
+    // slices of a 3D image, which makes writes end up elsewhere in the image.
+    if (matchesDriver(VK_DRIVER_ID_NVIDIA_PROPRIETARY))
+      enabledFeatures.extImageSlicedViewOf3D.imageSlicedViewOf3D = VK_FALSE;
+#endif
+
     // Unless we're on an Nvidia driver where these extensions are known to be broken
     if (matchesDriver(VK_DRIVER_ID_NVIDIA_PROPRIETARY, Version(), Version(535, 0, 0))) {
       enabledFeatures.khrPresentId.presentId = VK_FALSE;
@@ -643,6 +653,12 @@ namespace dxvk {
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT:
           enabledFeatures.extGraphicsPipelineLibrary = *reinterpret_cast<const VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT*>(f);
           break;
+
+#ifdef VBOX
+        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_SLICED_VIEW_OF_3D_FEATURES_EXT:
+          enabledFeatures.extImageSlicedViewOf3D = *reinterpret_cast<const VkPhysicalDeviceImageSlicedViewOf3DFeaturesEXT*>(f);
+          break;
+#endif
 
         case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT:
           enabledFeatures.extLineRasterization = *reinterpret_cast<const VkPhysicalDeviceLineRasterizationFeaturesEXT*>(f);
@@ -954,6 +970,13 @@ namespace dxvk {
       m_deviceFeatures.extGraphicsPipelineLibrary.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extGraphicsPipelineLibrary);
     }
 
+#ifdef VBOX
+    if (m_deviceExtensions.supports(VK_EXT_IMAGE_SLICED_VIEW_OF_3D_EXTENSION_NAME)) {
+      m_deviceFeatures.extImageSlicedViewOf3D.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_SLICED_VIEW_OF_3D_FEATURES_EXT;
+      m_deviceFeatures.extImageSlicedViewOf3D.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extImageSlicedViewOf3D);
+    }
+#endif
+
     if (m_deviceExtensions.supports(VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME)) {
       m_deviceFeatures.extLineRasterization.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
       m_deviceFeatures.extLineRasterization.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extLineRasterization);
@@ -1113,6 +1136,9 @@ namespace dxvk {
       &devExtensions.extFragmentShaderInterlock,
       &devExtensions.extFullScreenExclusive,
       &devExtensions.extGraphicsPipelineLibrary,
+#ifdef VBOX
+      &devExtensions.extImageSlicedViewOf3D,
+#endif
       &devExtensions.extHdrMetadata,
       &devExtensions.extLineRasterization,
       &devExtensions.extMemoryBudget,
@@ -1213,6 +1239,13 @@ namespace dxvk {
       enabledFeatures.extGraphicsPipelineLibrary.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT;
       enabledFeatures.extGraphicsPipelineLibrary.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extGraphicsPipelineLibrary);
     }
+
+#ifdef VBOX
+    if (devExtensions.extImageSlicedViewOf3D) {
+      enabledFeatures.extImageSlicedViewOf3D.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_SLICED_VIEW_OF_3D_FEATURES_EXT;
+      enabledFeatures.extImageSlicedViewOf3D.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extImageSlicedViewOf3D);
+    }
+#endif
 
     if (devExtensions.extLineRasterization) {
       enabledFeatures.extLineRasterization.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_EXT;
@@ -1440,6 +1473,10 @@ namespace dxvk {
       "\n  extension supported                    : " << (features.extFullScreenExclusive ? "1" : "0") <<
       "\n" << VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME <<
       "\n  graphicsPipelineLibrary                : " << (features.extGraphicsPipelineLibrary.graphicsPipelineLibrary ? "1" : "0") <<
+#ifdef VBOX
+      "\n" << VK_EXT_IMAGE_SLICED_VIEW_OF_3D_EXTENSION_NAME <<
+      "\n  imageSlicedViewOf3D                    : " << (features.extImageSlicedViewOf3D.imageSlicedViewOf3D ? "1" : "0") <<
+#endif
       "\n" << VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME <<
       "\n  rectangularLines                       : " << (features.extLineRasterization.rectangularLines ? "1" : "0") <<
       "\n  smoothLines                            : " << (features.extLineRasterization.smoothLines ? "1" : "0") <<

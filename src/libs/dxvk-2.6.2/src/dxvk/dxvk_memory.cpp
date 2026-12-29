@@ -130,6 +130,16 @@ namespace dxvk {
     info.subresourceRange.baseArrayLayer = key.layerIndex;
     info.subresourceRange.layerCount = key.layerCount;
 
+#ifdef VBOX
+    VkImageViewSlicedCreateInfoEXT sliced = { VK_STRUCTURE_TYPE_IMAGE_VIEW_SLICED_CREATE_INFO_EXT };
+
+    if (key.sliceCount && key.viewType == VK_IMAGE_VIEW_TYPE_3D) {
+      sliced.sliceOffset = key.sliceIndex;
+      sliced.sliceCount = key.sliceCount;
+      sliced.pNext = std::exchange(info.pNext, &sliced);
+    }
+#endif
+
     VkImageView view = VK_NULL_HANDLE;
 
     VkResult vr = m_vkd->vkCreateImageView(

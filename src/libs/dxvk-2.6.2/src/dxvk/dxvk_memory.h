@@ -342,6 +342,12 @@ namespace dxvk {
     uint16_t layerCount = 0u;
     /// Packed component swizzle, with four bits per component
     uint16_t packedSwizzle = 0u;
+#ifdef VBOX
+    /// First 3D slice and number of slices of a 3D storage view.
+    /// The view has all slices if the number is zero.
+    uint16_t sliceIndex = 0u;
+    uint16_t sliceCount = 0u;
+#endif
 
     size_t hash() const {
       DxvkHashState hash;
@@ -352,6 +358,9 @@ namespace dxvk {
       hash.add(uint32_t(mipIndex) | (uint32_t(mipCount) << 16));
       hash.add(uint32_t(layerIndex) | (uint32_t(layerCount) << 16));
       hash.add(uint32_t(packedSwizzle));
+#ifdef VBOX
+      hash.add(uint32_t(sliceIndex) | (uint32_t(sliceCount) << 16));
+#endif
       return hash;
     }
 
@@ -364,6 +373,10 @@ namespace dxvk {
           && mipCount == other.mipCount
           && layerIndex == other.layerIndex
           && layerCount == other.layerCount
+#ifdef VBOX
+          && sliceIndex == other.sliceIndex
+          && sliceCount == other.sliceCount
+#endif
           && packedSwizzle == other.packedSwizzle;
     }
 

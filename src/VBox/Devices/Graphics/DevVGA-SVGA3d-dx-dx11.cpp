@@ -2533,6 +2533,8 @@ static HRESULT dxUnorderedAccessViewCreate(PVGASTATECC pThisCC, SVGACOTableDXUAV
             }
             break;
         case SVGA3D_RESOURCE_TEXTURE3D:
+            ASSERT_GUEST_RETURN(pEntry->desc.tex3D.mipSlice < pSurface->cLevels, E_INVALIDARG);
+            desc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
             desc.Texture3D.MipSlice = pEntry->desc.tex3D.mipSlice;
             desc.Texture3D.FirstWSlice = pEntry->desc.tex3D.firstW;
             desc.Texture3D.WSize = pEntry->desc.tex3D.wSize;

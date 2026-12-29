@@ -789,6 +789,13 @@ namespace dxvk {
 
 
   inline VkExtent3D DxvkImageView::mipLevelExtent(uint32_t level) const {
+#ifdef VBOX
+    if (m_key.sliceCount) {
+      VkExtent3D extent = m_image->mipLevelExtent(level + m_key.mipIndex, m_key.aspects);
+      extent.depth = m_key.sliceCount;
+      return extent;
+    }
+#endif
     return m_image->mipLevelExtent(level + m_key.mipIndex, m_key.aspects);
   }
 
