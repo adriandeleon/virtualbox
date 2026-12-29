@@ -9631,6 +9631,215 @@ static void dxPostDraw(DXDEVICE *pDXDevice, PVMSVGA3DDXCONTEXT pDXContext)
 }
 
 
+/** Max number of vertices in an emulated triangle fan. Limits the size of the generated index buffer. */
+#define DX_MAX_TRIANGLE_FAN_VERTICES _1M
+
+
+/**
+ * Converts triangle fan indices to triangle list indices.
+ *
+ * As for strips the largest index value starts a new fan.
+ *
+ * @returns Number of the generated indices, at most 3 * (cIndicesTF - 2).
+ * @param   paIndicesTF     Indices of the triangle fan.
+ * @param   cIndicesTF      Number of the triangle fan indices.
+ * @param   paIndices       Where to store the triangle list indices.
+ */
+template<typename T>
+static uint32_t dxTriangleFanToList(T const *paIndicesTF, uint32_t cIndicesTF, uint32_t *paIndices)
+{
+    T const uCutIndex = (T)~(T)0;
+    uint32_t cIndices = 0;
+    uint32_t iFirst = 0;
+    for (uint32_t i = 0; i < cIndicesTF; ++i)
+    {
+        if (paIndicesTF[i] == uCutIndex)
+            iFirst = i + 1;
+        else if (i - iFirst >= 2)
+        {
+            paIndices[cIndices++] = paIndicesTF[iFirst];
+            paIndices[cIndices++] = paIndicesTF[i - 1];
+            paIndices[cIndices++] = paIndicesTF[i];
+        }
+    }
+    return cIndices;
+}
+
+
+/**
+ * Emulates a draw of SVGA3D_PRIMITIVE_TRIANGLEFAN using an indexed draw of a triangle list.
+ *
+ * The pipeline must be already set up for the draw.
+ *
+ * @returns VBox status code.
+ * @param   pThisCC         The VGA/VMSVGA state for ring-3.
+ * @param   pDXContext      The DX context.
+ * @param   pDevice         The DX device.
+ * @param   fIndexed        Whether the vertices are fetched using the current index buffer.
+ * @param   cVertices       Number of vertices (indices) per instance.
+ * @param   cInstances      Number of instances.
+ * @param   iStartIndex     The first index in the index buffer. Ignored if fIndexed is false.
+ * @param   iBaseVertex     The value to add to each index, the first vertex if fIndexed is false.
+ * @param   iStartInstance  The first instance.
+ */
+static int dxDrawTriangleFan(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, DXDEVICE *pDevice, bool fIndexed,
+                             uint32_t cVertices, uint32_t cInstances, uint32_t iStartIndex, int32_t iBaseVertex, uint32_t iStartInstance)
+{
+    int rc = VINF_SUCCESS;
+
+    /* Get the current index buffer. It is also restored after the draw. */
+    ID3D11Buffer *pSavedIndexBuffer = NULL;
+    DXGI_FORMAT  SavedFormat = DXGI_FORMAT_UNKNOWN;
+    UINT         SavedOffset = 0;
+    pDevice->pImmediateContext->IAGetIndexBuffer(&pSavedIndexBuffer, &SavedFormat, &SavedOffset);
+
+    uint32_t const cbIndexTF = SavedFormat == DXGI_FORMAT_R16_UINT ? sizeof(uint16_t) : sizeof(uint32_t);
+    uint64_t const offIndicesTF = SavedOffset + (uint64_t)iStartIndex * cbIndexTF;
+    if (fIndexed)
+    {
+        /* Use only the indices which are in the buffer. */
+        uint32_t cMaxVertices = 0;
+        if (   pSavedIndexBuffer
+            && (SavedFormat == DXGI_FORMAT_R16_UINT || SavedFormat == DXGI_FORMAT_R32_UINT))
+        {
+            D3D11_BUFFER_DESC desc;
+            RT_ZERO(desc);
+            pSavedIndexBuffer->GetDesc(&desc);
+            if (offIndicesTF < desc.ByteWidth)
+                cMaxVertices = (desc.ByteWidth - (uint32_t)offIndicesTF) / cbIndexTF;
+        }
+        cVertices = RT_MIN(cVertices, cMaxVertices);
+    }
+
+    uint32_t *paIndices = NULL;
+    uint32_t cIndices = 0;
+    if (cVertices > DX_MAX_TRIANGLE_FAN_VERTICES)
+    {
+        LogRelMax(1, ("VMSVGA: ignore a triangle fan with %u vertices\n", cVertices));
+        rc = VERR_NOT_SUPPORTED;
+    }
+    else if (cVertices >= 3 && cInstances > 0)
+    {
+        paIndices = (uint32_t *)RTMemAlloc(3 * (cVertices - 2) * sizeof(uint32_t)); /* 3_per_triangle * num_triangles */
+        if (!paIndices)
+            rc = VERR_NO_MEMORY;
+        else if (fIndexed)
+        {
+            /* Read the content of the current index buffer. */
+            void *pvIndicesTF = NULL;
+            uint32_t cbIndicesTF = 0;
+            rc = dxReadBuffer(pDevice, pSavedIndexBuffer, (uint32_t)offIndicesTF, cVertices * cbIndexTF, &pvIndicesTF, &cbIndicesTF);
+            if (RT_SUCCESS(rc))
+            {
+                Assert(cbIndicesTF == cVertices * cbIndexTF);
+                if (cbIndexTF == sizeof(uint16_t))
+                    cIndices = dxTriangleFanToList((uint16_t *)pvIndicesTF, cbIndicesTF / cbIndexTF, paIndices);
+                else
+                    cIndices = dxTriangleFanToList((uint32_t *)pvIndicesTF, cbIndicesTF / cbIndexTF, paIndices);
+                RTMemFree(pvIndicesTF);
+            }
+        }
+        else
+        {
+            for (uint32_t i = 2; i < cVertices; ++i)
+            {
+                paIndices[cIndices++] = 0;
+                paIndices[cIndices++] = i - 1;
+                paIndices[cIndices++] = i;
+            }
+        }
+    }
+
+    if (cIndices)
+    {
+        D3D11_SUBRESOURCE_DATA InitData;
+        InitData.pSysMem          = paIndices;
+        InitData.SysMemPitch      = cIndices * sizeof(uint32_t);
+        InitData.SysMemSlicePitch = cIndices * sizeof(uint32_t);
+
+        D3D11_BUFFER_DESC bd;
+        RT_ZERO(bd);
+        bd.ByteWidth           = cIndices * sizeof(uint32_t);
+        bd.Usage               = D3D11_USAGE_IMMUTABLE;
+        bd.BindFlags           = D3D11_BIND_INDEX_BUFFER;
+        //bd.CPUAccessFlags      = 0;
+        //bd.MiscFlags           = 0;
+        //bd.StructureByteStride = 0;
+
+        ID3D11Buffer *pIndexBuffer = NULL;
+        HRESULT hr = pDevice->pDevice->CreateBuffer(&bd, &InitData, &pIndexBuffer);
+        if (SUCCEEDED(hr))
+        {
+            /* Set up the device state. */
+            pDevice->pImmediateContext->IASetIndexBuffer(pIndexBuffer, DXGI_FORMAT_R32_UINT, 0);
+            pDevice->pImmediateContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+            if (dxBeginCapture(pThisCC, pDXContext))
+            {
+                pDevice->pImmediateContext->DrawIndexedInstanced(cIndices, cInstances, 0, iBaseVertex, iStartInstance);
+                dxEndCapture(pDevice, pDXContext);
+            }
+            pDevice->pImmediateContext->DrawIndexedInstanced(cIndices, cInstances, 0, iBaseVertex, iStartInstance);
+
+            /* Restore the device state. */
+            pDevice->pImmediateContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            pDevice->pImmediateContext->IASetIndexBuffer(pSavedIndexBuffer, SavedFormat, SavedOffset);
+            D3D_RELEASE(pIndexBuffer);
+        }
+        else
+            AssertFailedStmt(rc = VERR_NO_MEMORY);
+    }
+
+    /* Cleanup. */
+    RTMemFree(paIndices);
+    D3D_RELEASE(pSavedIndexBuffer);
+    return rc;
+}
+
+
+/**
+ * Emulates an indirect draw of SVGA3D_PRIMITIVE_TRIANGLEFAN.
+ *
+ * @returns VBox status code.
+ * @param   pThisCC             The VGA/VMSVGA state for ring-3.
+ * @param   pDXContext          The DX context.
+ * @param   pDevice             The DX device.
+ * @param   fIndexed            Whether this is an indexed draw.
+ * @param   pBufferForArgs      The buffer with the draw arguments.
+ * @param   byteOffsetForArgs   Offset of the arguments in the buffer.
+ */
+static int dxDrawTriangleFanIndirect(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, DXDEVICE *pDevice, bool fIndexed,
+                                     ID3D11Buffer *pBufferForArgs, uint32_t byteOffsetForArgs)
+{
+    if (!pBufferForArgs)
+        return VINF_SUCCESS;
+
+    void *pvArgs = NULL;
+    uint32_t cbArgs = 0;
+    uint32_t const cbExpected = fIndexed ? sizeof(D3D11_DRAW_INDEXED_INSTANCED_INDIRECT_ARGS) : sizeof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS);
+    int rc = dxReadBuffer(pDevice, pBufferForArgs, byteOffsetForArgs, cbExpected, &pvArgs, &cbArgs);
+    if (RT_FAILURE(rc))
+        return rc;
+
+    if (cbArgs != cbExpected)
+        rc = VERR_INVALID_STATE;
+    else if (fIndexed)
+    {
+        D3D11_DRAW_INDEXED_INSTANCED_INDIRECT_ARGS const *pArgs = (D3D11_DRAW_INDEXED_INSTANCED_INDIRECT_ARGS *)pvArgs;
+        rc = dxDrawTriangleFan(pThisCC, pDXContext, pDevice, true /* fIndexed */, pArgs->IndexCountPerInstance, pArgs->InstanceCount,
+                               pArgs->StartIndexLocation, pArgs->BaseVertexLocation, pArgs->StartInstanceLocation);
+    }
+    else
+    {
+        D3D11_DRAW_INSTANCED_INDIRECT_ARGS const *pArgs = (D3D11_DRAW_INSTANCED_INDIRECT_ARGS *)pvArgs;
+        rc = dxDrawTriangleFan(pThisCC, pDXContext, pDevice, false /* fIndexed */, pArgs->VertexCountPerInstance, pArgs->InstanceCount,
+                               0 /* iStartIndex */, (int32_t)pArgs->StartVertexLocation, pArgs->StartInstanceLocation);
+    }
+    RTMemFree(pvArgs);
+    return rc;
+}
+
+
 static DECLCALLBACK(int) vmsvga3dBackDXDraw(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, uint32_t vertexCount, uint32_t startVertexLocation)
 {
     PVMSVGA3DBACKEND pBackend = pThisCC->svga.p3dState->pBackend;
@@ -9646,6 +9855,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDraw(PVGASTATECC pThisCC, PVMSVGA3DDXCONT
         dxDbgDumpVertices_Draw(pThisCC, pDXContext, vertexCount, startVertexLocation);
 #endif
 
+    int rc = VINF_SUCCESS;
     if (pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN)
     {
         if (dxBeginCapture(pThisCC, pDXContext))
@@ -9657,78 +9867,8 @@ static DECLCALLBACK(int) vmsvga3dBackDXDraw(PVGASTATECC pThisCC, PVMSVGA3DDXCONT
         pDevice->pImmediateContext->Draw(vertexCount, startVertexLocation);
     }
     else
-    {
-        /*
-         * Emulate SVGA3D_PRIMITIVE_TRIANGLEFAN using an indexed draw of a triangle list.
-         */
-
-        /* Make sure that 16 bit indices are enough and there are enough vertices to draw at least one triangle. */
-        if (vertexCount > 65535 || vertexCount < 3)
-        {
-            LogRelMax(1, ("VMSVGA: ignore Draw(TRIANGLEFAN, %u)\n", vertexCount));
-            return VERR_NOT_SUPPORTED;
-        }
-
-        /* Generate indices. */
-        UINT const IndexCount = 3 * (vertexCount - 2); /* 3_per_triangle * num_triangles */
-        UINT const cbAlloc = IndexCount * sizeof(USHORT);
-        USHORT *paIndices = (USHORT *)RTMemAlloc(cbAlloc);
-        AssertReturn(paIndices, VERR_NO_MEMORY);
-        USHORT iVertex = 1;
-        for (UINT i = 0; i < IndexCount; i+= 3)
-        {
-            paIndices[i] = 0;
-            paIndices[i + 1] = iVertex;
-            ++iVertex;
-            paIndices[i + 2] = iVertex;
-        }
-
-        D3D11_SUBRESOURCE_DATA InitData;
-        InitData.pSysMem          = paIndices;
-        InitData.SysMemPitch      = cbAlloc;
-        InitData.SysMemSlicePitch = cbAlloc;
-
-        D3D11_BUFFER_DESC bd;
-        RT_ZERO(bd);
-        bd.ByteWidth           = cbAlloc;
-        bd.Usage               = D3D11_USAGE_IMMUTABLE;
-        bd.BindFlags           = D3D11_BIND_INDEX_BUFFER;
-        //bd.CPUAccessFlags      = 0;
-        //bd.MiscFlags           = 0;
-        //bd.StructureByteStride = 0;
-
-        ID3D11Buffer *pIndexBuffer = 0;
-        HRESULT hr = pDevice->pDevice->CreateBuffer(&bd, &InitData, &pIndexBuffer);
-        Assert(SUCCEEDED(hr));RT_NOREF(hr);
-
-        /* Save the current index buffer. */
-        ID3D11Buffer *pSavedIndexBuffer = 0;
-        DXGI_FORMAT  SavedFormat = DXGI_FORMAT_UNKNOWN;
-        UINT         SavedOffset = 0;
-        pDevice->pImmediateContext->IAGetIndexBuffer(&pSavedIndexBuffer, &SavedFormat, &SavedOffset);
-
-        /* Set up the device state. */
-        pDevice->pImmediateContext->IASetIndexBuffer(pIndexBuffer, DXGI_FORMAT_R16_UINT, 0);
-        pDevice->pImmediateContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-        UINT const StartIndexLocation = 0;
-        INT const BaseVertexLocation = startVertexLocation;
-        if (dxBeginCapture(pThisCC, pDXContext))
-        {
-            pDevice->pImmediateContext->DrawIndexed(IndexCount, StartIndexLocation, BaseVertexLocation);
-            dxEndCapture(pDevice, pDXContext);
-        }
-        pDevice->pImmediateContext->DrawIndexed(IndexCount, StartIndexLocation, BaseVertexLocation);
-
-        /* Restore the device state. */
-        pDevice->pImmediateContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        pDevice->pImmediateContext->IASetIndexBuffer(pSavedIndexBuffer, SavedFormat, SavedOffset);
-        D3D_RELEASE(pSavedIndexBuffer);
-
-        /* Cleanup. */
-        D3D_RELEASE(pIndexBuffer);
-        RTMemFree(paIndices);
-    }
+        rc = dxDrawTriangleFan(pThisCC, pDXContext, pDevice, false /* fIndexed */, vertexCount, 1 /* cInstances */,
+                               0 /* iStartIndex */, (int32_t)startVertexLocation, 0 /* iStartInstance */);
 
     dxPostDraw(pDevice, pDXContext);
 
@@ -9736,7 +9876,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDraw(PVGASTATECC pThisCC, PVMSVGA3DDXCONT
     dxDeviceFlush(pDevice);
 #endif
 
-    return VINF_SUCCESS;
+    return rc;
 }
 
 static int dxReadBuffer(DXDEVICE *pDevice, ID3D11Buffer *pBuffer, UINT Offset, UINT Bytes, void **ppvData, uint32_t *pcbData)
@@ -9820,118 +9960,6 @@ static int dxReadBuffer(DXDEVICE *pDevice, ID3D11Buffer *pBuffer, UINT Offset, U
 }
 
 
-static int dxDrawIndexedTriangleFan(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, DXDEVICE *pDevice, uint32_t IndexCountTF, uint32_t StartIndexLocationTF, int32_t BaseVertexLocationTF)
-{
-    /*
-     * Emulate an indexed SVGA3D_PRIMITIVE_TRIANGLEFAN using an indexed draw of triangle list.
-     */
-
-    /* Make sure that 16 bit indices are enough and there are enough indices to draw at least one triangle. */
-    if (IndexCountTF > 65535 || IndexCountTF < 3)
-    {
-        LogRelMax(1, ("VMSVGA: ignore DrawIndexed(TRIANGLEFAN, %u)\n", IndexCountTF));
-        return VERR_NOT_SUPPORTED;
-    }
-
-    /* Save the current index buffer. */
-    ID3D11Buffer *pSavedIndexBuffer = 0;
-    DXGI_FORMAT  SavedFormat = DXGI_FORMAT_UNKNOWN;
-    UINT         SavedOffset = 0;
-    pDevice->pImmediateContext->IAGetIndexBuffer(&pSavedIndexBuffer, &SavedFormat, &SavedOffset);
-
-    AssertReturn(   SavedFormat == DXGI_FORMAT_R16_UINT
-                 || SavedFormat == DXGI_FORMAT_R32_UINT, VERR_NOT_SUPPORTED);
-
-    /* How many bytes are used by triangle fan indices. */
-    UINT const BytesPerIndexTF = SavedFormat == DXGI_FORMAT_R16_UINT ? 2 : 4;
-    UINT const BytesTF = BytesPerIndexTF * IndexCountTF;
-
-    /* Read the current index buffer content to obtain indices. */
-    void *pvDataTF;
-    uint32_t cbDataTF;
-    int rc = dxReadBuffer(pDevice, pSavedIndexBuffer, StartIndexLocationTF, BytesTF, &pvDataTF, &cbDataTF);
-    AssertRCReturn(rc, rc);
-    AssertReturnStmt(cbDataTF >= BytesPerIndexTF, RTMemFree(pvDataTF), VERR_INVALID_STATE);
-
-    /* Generate indices for triangle list. */
-    UINT const IndexCount = 3 * (IndexCountTF - 2); /* 3_per_triangle * num_triangles */
-    UINT const cbAlloc = IndexCount * sizeof(USHORT);
-    USHORT *paIndices = (USHORT *)RTMemAlloc(cbAlloc);
-    AssertReturnStmt(paIndices, RTMemFree(pvDataTF), VERR_NO_MEMORY);
-
-    USHORT iVertex = 1;
-    if (BytesPerIndexTF == 2)
-    {
-        USHORT *paIndicesTF = (USHORT *)pvDataTF;
-        for (UINT i = 0; i < IndexCount; i+= 3)
-        {
-            paIndices[i] = paIndicesTF[0];
-            AssertBreakStmt(iVertex < IndexCountTF, rc = VERR_INVALID_STATE);
-            paIndices[i + 1] = paIndicesTF[iVertex];
-            ++iVertex;
-            AssertBreakStmt(iVertex < IndexCountTF, rc = VERR_INVALID_STATE);
-            paIndices[i + 2] = paIndicesTF[iVertex];
-        }
-    }
-    else
-    {
-        UINT *paIndicesTF = (UINT *)pvDataTF;
-        for (UINT i = 0; i < IndexCount; i+= 3)
-        {
-            paIndices[i] = paIndicesTF[0];
-            AssertBreakStmt(iVertex < IndexCountTF, rc = VERR_INVALID_STATE);
-            paIndices[i + 1] = paIndicesTF[iVertex];
-            ++iVertex;
-            AssertBreakStmt(iVertex < IndexCountTF, rc = VERR_INVALID_STATE);
-            paIndices[i + 2] = paIndicesTF[iVertex];
-        }
-    }
-
-    D3D11_SUBRESOURCE_DATA InitData;
-    InitData.pSysMem          = paIndices;
-    InitData.SysMemPitch      = cbAlloc;
-    InitData.SysMemSlicePitch = cbAlloc;
-
-    D3D11_BUFFER_DESC bd;
-    RT_ZERO(bd);
-    bd.ByteWidth           = cbAlloc;
-    bd.Usage               = D3D11_USAGE_IMMUTABLE;
-    bd.BindFlags           = D3D11_BIND_INDEX_BUFFER;
-    //bd.CPUAccessFlags      = 0;
-    //bd.MiscFlags           = 0;
-    //bd.StructureByteStride = 0;
-
-    ID3D11Buffer *pIndexBuffer = 0;
-    HRESULT hr = pDevice->pDevice->CreateBuffer(&bd, &InitData, &pIndexBuffer);
-    Assert(SUCCEEDED(hr));RT_NOREF(hr);
-
-    /* Set up the device state. */
-    pDevice->pImmediateContext->IASetIndexBuffer(pIndexBuffer, DXGI_FORMAT_R16_UINT, 0);
-    pDevice->pImmediateContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    UINT const StartIndexLocation = 0;
-    INT const BaseVertexLocation = BaseVertexLocationTF;
-    if (dxBeginCapture(pThisCC, pDXContext))
-    {
-        pDevice->pImmediateContext->DrawIndexed(IndexCount, StartIndexLocation, BaseVertexLocation);
-        dxEndCapture(pDevice, pDXContext);
-    }
-    pDevice->pImmediateContext->DrawIndexed(IndexCount, StartIndexLocation, BaseVertexLocation);
-
-    /* Restore the device state. */
-    pDevice->pImmediateContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    pDevice->pImmediateContext->IASetIndexBuffer(pSavedIndexBuffer, SavedFormat, SavedOffset);
-    D3D_RELEASE(pSavedIndexBuffer);
-
-    /* Cleanup. */
-    D3D_RELEASE(pIndexBuffer);
-    RTMemFree(paIndices);
-    RTMemFree(pvDataTF);
-
-    return VINF_SUCCESS;
-}
-
-
 static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexed(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, uint32_t indexCount, uint32_t startIndexLocation, int32_t baseVertexLocation)
 {
     PVMSVGA3DBACKEND pBackend = pThisCC->svga.p3dState->pBackend;
@@ -9947,6 +9975,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexed(PVGASTATECC pThisCC, PVMSVGA3
         dxDbgDumpVertices_DrawIndexed(pThisCC, pDXContext, indexCount, startIndexLocation, baseVertexLocation);
 #endif
 
+    int rc = VINF_SUCCESS;
     if (pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN)
     {
         if (dxBeginCapture(pThisCC, pDXContext))
@@ -9958,9 +9987,8 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexed(PVGASTATECC pThisCC, PVMSVGA3
         pDevice->pImmediateContext->DrawIndexed(indexCount, startIndexLocation, baseVertexLocation);
     }
     else
-    {
-        dxDrawIndexedTriangleFan(pThisCC, pDXContext, pDevice, indexCount, startIndexLocation, baseVertexLocation);
-    }
+        rc = dxDrawTriangleFan(pThisCC, pDXContext, pDevice, true /* fIndexed */, indexCount, 1 /* cInstances */,
+                               startIndexLocation, baseVertexLocation, 0 /* iStartInstance */);
 
     dxPostDraw(pDevice, pDXContext);
 
@@ -9968,7 +9996,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexed(PVGASTATECC pThisCC, PVMSVGA3
     dxDeviceFlush(pDevice);
 #endif
 
-    return VINF_SUCCESS;
+    return rc;
 }
 
 
@@ -9988,15 +10016,20 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawInstanced(PVGASTATECC pThisCC, PVMSVG
         dxDbgDumpVertices_DrawInstanced(pThisCC, pDXContext, vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
 #endif
 
-    Assert(pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN);
-
-    if (dxBeginCapture(pThisCC, pDXContext))
+    int rc = VINF_SUCCESS;
+    if (pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN)
     {
-        pDevice->pImmediateContext->DrawInstanced(vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
-        dxEndCapture(pDevice, pDXContext);
-    }
+        if (dxBeginCapture(pThisCC, pDXContext))
+        {
+            pDevice->pImmediateContext->DrawInstanced(vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
+            dxEndCapture(pDevice, pDXContext);
+        }
 
-    pDevice->pImmediateContext->DrawInstanced(vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
+        pDevice->pImmediateContext->DrawInstanced(vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
+    }
+    else
+        rc = dxDrawTriangleFan(pThisCC, pDXContext, pDevice, false /* fIndexed */, vertexCountPerInstance, instanceCount,
+                               0 /* iStartIndex */, (int32_t)startVertexLocation, startInstanceLocation);
 
     dxPostDraw(pDevice, pDXContext);
 
@@ -10004,7 +10037,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawInstanced(PVGASTATECC pThisCC, PVMSVG
     dxDeviceFlush(pDevice);
 #endif
 
-    return VINF_SUCCESS;
+    return rc;
 }
 
 
@@ -10024,15 +10057,20 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexedInstanced(PVGASTATECC pThisCC,
         dxDbgDumpVertices_DrawIndexedInstanced(pThisCC, pDXContext, indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
 #endif
 
-    Assert(pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN);
-
-    if (dxBeginCapture(pThisCC, pDXContext))
+    int rc = VINF_SUCCESS;
+    if (pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN)
     {
-        pDevice->pImmediateContext->DrawIndexedInstanced(indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
-        dxEndCapture(pDevice, pDXContext);
-    }
+        if (dxBeginCapture(pThisCC, pDXContext))
+        {
+            pDevice->pImmediateContext->DrawIndexedInstanced(indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
+            dxEndCapture(pDevice, pDXContext);
+        }
 
-    pDevice->pImmediateContext->DrawIndexedInstanced(indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
+        pDevice->pImmediateContext->DrawIndexedInstanced(indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
+    }
+    else
+        rc = dxDrawTriangleFan(pThisCC, pDXContext, pDevice, true /* fIndexed */, indexCountPerInstance, instanceCount,
+                               startIndexLocation, baseVertexLocation, startInstanceLocation);
 
     dxPostDraw(pDevice, pDXContext);
 
@@ -10040,7 +10078,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexedInstanced(PVGASTATECC pThisCC,
     dxDeviceFlush(pDevice);
 #endif
 
-    return VINF_SUCCESS;
+    return rc;
 }
 
 
@@ -13011,15 +13049,19 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexedInstancedIndirect(PVGASTATECC 
 
     dxSetupPipeline(pThisCC, pDXContext);
 
-    Assert(pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN);
-
-    if (dxBeginCapture(pThisCC, pDXContext))
+    int rc = VINF_SUCCESS;
+    if (pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN)
     {
-        pDevice->pImmediateContext->DrawIndexedInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
-        dxEndCapture(pDevice, pDXContext);
-    }
+        if (dxBeginCapture(pThisCC, pDXContext))
+        {
+            pDevice->pImmediateContext->DrawIndexedInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
+            dxEndCapture(pDevice, pDXContext);
+        }
 
-    pDevice->pImmediateContext->DrawIndexedInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
+        pDevice->pImmediateContext->DrawIndexedInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
+    }
+    else
+        rc = dxDrawTriangleFanIndirect(pThisCC, pDXContext, pDevice, true /* fIndexed */, pBufferForArgs, byteOffsetForArgs);
 
     dxPostDraw(pDevice, pDXContext);
 
@@ -13027,7 +13069,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexedInstancedIndirect(PVGASTATECC 
     dxDeviceFlush(pDevice);
 #endif
 
-    return VINF_SUCCESS;
+    return rc;
 }
 
 
@@ -13056,15 +13098,19 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawInstancedIndirect(PVGASTATECC pThisCC
 
     dxSetupPipeline(pThisCC, pDXContext);
 
-    Assert(pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN);
-
-    if (dxBeginCapture(pThisCC, pDXContext))
+    int rc = VINF_SUCCESS;
+    if (pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN)
     {
-        pDevice->pImmediateContext->DrawInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
-        dxEndCapture(pDevice, pDXContext);
-    }
+        if (dxBeginCapture(pThisCC, pDXContext))
+        {
+            pDevice->pImmediateContext->DrawInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
+            dxEndCapture(pDevice, pDXContext);
+        }
 
-    pDevice->pImmediateContext->DrawInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
+        pDevice->pImmediateContext->DrawInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
+    }
+    else
+        rc = dxDrawTriangleFanIndirect(pThisCC, pDXContext, pDevice, false /* fIndexed */, pBufferForArgs, byteOffsetForArgs);
 
     dxPostDraw(pDevice, pDXContext);
 
@@ -13072,7 +13118,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawInstancedIndirect(PVGASTATECC pThisCC
     dxDeviceFlush(pDevice);
 #endif
 
-    return VINF_SUCCESS;
+    return rc;
 }
 
 
