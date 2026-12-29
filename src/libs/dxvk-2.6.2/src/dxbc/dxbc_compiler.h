@@ -170,6 +170,9 @@ namespace dxvk {
     uint32_t builtinViewportId    = 0;
     uint32_t builtinInvocationId  = 0;
     uint32_t invocationCount      = 0;
+#ifdef VBOX
+    uint32_t outputComponentCount = 0;
+#endif
 
     bool needsOutputSetup = false;
   };

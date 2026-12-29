@@ -43,13 +43,34 @@ namespace dxvk {
     uint32_t numCullPlanes = 0;
   };
   
+#ifdef VBOX
+  /**
+   * \brief Array with bounds checks
+   *
+   * Register indices come from an untrusted guest. Instructions
+   * can use operands of the wrong type, so that the check in the
+   * decoder is not sufficient here.
+   */
+  template<typename T, size_t N>
+  struct DxbcCheckedArray : public std::array<T, N> {
+          T& operator [] (size_t i)       { return this->at(i); }
+    const T& operator [] (size_t i) const { return this->at(i); }
+  };
+
+#endif
   /**
    * \brief Shader analysis info
    */
   struct DxbcAnalysisInfo {
+#ifdef VBOX
+    DxbcCheckedArray<DxbcUavInfo, 64>   uavInfos;
+    DxbcCheckedArray<DxbcSrvInfo, 128>  srvInfos;
+    DxbcCheckedArray<DxbcRegMask, 4096> xRegMasks;
+#else
     std::array<DxbcUavInfo, 64>   uavInfos;
     std::array<DxbcSrvInfo, 128>  srvInfos;
     std::array<DxbcRegMask, 4096> xRegMasks;
+#endif
     
     DxbcClipCullInfo clipCullIn;
     DxbcClipCullInfo clipCullOut;
