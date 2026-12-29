@@ -38,6 +38,25 @@ namespace dxvk {
         ? InitHostVisibleBuffer(pBuffer, pInitialData)
         : InitDeviceLocalBuffer(pBuffer, pInitialData);
     }
+
+#ifdef VBOX
+    // Stream output can append to a buffer that it has never written to.
+    // The GPU reads the write position then, so it must not be undefined.
+    DxvkBufferSlice counterSlice = pBuffer->GetSOCounter();
+
+    if (counterSlice.defined()) {
+      std::lock_guard<dxvk::mutex> lock(m_mutex);
+      m_transferCommands += 1;
+
+      EmitCs([
+        cBuffer = counterSlice.buffer()
+      ] (DxvkContext* ctx) {
+        ctx->initBuffer(cBuffer);
+      });
+
+      ThrottleAllocationLocked();
+    }
+#endif
   }
   
 

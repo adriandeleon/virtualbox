@@ -286,6 +286,18 @@ typedef struct DXSHADER
 
     uint32_t                    soid;               /* Stream output declarations for geometry shaders. */
 
+    /* Vertex shaders only: geometry shaders which write the vertex shader output to the stream output targets. */
+    struct
+    {
+        uint32_t                soid;               /* Stream output declarations of the geometry shaders. */
+        ID3D11GeometryShader   *apGeometryShader[VGPU10_PRIMITIVE_SM40_MAX + 1]; /* Index is VGPU10_PRIMITIVE. */
+    } capture;
+
+#ifdef VBOX_WITH_DXVK
+    /* Geometry shaders only: the same shader without stream output, see dxBeginCapture. */
+    ID3D11GeometryShader       *pGeometryShaderNoSO;
+#endif
+
     DXShaderInfo                shaderInfo;
 } DXSHADER;
 
@@ -1959,7 +1971,7 @@ static uint32_t dxGetRenderTargetViewSid(PVMSVGA3DDXCONTEXT pDXContext, uint32_t
 }
 #endif
 
-static int dxDefineStreamOutput(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3dStreamOutputId soid, SVGACOTableDXStreamOutputEntry const *pEntry, DXSHADER *pDXShader)
+static int dxDefineStreamOutput(PVGASTATECC pThisCC, SVGACOTableDXStreamOutputEntry const *pEntry, DXShaderInfo const *pShaderInfo, DXSTREAMOUTPUT *pDXStreamOutput)
 {
     ASSERT_GUEST_RETURN(pEntry->numOutputStreamEntries <= SVGA3D_MAX_STREAMOUT_DECLS, VERR_INVALID_PARAMETER);
     ASSERT_GUEST_RETURN(pEntry->numOutputStreamStrides <= SVGA3D_DX_MAX_SOTARGETS, VERR_INVALID_PARAMETER);
@@ -1967,12 +1979,6 @@ static int dxDefineStreamOutput(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXConte
                         || pEntry->rasterizedStream == SVGA3D_DX_SO_NO_RASTERIZED_STREAM, VERR_INVALID_PARAMETER);
 
     PVMSVGAR3STATE const pSvgaR3State = pThisCC->svga.pSvgaR3State;
-
-    soid = dxStreamOutputId(pDXContext, soid);
-    if (soid == SVGA3D_INVALID_ID)
-        return VERR_INVALID_PARAMETER;
-
-    DXSTREAMOUTPUT *pDXStreamOutput = &pDXContext->pBackendDXContext->paStreamOutput[soid];
 
     /* Make D3D11_SO_DECLARATION_ENTRY array from SVGA3dStreamOutputDeclarationEntry. */
     SVGA3dStreamOutputDeclarationEntry const *paDecls;
@@ -2016,37 +2022,7 @@ static int dxDefineStreamOutput(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXConte
         pDst->OutputSlot     = pSrc->outputSlot;
     }
 
-    uint32_t MaxSemanticIndex = 0;
-    for (uint32_t i = 0; i < pDXStreamOutput->cDeclarationEntry; ++i)
-    {
-        D3D11_SO_DECLARATION_ENTRY *pDeclarationEntry = &pDXStreamOutput->aDeclarationEntry[i];
-        SVGA3dStreamOutputDeclarationEntry const *decl = &paDecls[i];
-
-        /* Find the corresponding register and mask in the GS shader output. */
-        int idxFound = -1;
-        for (uint32_t iOutputEntry = 0; iOutputEntry < pDXShader->shaderInfo.cOutputSignature; ++iOutputEntry)
-        {
-            SVGA3dDXSignatureEntry const *pOutputEntry = &pDXShader->shaderInfo.aOutputSignature[iOutputEntry];
-            if (   pOutputEntry->registerIndex == decl->registerIndex
-                && (decl->registerMask & ~pOutputEntry->mask) == 0) /* SO decl mask is a subset of shader output mask. */
-            {
-                idxFound = iOutputEntry;
-                break;
-            }
-        }
-
-        if (idxFound >= 0)
-        {
-            DXShaderAttributeSemantic const *pOutputSemantic = &pDXShader->shaderInfo.aOutputSemantic[idxFound];
-            pDeclarationEntry->SemanticName = pOutputSemantic->pcszSemanticName;
-            pDeclarationEntry->SemanticIndex = pOutputSemantic->SemanticIndex;
-            MaxSemanticIndex = RT_MAX(MaxSemanticIndex, pOutputSemantic->SemanticIndex);
-        }
-        else
-            AssertFailed();
-    }
-
-    /* A geometry shader may return components of the same register as different attributes:
+    /* A shader may return components of the same register as different attributes:
      *
      *   Output signature
      *   Name           Index Mask        Register
@@ -2061,7 +2037,7 @@ static int dxDefineStreamOutput(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXConte
      *   ATTRIB         2             0              2
      *   ATTRIB         3             0              1
      *
-     * Stream output declaration can have multiple entries for the same attribute.
+     * Stream output declaration can have multiple entries for the same attribute or can use only a part of it.
      * In this case StartComponent is the offset within the attribute.
      *
      *   Output signature
@@ -2070,33 +2046,55 @@ static int dxDefineStreamOutput(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXConte
      *
      *   Stream output declaration
      *   SemanticName   SemanticIndex StartComponent ComponentCount
-     *   ATTRIB         0             0              1
      *   ATTRIB         0             1              1
+     *   ATTRIB         0             2              1
      *
      * StartComponent has been computed as the component offset in a register:
      * 'StartComponent = iFirstBit > 0 ? iFirstBit - 1 : 0;'.
      *
      * StartComponent must be the offset in an attribute.
      */
-    for (uint32_t SemanticIndex = 0; SemanticIndex <= MaxSemanticIndex; ++SemanticIndex)
+    for (uint32_t i = 0; i < pDXStreamOutput->cDeclarationEntry; ++i)
     {
-        /* Find minimum StartComponent value for this attribute. */
-        uint32_t MinStartComponent = UINT32_MAX;
-        for (uint32_t i = 0; i < pDXStreamOutput->cDeclarationEntry; ++i)
+        D3D11_SO_DECLARATION_ENTRY *pDeclarationEntry = &pDXStreamOutput->aDeclarationEntry[i];
+        SVGA3dStreamOutputDeclarationEntry const *decl = &paDecls[i];
+
+        if (decl->registerIndex == SVGA3D_INVALID_ID)
         {
-            D3D11_SO_DECLARATION_ENTRY *pDeclarationEntry = &pDXStreamOutput->aDeclarationEntry[i];
-            if (pDeclarationEntry->SemanticIndex == SemanticIndex)
-                MinStartComponent = RT_MIN(MinStartComponent, pDeclarationEntry->StartComponent);
+            /* A gap in the output buffer. SemanticName is NULL in this case. */
+            pDeclarationEntry->StartComponent = 0;
+            continue;
         }
 
-        AssertContinue(MinStartComponent != UINT32_MAX);
-
-        /* Adjust the StartComponent to start from 0 for this attribute. */
-        for (uint32_t i = 0; i < pDXStreamOutput->cDeclarationEntry; ++i)
+        /* Find the corresponding register and mask in the shader output. */
+        int idxFound = -1;
+        for (uint32_t iOutputEntry = 0; iOutputEntry < pShaderInfo->cOutputSignature; ++iOutputEntry)
         {
-            D3D11_SO_DECLARATION_ENTRY *pDeclarationEntry = &pDXStreamOutput->aDeclarationEntry[i];
-            if (pDeclarationEntry->SemanticIndex == SemanticIndex)
-                pDeclarationEntry->StartComponent -= MinStartComponent;
+            SVGA3dDXSignatureEntry const *pOutputEntry = &pShaderInfo->aOutputSignature[iOutputEntry];
+            if (   pOutputEntry->registerIndex == decl->registerIndex
+                && (decl->registerMask & ~pOutputEntry->mask) == 0) /* SO decl mask is a subset of shader output mask. */
+            {
+                idxFound = iOutputEntry;
+                break;
+            }
+        }
+
+        if (idxFound >= 0)
+        {
+            DXShaderAttributeSemantic const *pOutputSemantic = &pShaderInfo->aOutputSemantic[idxFound];
+            pDeclarationEntry->SemanticName = pOutputSemantic->pcszSemanticName;
+            pDeclarationEntry->SemanticIndex = pOutputSemantic->SemanticIndex;
+
+            unsigned const iFirstBit = ASMBitFirstSetU32(pShaderInfo->aOutputSignature[idxFound].mask & 0xF);
+            if (iFirstBit > 0 && pDeclarationEntry->StartComponent >= iFirstBit - 1)
+                pDeclarationEntry->StartComponent -= iFirstBit - 1;
+        }
+        else
+        {
+            /* The shader does not write this register. Leave a gap in the output buffer. */
+            Log(("Stream output: declaration %u: no output register %u mask 0x%x\n",
+                 i, decl->registerIndex, decl->registerMask));
+            pDeclarationEntry->StartComponent = 0;
         }
     }
 
@@ -2109,6 +2107,68 @@ static int dxDefineStreamOutput(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXConte
 static void dxDestroyStreamOutput(DXSTREAMOUTPUT *pDXStreamOutput)
 {
     RT_ZERO(*pDXStreamOutput);
+}
+
+
+/* Release geometry shaders which capture the output of a vertex shader. */
+static void dxReleaseCaptureShaders(DXSHADER *pDXShader)
+{
+    for (unsigned i = 0; i < RT_ELEMENTS(pDXShader->capture.apGeometryShader); ++i)
+        D3D_RELEASE(pDXShader->capture.apGeometryShader[i]);
+    pDXShader->capture.soid = SVGA_ID_INVALID;
+#ifdef VBOX_WITH_DXVK
+    D3D_RELEASE(pDXShader->pGeometryShaderNoSO);
+#endif
+}
+
+
+/* Release the capture shaders which were created for the stream output declarations.
+ * SVGA_ID_INVALID soid means all declarations. */
+static void dxInvalidateCaptureShaders(PVMSVGA3DDXCONTEXT pDXContext, SVGA3dStreamOutputId soid)
+{
+    PVMSVGA3DBACKENDDXCONTEXT pBackendDXContext = pDXContext->pBackendDXContext;
+    for (uint32_t i = 0; i < pBackendDXContext->cShader; ++i)
+    {
+        DXSHADER *pDXShader = &pBackendDXContext->paShader[i];
+        if (soid == SVGA_ID_INVALID || pDXShader->capture.soid == soid)
+            dxReleaseCaptureShaders(pDXShader);
+    }
+}
+
+
+/* Create a geometry shader which writes to the stream output targets. */
+static HRESULT dxCreateGeometryShaderWithStreamOutput(DXDEVICE *pDXDevice, void const *pvDXBC, uint32_t cbDXBC,
+                                                      SVGACOTableDXStreamOutputEntry const *pEntry,
+                                                      DXSTREAMOUTPUT const *pDXStreamOutput,
+                                                      UINT RasterizedStream, ID3D11GeometryShader **ppGeometryShader)
+{
+    /* The size of the vertex data for each target. */
+    UINT aStrides[SVGA3D_DX_MAX_SOTARGETS];
+    RT_ZERO(aStrides);
+    UINT cStrides = 0;
+    for (uint32_t i = 0; i < pDXStreamOutput->cDeclarationEntry; ++i)
+    {
+        D3D11_SO_DECLARATION_ENTRY const *pDeclarationEntry = &pDXStreamOutput->aDeclarationEntry[i];
+        ASSERT_GUEST_RETURN(pDeclarationEntry->OutputSlot < RT_ELEMENTS(aStrides), E_INVALIDARG);
+        aStrides[pDeclarationEntry->OutputSlot] += pDeclarationEntry->ComponentCount * sizeof(uint32_t);
+        ASSERT_GUEST_RETURN(aStrides[pDeclarationEntry->OutputSlot] <= D3D11_SO_BUFFER_MAX_STRIDE_IN_BYTES, E_INVALIDARG);
+        cStrides = RT_MAX(cStrides, pDeclarationEntry->OutputSlot + 1U);
+    }
+
+    /* The guest stride can be greater if there is a gap after the last attribute.
+     * numOutputStreamStrides is 0 if the guest did not use a mob for the declarations, but strides are valid then too. */
+    for (uint32_t i = 0; i < cStrides; ++i)
+    {
+        uint32_t const cbStride = pEntry->streamOutputStrideInBytes[i];
+        if (   cbStride > aStrides[i]
+            && cbStride <= D3D11_SO_BUFFER_MAX_STRIDE_IN_BYTES
+            && (cbStride & 3) == 0)
+            aStrides[i] = cbStride;
+    }
+
+    return pDXDevice->pDevice->CreateGeometryShaderWithStreamOutput(pvDXBC, cbDXBC,
+        pDXStreamOutput->aDeclarationEntry, pDXStreamOutput->cDeclarationEntry,
+        cStrides ? aStrides : NULL, cStrides, RasterizedStream, /*pClassLinkage=*/ NULL, ppGeometryShader);
 }
 
 static D3D11_BLEND dxBlendFactorAlpha(uint8_t svgaBlend)
@@ -2651,11 +2711,9 @@ static HRESULT dxShaderCreate(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext
                 SVGACOTableDXStreamOutputEntry const *pEntry = &pDXContext->cot.paStreamOutput[soid];
                 DXSTREAMOUTPUT *pDXStreamOutput = &pDXContext->pBackendDXContext->paStreamOutput[soid];
 
-                hr = pDevice->pDevice->CreateGeometryShaderWithStreamOutput(pDXShader->pvDXBC, pDXShader->cbDXBC,
-                    pDXStreamOutput->aDeclarationEntry, pDXStreamOutput->cDeclarationEntry,
-                    pEntry->numOutputStreamStrides ? pEntry->streamOutputStrideInBytes : NULL, pEntry->numOutputStreamStrides,
-                    pEntry->rasterizedStream,
-                    /*pClassLinkage=*/ NULL, &pDXShader->pGeometryShader);
+                hr = dxCreateGeometryShaderWithStreamOutput(pDevice, pDXShader->pvDXBC, pDXShader->cbDXBC,
+                                                            pEntry, pDXStreamOutput, pEntry->rasterizedStream,
+                                                            &pDXShader->pGeometryShader);
                 AssertBreak(SUCCEEDED(hr));
 
                 pDXShader->soid = soid;
@@ -2940,75 +2998,6 @@ static bool dxIsDepthStencilFormat(DXGI_FORMAT dxgiFormat)
     }
 
     return false;
-}
-
-
-/** @todo Use vmsvga3dBackSurfaceCreateResource instead */
-static int vmsvga3dBackSurfaceCreateSoBuffer(PVGASTATECC pThisCC, PVMSVGA3DSURFACE pSurface)
-{
-    DXDEVICE *pDevice = dxDeviceGet(pThisCC->svga.p3dState);
-    AssertReturn(pDevice->pDevice, VERR_INVALID_STATE);
-
-    /* Buffers should be created as such. */
-    AssertReturn(RT_BOOL(pSurface->f.surfaceFlags & SVGA3D_SURFACE_BIND_STREAM_OUTPUT), VERR_INVALID_PARAMETER);
-
-    if (pSurface->pBackendSurface != NULL)
-    {
-        AssertFailed(); /** @todo Should the function not be used like that? */
-        vmsvga3dBackSurfaceDestroy(pThisCC, false, pSurface);
-    }
-
-    PVMSVGA3DBACKENDSURFACE pBackendSurface;
-    int rc = dxBackendSurfaceAlloc(&pBackendSurface);
-    AssertRCReturn(rc, rc);
-
-    D3D11_BUFFER_DESC bd;
-    RT_ZERO(bd);
-    bd.ByteWidth           = pSurface->paMipmapLevels[0].cbSurface;
-    bd.Usage               = D3D11_USAGE_DEFAULT;
-    bd.BindFlags           = dxBindFlags(pSurface->f.surfaceFlags);
-    bd.CPUAccessFlags      = 0; /// @todo ? D3D11_CPU_ACCESS_READ;
-    bd.MiscFlags           = 0;
-    bd.StructureByteStride = 0;
-
-    HRESULT hr = pDevice->pDevice->CreateBuffer(&bd, 0, &pBackendSurface->u.pBuffer);
-    if (SUCCEEDED(hr))
-    {
-        /* Map-able Buffer. */
-        bd.Usage          = D3D11_USAGE_DYNAMIC;
-        bd.BindFlags      = D3D11_BIND_SHADER_RESOURCE; /* Have to specify a supported flag, otherwise E_INVALIDARG will be returned. */
-        bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        hr = pDevice->pDevice->CreateBuffer(&bd, 0, &pBackendSurface->dynamic.pBuffer);
-        Assert(SUCCEEDED(hr));
-    }
-
-    if (SUCCEEDED(hr))
-    {
-        /* Staging texture. */
-        bd.Usage          = D3D11_USAGE_STAGING;
-        bd.BindFlags      = 0; /* No flags allowed. */
-        bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ | D3D11_CPU_ACCESS_WRITE;
-        hr = pDevice->pDevice->CreateBuffer(&bd, 0, &pBackendSurface->staging.pBuffer);
-        Assert(SUCCEEDED(hr));
-    }
-
-    if (SUCCEEDED(hr))
-    {
-        /*
-         * Success.
-         */
-        pBackendSurface->enmResType = VMSVGA3D_RESTYPE_BUFFER;
-        pBackendSurface->enmDxgiFormat = DXGI_FORMAT_UNKNOWN;
-        pSurface->pBackendSurface = pBackendSurface;
-        return VINF_SUCCESS;
-    }
-
-    /* Failure. */
-    D3D_RELEASE(pBackendSurface->u.pBuffer);
-    D3D_RELEASE(pBackendSurface->dynamic.pBuffer);
-    D3D_RELEASE(pBackendSurface->staging.pBuffer);
-    RTMemFree(pBackendSurface);
-    return VERR_NO_MEMORY;
 }
 
 
@@ -7094,7 +7083,7 @@ static int vboxDXMatchShaderSignatures(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT p
 
                 if (pDXStreamOutput->cDeclarationEntry == 0)
                 {
-                    int rc = dxDefineStreamOutput(pThisCC, pDXContext, soid, pStreamOutputEntry, pDXShader);
+                    int rc = dxDefineStreamOutput(pThisCC, pStreamOutputEntry, &pDXShader->shaderInfo, pDXStreamOutput);
                     AssertRCReturn(rc, rc);
 #ifdef LOG_ENABLED
                     Log6(("Stream output declaration:\n\n"));
@@ -9449,6 +9438,193 @@ static void dxSetupPipeline(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
 }
 
 
+/* Get the type of primitives which a geometry shader receives for the topology. */
+static VGPU10_PRIMITIVE dxCapturePrimitive(SVGA3dPrimitiveType enmTopology)
+{
+    switch (enmTopology)
+    {
+        case SVGA3D_PRIMITIVE_POINTLIST:
+            return VGPU10_PRIMITIVE_POINT;
+        case SVGA3D_PRIMITIVE_LINELIST:
+        case SVGA3D_PRIMITIVE_LINESTRIP:
+            return VGPU10_PRIMITIVE_LINE;
+        case SVGA3D_PRIMITIVE_TRIANGLELIST:
+        case SVGA3D_PRIMITIVE_TRIANGLESTRIP:
+        case SVGA3D_PRIMITIVE_TRIANGLEFAN: /* Drawn as a triangle list. */
+            return VGPU10_PRIMITIVE_TRIANGLE;
+        case SVGA3D_PRIMITIVE_LINELIST_ADJ:
+        case SVGA3D_PRIMITIVE_LINESTRIP_ADJ:
+            return VGPU10_PRIMITIVE_LINE_ADJ;
+        case SVGA3D_PRIMITIVE_TRIANGLELIST_ADJ:
+        case SVGA3D_PRIMITIVE_TRIANGLESTRIP_ADJ:
+            return VGPU10_PRIMITIVE_TRIANGLE_ADJ;
+        default:
+            break;
+    }
+    return VGPU10_PRIMITIVE_UNDEFINED;
+}
+
+
+/* Create a geometry shader which writes the output of the vertex shader to the stream output targets. */
+static int dxCreateCaptureShader(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, SVGA3dStreamOutputId soid,
+                                 DXSHADER *pDXShaderVS, VGPU10_PRIMITIVE enmPrimitive)
+{
+    DXDEVICE *pDXDevice = dxDeviceGet(pThisCC->svga.p3dState);
+
+    /* The declarations depend on the shader. Do not use the shared DXSTREAMOUTPUT of the context. */
+    DXSTREAMOUTPUT *pDXStreamOutput = (DXSTREAMOUTPUT *)RTMemAllocZ(sizeof(*pDXStreamOutput));
+    AssertPtrReturn(pDXStreamOutput, VERR_NO_MEMORY);
+
+    int rc;
+    DXShaderInfo *pShaderInfo = (DXShaderInfo *)RTMemAllocZ(sizeof(*pShaderInfo));
+    if (pShaderInfo)
+    {
+        rc = DXShaderCreatePassthroughGS(&pDXShaderVS->shaderInfo, enmPrimitive, pShaderInfo);
+        if (RT_SUCCESS(rc))
+        {
+            SVGACOTableDXStreamOutputEntry const *pEntry = &pDXContext->cot.paStreamOutput[soid];
+            rc = dxDefineStreamOutput(pThisCC, pEntry, pShaderInfo, pDXStreamOutput);
+            if (RT_SUCCESS(rc))
+            {
+                void *pvDXBC = NULL;
+                uint32_t cbDXBC = 0;
+                rc = DXShaderCreateDXBC(pShaderInfo, &pvDXBC, &cbDXBC);
+                if (RT_SUCCESS(rc))
+                {
+                    HRESULT hr = dxCreateGeometryShaderWithStreamOutput(pDXDevice, pvDXBC, cbDXBC, pEntry, pDXStreamOutput,
+                                                                        D3D11_SO_NO_RASTERIZED_STREAM,
+                                                                        &pDXShaderVS->capture.apGeometryShader[enmPrimitive]);
+                    if (FAILED(hr))
+                        rc = VERR_NOT_SUPPORTED;
+                    RTMemFree(pvDXBC);
+                }
+            }
+            DXShaderFree(pShaderInfo);
+        }
+        RTMemFree(pShaderInfo);
+    }
+    else
+        rc = VERR_NO_MEMORY;
+
+    RTMemFree(pDXStreamOutput);
+    return rc;
+}
+
+
+/** Prepares for writing the vertex shader output to the stream output targets.
+ *
+ * The guest can use stream output without a geometry shader, but D3D11 writes to stream output targets only from
+ * a geometry shader. Therefore such draws are done twice: at first with a geometry shader, which writes vertices to
+ * the targets and does not draw anything, and then without it.
+ *
+ * DXVK does not rasterize anything if the geometry shader has stream output. Therefore draws with a guest geometry
+ * shader are also done twice there, the second time with the same shader but without stream output.
+ *
+ * Must be called after dxSetupPipeline.
+ *
+ * @returns true if the caller must issue the additional draw and then call dxEndCapture.
+ */
+static bool dxBeginCapture(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext)
+{
+    DXDEVICE *pDXDevice = dxDeviceGet(pThisCC->svga.p3dState);
+
+    SVGA3dStreamOutputId soid = pDXContext->svgaDXContext.streamOut.soid;
+    if (RT_LIKELY(soid == SVGA_ID_INVALID))
+        return false;
+
+    soid = dxStreamOutputId(pDXContext, soid);
+    soid = svgaStreamOutputId(pDXContext, soid);
+    if (   soid == SVGA3D_INVALID_ID
+        || pDXContext->cot.paStreamOutput[soid].numOutputStreamEntries == 0)
+        return false;
+
+    /* Is there a target? */
+    uint32_t idxTarget = 0;
+    while (   idxTarget < RT_ELEMENTS(pDXContext->svgaDXContext.streamOut.targets)
+           && pDXContext->svgaDXContext.streamOut.targets[idxTarget] == SVGA_ID_INVALID)
+        ++idxTarget;
+    if (idxTarget == RT_ELEMENTS(pDXContext->svgaDXContext.streamOut.targets))
+        return false;
+
+    SVGA3dShaderId const shaderIdVS = dxShaderId(pDXContext, pDXContext->svgaDXContext.shaderState[SVGA3D_SHADERTYPE_VS - SVGA3D_SHADERTYPE_MIN].shaderId);
+    SVGA3dShaderId const shaderIdDS = dxShaderId(pDXContext, pDXContext->svgaDXContext.shaderState[SVGA3D_SHADERTYPE_DS - SVGA3D_SHADERTYPE_MIN].shaderId);
+    SVGA3dShaderId const shaderIdGS = dxShaderId(pDXContext, pDXContext->svgaDXContext.shaderState[SVGA3D_SHADERTYPE_GS - SVGA3D_SHADERTYPE_MIN].shaderId);
+
+#ifdef VBOX_WITH_DXVK
+    if (shaderIdGS != SVGA3D_INVALID_ID)
+    {
+        DXSHADER *pDXShaderGS = &pDXContext->pBackendDXContext->paShader[shaderIdGS];
+        if (   pDXShaderGS->enmShaderType != SVGA3D_SHADERTYPE_GS
+            || pDXShaderGS->pGeometryShader == NULL
+            || pDXShaderGS->soid != soid
+            || pDXContext->cot.paStreamOutput[soid].rasterizedStream != 0)
+            return false;
+
+        if (pDXShaderGS->pGeometryShaderNoSO == NULL)
+        {
+            HRESULT hr = pDXDevice->pDevice->CreateGeometryShader(pDXShaderGS->pvDXBC, pDXShaderGS->cbDXBC, NULL,
+                                                                  &pDXShaderGS->pGeometryShaderNoSO);
+            if (FAILED(hr))
+                return false;
+        }
+
+        /* The previous draw could leave the shader without stream output. */
+        pDXDevice->pImmediateContext->GSSetShader(pDXShaderGS->pGeometryShader, NULL, 0);
+        return true;
+    }
+#endif
+
+    /* Only if the vertex shader is the last one before the rasterizer. */
+    if (   shaderIdVS == SVGA3D_INVALID_ID
+        || shaderIdDS != SVGA3D_INVALID_ID
+        || shaderIdGS != SVGA3D_INVALID_ID)
+        return false;
+
+    DXSHADER *pDXShaderVS = &pDXContext->pBackendDXContext->paShader[shaderIdVS];
+    if (   pDXShaderVS->enmShaderType != SVGA3D_SHADERTYPE_VS
+        || pDXShaderVS->pVertexShader == NULL)
+        return false;
+
+    VGPU10_PRIMITIVE const enmPrimitive = dxCapturePrimitive((SVGA3dPrimitiveType)pDXContext->svgaDXContext.inputAssembly.topology);
+    if (enmPrimitive == VGPU10_PRIMITIVE_UNDEFINED)
+        return false;
+
+    if (pDXShaderVS->capture.soid != soid)
+    {
+        dxReleaseCaptureShaders(pDXShaderVS);
+        pDXShaderVS->capture.soid = soid;
+    }
+
+    ID3D11GeometryShader **ppGeometryShader = &pDXShaderVS->capture.apGeometryShader[enmPrimitive];
+    if (*ppGeometryShader == NULL)
+    {
+        int rc = dxCreateCaptureShader(pThisCC, pDXContext, soid, pDXShaderVS, enmPrimitive);
+        if (RT_FAILURE(rc))
+        {
+            LogRelMax(16, ("VMSVGA: Failed to create a stream output shader: %Rrc\n", rc));
+            return false;
+        }
+    }
+
+    pDXDevice->pImmediateContext->GSSetShader(*ppGeometryShader, NULL, 0);
+    return true;
+}
+
+
+static void dxEndCapture(DXDEVICE *pDXDevice, PVMSVGA3DDXCONTEXT pDXContext)
+{
+    ID3D11GeometryShader *pGeometryShader = NULL;
+#ifdef VBOX_WITH_DXVK
+    SVGA3dShaderId const shaderIdGS = dxShaderId(pDXContext, pDXContext->svgaDXContext.shaderState[SVGA3D_SHADERTYPE_GS - SVGA3D_SHADERTYPE_MIN].shaderId);
+    if (shaderIdGS != SVGA3D_INVALID_ID)
+        pGeometryShader = pDXContext->pBackendDXContext->paShader[shaderIdGS].pGeometryShaderNoSO;
+#else
+    RT_NOREF(pDXContext);
+#endif
+    pDXDevice->pImmediateContext->GSSetShader(pGeometryShader, NULL, 0);
+}
+
+
 static void dxPostDraw(DXDEVICE *pDXDevice, PVMSVGA3DDXCONTEXT pDXContext)
 {
     dxUploadBufferManagerProcessFull(&pDXContext->pBackendDXContext->constantBufferManager, pDXDevice->pImmediateContext);
@@ -9471,7 +9647,15 @@ static DECLCALLBACK(int) vmsvga3dBackDXDraw(PVGASTATECC pThisCC, PVMSVGA3DDXCONT
 #endif
 
     if (pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN)
+    {
+        if (dxBeginCapture(pThisCC, pDXContext))
+        {
+            pDevice->pImmediateContext->Draw(vertexCount, startVertexLocation);
+            dxEndCapture(pDevice, pDXContext);
+        }
+
         pDevice->pImmediateContext->Draw(vertexCount, startVertexLocation);
+    }
     else
     {
         /*
@@ -9529,6 +9713,11 @@ static DECLCALLBACK(int) vmsvga3dBackDXDraw(PVGASTATECC pThisCC, PVMSVGA3DDXCONT
 
         UINT const StartIndexLocation = 0;
         INT const BaseVertexLocation = startVertexLocation;
+        if (dxBeginCapture(pThisCC, pDXContext))
+        {
+            pDevice->pImmediateContext->DrawIndexed(IndexCount, StartIndexLocation, BaseVertexLocation);
+            dxEndCapture(pDevice, pDXContext);
+        }
         pDevice->pImmediateContext->DrawIndexed(IndexCount, StartIndexLocation, BaseVertexLocation);
 
         /* Restore the device state. */
@@ -9631,7 +9820,7 @@ static int dxReadBuffer(DXDEVICE *pDevice, ID3D11Buffer *pBuffer, UINT Offset, U
 }
 
 
-static int dxDrawIndexedTriangleFan(DXDEVICE *pDevice, uint32_t IndexCountTF, uint32_t StartIndexLocationTF, int32_t BaseVertexLocationTF)
+static int dxDrawIndexedTriangleFan(PVGASTATECC pThisCC, PVMSVGA3DDXCONTEXT pDXContext, DXDEVICE *pDevice, uint32_t IndexCountTF, uint32_t StartIndexLocationTF, int32_t BaseVertexLocationTF)
 {
     /*
      * Emulate an indexed SVGA3D_PRIMITIVE_TRIANGLEFAN using an indexed draw of triangle list.
@@ -9722,6 +9911,11 @@ static int dxDrawIndexedTriangleFan(DXDEVICE *pDevice, uint32_t IndexCountTF, ui
 
     UINT const StartIndexLocation = 0;
     INT const BaseVertexLocation = BaseVertexLocationTF;
+    if (dxBeginCapture(pThisCC, pDXContext))
+    {
+        pDevice->pImmediateContext->DrawIndexed(IndexCount, StartIndexLocation, BaseVertexLocation);
+        dxEndCapture(pDevice, pDXContext);
+    }
     pDevice->pImmediateContext->DrawIndexed(IndexCount, StartIndexLocation, BaseVertexLocation);
 
     /* Restore the device state. */
@@ -9754,10 +9948,18 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexed(PVGASTATECC pThisCC, PVMSVGA3
 #endif
 
     if (pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN)
+    {
+        if (dxBeginCapture(pThisCC, pDXContext))
+        {
+            pDevice->pImmediateContext->DrawIndexed(indexCount, startIndexLocation, baseVertexLocation);
+            dxEndCapture(pDevice, pDXContext);
+        }
+
         pDevice->pImmediateContext->DrawIndexed(indexCount, startIndexLocation, baseVertexLocation);
+    }
     else
     {
-        dxDrawIndexedTriangleFan(pDevice, indexCount, startIndexLocation, baseVertexLocation);
+        dxDrawIndexedTriangleFan(pThisCC, pDXContext, pDevice, indexCount, startIndexLocation, baseVertexLocation);
     }
 
     dxPostDraw(pDevice, pDXContext);
@@ -9787,6 +9989,12 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawInstanced(PVGASTATECC pThisCC, PVMSVG
 #endif
 
     Assert(pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN);
+
+    if (dxBeginCapture(pThisCC, pDXContext))
+    {
+        pDevice->pImmediateContext->DrawInstanced(vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
+        dxEndCapture(pDevice, pDXContext);
+    }
 
     pDevice->pImmediateContext->DrawInstanced(vertexCountPerInstance, instanceCount, startVertexLocation, startInstanceLocation);
 
@@ -9818,6 +10026,12 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexedInstanced(PVGASTATECC pThisCC,
 
     Assert(pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN);
 
+    if (dxBeginCapture(pThisCC, pDXContext))
+    {
+        pDevice->pImmediateContext->DrawIndexedInstanced(indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
+        dxEndCapture(pDevice, pDXContext);
+    }
+
     pDevice->pImmediateContext->DrawIndexedInstanced(indexCountPerInstance, instanceCount, startIndexLocation, baseVertexLocation, startInstanceLocation);
 
     dxPostDraw(pDevice, pDXContext);
@@ -9841,6 +10055,12 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawAuto(PVGASTATECC pThisCC, PVMSVGA3DDX
     dxSetupPipeline(pThisCC, pDXContext);
 
     Assert(pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN);
+
+    if (dxBeginCapture(pThisCC, pDXContext))
+    {
+        pDevice->pImmediateContext->DrawAuto();
+        dxEndCapture(pDevice, pDXContext);
+    }
 
     pDevice->pImmediateContext->DrawAuto();
 
@@ -10544,15 +10764,14 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetSOTargets(PVGASTATECC pThisCC, PVMSVGA
         if (i < cSOTarget && paSoTarget[i].sid != SVGA_ID_INVALID)
         {
             PVMSVGA3DSURFACE pSurface;
-            int rc = vmsvga3dSurfaceFromSid(pThisCC->svga.p3dState, paSoTarget[i].sid, &pSurface);
+            ID3D11Resource *pResource;
+            int rc = dxEnsureResource(pThisCC, paSoTarget[i].sid, &pSurface, &pResource);
             AssertRCReturn(rc, rc);
-
-            if (pSurface->pBackendSurface == NULL)
-            {
-                /* Create the resource. */
-                rc = vmsvga3dBackSurfaceCreateSoBuffer(pThisCC, pSurface);
-                AssertRCReturn(rc, rc);
-            }
+            ASSERT_GUEST_RETURN(   pSurface->pBackendSurface->enmResType == VMSVGA3D_RESTYPE_BUFFER
+                                && RT_BOOL(pSurface->f.surfaceFlags & SVGA3D_SURFACE_BIND_STREAM_OUTPUT), VERR_INVALID_PARAMETER);
+            /* A multiple of 4, or UINT32_MAX for appending. The GPU does not accept other write positions. */
+            ASSERT_GUEST_RETURN(   (paSoTarget[i].offset & 3) == 0
+                                || paSoTarget[i].offset == UINT32_MAX, VERR_INVALID_PARAMETER);
 
             /** @todo How paSoTarget[i].sizeInBytes is used? Maybe when the buffer is created? */
             paResource[i] = pSurface->pBackendSurface->u.pBuffer;
@@ -11423,6 +11642,7 @@ static int dxDefineShader(PVMSVGA3DDXCONTEXT pDXContext, SVGA3dShaderId shaderId
     pDXShader->enmShaderType = pEntry->type;
     pDXShader->pShader = NULL;
     pDXShader->soid = SVGA_ID_INVALID;
+    pDXShader->capture.soid = SVGA_ID_INVALID;
 
     return VINF_SUCCESS;
 }
@@ -11433,6 +11653,7 @@ static int dxDestroyShader(DXSHADER *pDXShader)
     pDXShader->enmShaderType = SVGA3D_SHADERTYPE_INVALID;
     DXShaderFree(&pDXShader->shaderInfo);
     D3D_RELEASE(pDXShader->pShader);
+    dxReleaseCaptureShaders(pDXShader);
     RTMemFree(pDXShader->pvDXBC);
     pDXShader->pvDXBC = NULL;
     pDXShader->cbDXBC = 0;
@@ -11483,6 +11704,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXBindShader(PVGASTATECC pThisCC, PVMSVGA3D
     {
         /* New DXBC code and new shader must be created. */
         D3D_RELEASE(pDXShader->pShader);
+        dxReleaseCaptureShaders(pDXShader);
         RTMemFree(pDXShader->pvDXBC);
         pDXShader->pvDXBC = NULL;
         pDXShader->cbDXBC = 0;
@@ -11505,6 +11727,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDefineStreamOutput(PVGASTATECC pThisCC, P
 
     DXSTREAMOUTPUT *pDXStreamOutput = &pDXContext->pBackendDXContext->paStreamOutput[soid];
     dxDestroyStreamOutput(pDXStreamOutput);
+    dxInvalidateCaptureShaders(pDXContext, soid);
 
     RT_NOREF(pEntry);
     return VINF_SUCCESS;
@@ -11522,6 +11745,7 @@ static DECLCALLBACK(int) vmsvga3dBackDXDestroyStreamOutput(PVGASTATECC pThisCC, 
 
     DXSTREAMOUTPUT *pDXStreamOutput = &pDXContext->pBackendDXContext->paStreamOutput[soid];
     dxDestroyStreamOutput(pDXStreamOutput);
+    dxInvalidateCaptureShaders(pDXContext, soid);
 
     return VINF_SUCCESS;
 }
@@ -11955,6 +12179,8 @@ static DECLCALLBACK(int) vmsvga3dBackDXSetCOTable(PVGASTATECC pThisCC, PVMSVGA3D
 #endif
             break;
         case SVGA_COTABLE_STREAMOUTPUT:
+            dxInvalidateCaptureShaders(pDXContext, SVGA_ID_INVALID);
+
             if (pBackendDXContext->paStreamOutput)
             {
                 for (uint32_t i = cValidEntries; i < pBackendDXContext->cStreamOutput; ++i)
@@ -12787,6 +13013,12 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawIndexedInstancedIndirect(PVGASTATECC 
 
     Assert(pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN);
 
+    if (dxBeginCapture(pThisCC, pDXContext))
+    {
+        pDevice->pImmediateContext->DrawIndexedInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
+        dxEndCapture(pDevice, pDXContext);
+    }
+
     pDevice->pImmediateContext->DrawIndexedInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
 
     dxPostDraw(pDevice, pDXContext);
@@ -12825,6 +13057,12 @@ static DECLCALLBACK(int) vmsvga3dBackDXDrawInstancedIndirect(PVGASTATECC pThisCC
     dxSetupPipeline(pThisCC, pDXContext);
 
     Assert(pDXContext->svgaDXContext.inputAssembly.topology != SVGA3D_PRIMITIVE_TRIANGLEFAN);
+
+    if (dxBeginCapture(pThisCC, pDXContext))
+    {
+        pDevice->pImmediateContext->DrawInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
+        dxEndCapture(pDevice, pDXContext);
+    }
 
     pDevice->pImmediateContext->DrawInstancedIndirect(pBufferForArgs, byteOffsetForArgs);
 

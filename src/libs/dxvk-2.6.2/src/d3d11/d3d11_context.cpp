@@ -1048,6 +1048,10 @@ namespace dxvk {
     if (!ctrBuf.defined())
       return;
 
+#ifdef VBOX
+    uint32_t vtxOffset = m_state.ia.vertexBuffers[0].offset;
+#endif
+
     if (unlikely(HasDirtyGraphicsBindings()))
       ApplyDirtyGraphicsBindings();
 
@@ -1056,12 +1060,28 @@ namespace dxvk {
     m_state.id.reset();
 
     EmitCs([=] (DxvkContext* ctx) mutable {
+#ifdef VBOX
+      // The stride is 0 if stream output has never written to this buffer.
+      // There is nothing to draw then.
+      uint32_t vtxStride = vtxBuf.buffer()->getXfbVertexStride();
+
+      if (!vtxStride)
+        return;
+
+#endif
       ctx->bindDrawBuffers(DxvkBufferSlice(),
         Forwarder::move(ctrBuf));
 
+#ifdef VBOX
+      // Do not count the data before the first vertex. The offset can also
+      // include the offset of an attribute within the vertex, ignore that.
+      ctx->drawIndirectXfb(0u, vtxStride,
+        vtxBuf.offset() + vtxOffset - vtxOffset % vtxStride);
+#else
       ctx->drawIndirectXfb(0u,
         vtxBuf.buffer()->getXfbVertexStride(),
         vtxBuf.offset());
+#endif
 
       // Reset draw buffer right away so we don't
       // keep the SO counter alive indefinitely
