@@ -7315,11 +7315,41 @@ namespace dxvk {
         m_moduleInfo.xfb->strides[xfbEntry->bufferId]);
     }
 
+#ifdef VBOX
+    // Pack the variables, since there may be more of them than
+    // locations. Placing the largest ones first leaves no gaps
+    // that a smaller one could not fill.
+    std::array<uint32_t, DxbcMaxInterfaceRegs> locationSize   = { };
+    std::array<uint32_t, DxbcMaxInterfaceRegs> locationStream = { };
+
+    for (uint32_t size = 4; size; size--) {
+      for (auto& var : m_xfbVars) {
+        if (var.dstMask.popCount() != size)
+          continue;
+
+        uint32_t location = 0;
+
+        while (location < DxbcMaxInterfaceRegs && locationSize[location]
+            && (locationSize[location] + size > 4 || locationStream[location] != var.streamId))
+          location += 1;
+
+        if (location == DxbcMaxInterfaceRegs)
+          throw DxvkError("DxbcCompiler: Too many stream outputs");
+
+        var.location  = location;
+        var.component = locationSize[location];
+
+        locationSize[location] += size;
+        locationStream[location] = var.streamId;
+      }
+    }
+#else
     // TODO Compact location/component assignment
     for (uint32_t i = 0; i < m_xfbVars.size(); i++) {
       m_xfbVars[i].location  = i;
       m_xfbVars[i].component = 0;
     }
+#endif
 
     for (uint32_t i = 0; i < m_xfbVars.size(); i++) {
       const DxbcXfbVar* var = &m_xfbVars[i];
@@ -7339,7 +7369,11 @@ namespace dxvk {
           ? m_vRegs[m_xfbVars[i].outputId]
           : m_oRegs[m_xfbVars[i].outputId];
 
+#ifdef VBOX
+        if (passthrough && srcPtr.id) {
+#else
         if (passthrough) {
+#endif
           srcPtr = emitArrayAccess(srcPtr,
             spv::StorageClassInput,
             m_module.constu32(0));
@@ -7350,6 +7384,26 @@ namespace dxvk {
         dstPtr.type.ccount = m_xfbVars[i].dstMask.popCount();
         dstPtr.id = m_xfbVars[i].varId;
 
+#ifdef VBOX
+        // Components that the shader does not declare have undefined
+        // values, but can still be captured. Use zero for them.
+        DxbcRegMask srcMask(srcPtr.id ? m_xfbVars[i].srcMask.raw()
+          & DxbcRegMask::firstN(srcPtr.type.ccount).raw() : 0u);
+
+        if (srcMask.popCount() < dstPtr.type.ccount) {
+          DxbcRegisterValue value = emitBuildZeroVector(dstPtr.type);
+
+          if (srcMask) {
+            value = emitRegisterInsert(value,
+              emitRegisterExtract(emitValueLoad(srcPtr), srcMask),
+              DxbcRegMask::firstN(srcMask.popCount()));
+          }
+
+          emitValueStore(dstPtr, value, m_xfbVars[i].dstMask);
+          continue;
+        }
+
+#endif
         DxbcRegisterValue value = emitRegisterExtract(
           emitValueLoad(srcPtr), m_xfbVars[i].srcMask);
         emitValueStore(dstPtr, value, m_xfbVars[i].dstMask);

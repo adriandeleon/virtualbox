@@ -2737,6 +2737,208 @@ int DXShaderCreateDXBC(DXShaderInfo const *pInfo, void **ppvDXBC, uint32_t *pcbD
 }
 
 
+/* Emit a declaration of an input or an output register for a geometry shader. */
+static void dxbcEmitGSDclRegister(DXBCByteWriter *w, bool fInput, uint32_t cVertices, SVGA3dDXSignatureEntry const *pSignatureEntry)
+{
+    uint32_t au32Token[4];
+    uint32_t cToken = 1; /* The opcode token is set below. */
+
+    VGPU10OperandToken0 operand;
+    operand.value = 0;
+    operand.numComponents = VGPU10_OPERAND_4_COMPONENT;
+    operand.selectionMode = VGPU10_OPERAND_4_COMPONENT_MASK_MODE;
+    operand.mask = pSignatureEntry->mask & 0xF;
+    operand.operandType = fInput ? VGPU10_OPERAND_TYPE_INPUT : VGPU10_OPERAND_TYPE_OUTPUT;
+    operand.indexDimension = fInput ? VGPU10_OPERAND_INDEX_2D : VGPU10_OPERAND_INDEX_1D;
+    operand.index0Representation = VGPU10_OPERAND_INDEX_IMMEDIATE32;
+    operand.index1Representation = VGPU10_OPERAND_INDEX_IMMEDIATE32;
+    au32Token[cToken++] = operand.value;
+    if (fInput)
+        au32Token[cToken++] = cVertices;
+    au32Token[cToken++] = pSignatureEntry->registerIndex;
+
+    VGPU10OpcodeToken0 opcode;
+    opcode.value = 0;
+    opcode.opcodeType = fInput ? VGPU10_OPCODE_DCL_INPUT : VGPU10_OPCODE_DCL_OUTPUT;
+    opcode.instructionLength = cToken;
+    au32Token[0] = opcode.value;
+
+    dxbcByteWriterAddTokens(w, au32Token, cToken);
+}
+
+
+/* Emit 'mov o[register], v[vertex][register]' for a geometry shader. */
+static void dxbcEmitGSCopyRegister(DXBCByteWriter *w, uint32_t iVertex, SVGA3dDXSignatureEntry const *pSignatureEntry)
+{
+    uint32_t au32Token[6];
+
+    VGPU10OpcodeToken0 opcode;
+    opcode.value = 0;
+    opcode.opcodeType = VGPU10_OPCODE_MOV;
+    opcode.instructionLength = RT_ELEMENTS(au32Token);
+    au32Token[0] = opcode.value;
+
+    VGPU10OperandToken0 operand;
+    operand.value = 0;
+    operand.numComponents = VGPU10_OPERAND_4_COMPONENT;
+    operand.selectionMode = VGPU10_OPERAND_4_COMPONENT_MASK_MODE;
+    operand.mask = pSignatureEntry->mask & 0xF;
+    operand.operandType = VGPU10_OPERAND_TYPE_OUTPUT;
+    operand.indexDimension = VGPU10_OPERAND_INDEX_1D;
+    operand.index0Representation = VGPU10_OPERAND_INDEX_IMMEDIATE32;
+    au32Token[1] = operand.value;
+    au32Token[2] = pSignatureEntry->registerIndex;
+
+    operand.value = 0;
+    operand.numComponents = VGPU10_OPERAND_4_COMPONENT;
+    operand.selectionMode = VGPU10_OPERAND_4_COMPONENT_SWIZZLE_MODE;
+    operand.swizzleX = VGPU10_COMPONENT_X;
+    operand.swizzleY = VGPU10_COMPONENT_Y;
+    operand.swizzleZ = VGPU10_COMPONENT_Z;
+    operand.swizzleW = VGPU10_COMPONENT_W;
+    operand.operandType = VGPU10_OPERAND_TYPE_INPUT;
+    operand.indexDimension = VGPU10_OPERAND_INDEX_2D;
+    operand.index0Representation = VGPU10_OPERAND_INDEX_IMMEDIATE32;
+    operand.index1Representation = VGPU10_OPERAND_INDEX_IMMEDIATE32;
+    au32Token[3] = operand.value;
+    au32Token[4] = iVertex;
+    au32Token[5] = pSignatureEntry->registerIndex;
+
+    dxbcByteWriterAddTokens(w, au32Token, RT_ELEMENTS(au32Token));
+}
+
+
+/**
+ * Generates a geometry shader which returns the output of a vertex shader unmodified.
+ *
+ * The shader is only good for stream output, because it does not output system values.
+ *
+ * Adjacent vertices are dropped, that is LINE_ADJ and TRIANGLE_ADJ are converted to lines and triangles.
+ *
+ * @returns VBox status code.
+ * @param   pVSInfo         The vertex shader.
+ * @param   enmPrimitive    The input primitive of the geometry shader.
+ * @param   pInfo           Where to return the geometry shader. The caller must free it with DXShaderFree.
+ */
+int DXShaderCreatePassthroughGS(DXShaderInfo const *pVSInfo, VGPU10_PRIMITIVE enmPrimitive, DXShaderInfo *pInfo)
+{
+    RT_ZERO(*pInfo);
+
+    /* How many vertices are in the input primitive and which of them to emit. */
+    uint32_t cVerticesIn;
+    uint32_t cVerticesOut;
+    uint32_t iFirstVertex = 0;
+    uint32_t iVertexStep = 1;
+    VGPU10_PRIMITIVE_TOPOLOGY enmOutputTopology;
+    switch (enmPrimitive)
+    {
+        case VGPU10_PRIMITIVE_POINT:
+            cVerticesIn = cVerticesOut = 1;
+            enmOutputTopology = VGPU10_PRIMITIVE_TOPOLOGY_POINTLIST;
+            break;
+        case VGPU10_PRIMITIVE_LINE:
+            cVerticesIn = cVerticesOut = 2;
+            enmOutputTopology = VGPU10_PRIMITIVE_TOPOLOGY_LINESTRIP;
+            break;
+        case VGPU10_PRIMITIVE_TRIANGLE:
+            cVerticesIn = cVerticesOut = 3;
+            enmOutputTopology = VGPU10_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+            break;
+        case VGPU10_PRIMITIVE_LINE_ADJ:     /* Vertices 1 and 2. */
+            cVerticesIn = 4;
+            cVerticesOut = 2;
+            iFirstVertex = 1;
+            enmOutputTopology = VGPU10_PRIMITIVE_TOPOLOGY_LINESTRIP;
+            break;
+        case VGPU10_PRIMITIVE_TRIANGLE_ADJ: /* Vertices 0, 2 and 4. */
+            cVerticesIn = 6;
+            cVerticesOut = 3;
+            iVertexStep = 2;
+            enmOutputTopology = VGPU10_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
+            break;
+        default:
+            AssertFailedReturn(VERR_INVALID_PARAMETER);
+    }
+
+    AssertReturn(pVSInfo->cbBytecode >= sizeof(VGPU10ProgramToken), VERR_INVALID_PARAMETER);
+    AssertReturn(pVSInfo->cOutputSignature <= RT_ELEMENTS(pVSInfo->aOutputSignature), VERR_INVALID_PARAMETER);
+
+    /* The output of the vertex shader is both input and output of the geometry shader. */
+    pInfo->enmProgramType = VGPU10_GEOMETRY_SHADER;
+    pInfo->cInputSignature = pVSInfo->cOutputSignature;
+    memcpy(pInfo->aInputSignature, pVSInfo->aOutputSignature, sizeof(pInfo->aInputSignature));
+    memcpy(pInfo->aInputSemantic, pVSInfo->aOutputSemantic, sizeof(pInfo->aInputSemantic));
+    pInfo->cOutputSignature = pVSInfo->cOutputSignature;
+    memcpy(pInfo->aOutputSignature, pVSInfo->aOutputSignature, sizeof(pInfo->aOutputSignature));
+
+    /* The output is only written to the stream output targets. Do not use system values for it, because the guest
+     * vertex shader can have two positions: one for the rasterizer and an unmodified one for the stream output. */
+    for (uint32_t i = 0; i < pInfo->cOutputSignature; ++i)
+        pInfo->aOutputSignature[i].semanticName = SVGADX_SIGNATURE_SEMANTIC_NAME_UNDEFINED;
+    dxbcGenerateSemantics(pInfo, pInfo->cOutputSignature, pInfo->aOutputSignature, pInfo->aOutputSemantic, DXBC_BLOB_TYPE_OSGN);
+
+    DXBCByteWriter dxbcByteWriter;
+    DXBCByteWriter *w = &dxbcByteWriter;
+    if (!dxbcByteWriterInit(w, 4096))
+        return VERR_NO_MEMORY;
+
+    /* Use the same shader model as the vertex shader. The length is updated at the end. */
+    VGPU10ProgramToken programToken = *(VGPU10ProgramToken const *)pVSInfo->pvBytecode;
+    programToken.programType = VGPU10_GEOMETRY_SHADER;
+    uint32_t const au32Header[2] = { programToken.value, 0 };
+    dxbcByteWriterAddTokens(w, au32Header, RT_ELEMENTS(au32Header));
+
+    VGPU10OpcodeToken0 opcode;
+    opcode.value = 0;
+    opcode.opcodeType = VGPU10_OPCODE_DCL_GS_INPUT_PRIMITIVE;
+    opcode.primitive = enmPrimitive;
+    opcode.instructionLength = 1;
+    dxbcByteWriterAddTokens(w, &opcode.value, 1);
+
+    for (uint32_t i = 0; i < pInfo->cInputSignature; ++i)
+        dxbcEmitGSDclRegister(w, /* fInput = */ true, cVerticesIn, &pInfo->aInputSignature[i]);
+
+    opcode.value = 0;
+    opcode.opcodeType = VGPU10_OPCODE_DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY;
+    opcode.primitiveTopology = enmOutputTopology;
+    opcode.instructionLength = 1;
+    dxbcByteWriterAddTokens(w, &opcode.value, 1);
+
+    for (uint32_t i = 0; i < pInfo->cOutputSignature; ++i)
+        dxbcEmitGSDclRegister(w, /* fInput = */ false, 0, &pInfo->aOutputSignature[i]);
+
+    opcode.value = 0;
+    opcode.opcodeType = VGPU10_OPCODE_DCL_MAX_OUTPUT_VERTEX_COUNT;
+    opcode.instructionLength = 2;
+    dxbcByteWriterAddTokens(w, &opcode.value, 1);
+    dxbcByteWriterAddTokens(w, &cVerticesOut, 1);
+
+    for (uint32_t iVertex = 0; iVertex < cVerticesOut; ++iVertex)
+    {
+        for (uint32_t i = 0; i < pInfo->cOutputSignature; ++i)
+            dxbcEmitGSCopyRegister(w, iFirstVertex + iVertex * iVertexStep, &pInfo->aOutputSignature[i]);
+
+        opcode.value = 0;
+        opcode.opcodeType = VGPU10_OPCODE_EMIT;
+        opcode.instructionLength = 1;
+        dxbcByteWriterAddTokens(w, &opcode.value, 1);
+    }
+
+    dxbcEmitRet(w);
+
+    int const rc = w->rc;
+    if (RT_FAILURE(rc))
+    {
+        dxbcByteWriterReset(w);
+        return rc;
+    }
+
+    dxbcByteWriterFetchData(w, &pInfo->pvBytecode, &pInfo->cbBytecode);
+    ((uint32_t *)pInfo->pvBytecode)[1] = pInfo->cbBytecode / sizeof(uint32_t);
+    return VINF_SUCCESS;
+}
+
+
 static char const *dxbcGetOutputSemanticName(DXShaderInfo const *pInfo, uint32_t idxRegister, uint32_t u32BlobType,
                                              uint32_t cSignature, SVGA3dDXSignatureEntry const *paSignature,
                                              SVGA3dDXSignatureSemanticName *pSemanticName)

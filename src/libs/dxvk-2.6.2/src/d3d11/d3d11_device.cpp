@@ -896,6 +896,12 @@ namespace dxvk {
          || so->ComponentCount >  4)
           return E_INVALIDARG;
         
+#ifdef VBOX
+        // There are at most 128 output components to capture
+        if (xfb.entryCount >= std::size(xfb.entries))
+          return E_INVALIDARG;
+
+#endif
         DxbcXfbEntry* entry = &xfb.entries[xfb.entryCount++];
         entry->semanticName   = so->SemanticName;
         entry->semanticIndex  = so->SemanticIndex;

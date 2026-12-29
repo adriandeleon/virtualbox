@@ -391,8 +391,9 @@ int vmsvga3dDXSwitchContext(PVGASTATECC pThisCC, uint32_t cidFrom, uint32_t cid)
         for (uint32_t i = 0; i < SVGA3D_DX_MAX_SOTARGETS; ++i)
         {
             aSoTarget[i].sid = pDXContext->svgaDXContext.streamOut.targets[i];
-            /** @todo Offset is not stored in svgaDXContext. Should it be stored elsewhere by the host? */
-            aSoTarget[i].offset = 0;
+            /* Offset is not stored in svgaDXContext. Continue writing after the already written data,
+             * because the guest might be in the middle of a stream output. */
+            aSoTarget[i].offset = UINT32_MAX;
             aSoTarget[i].sizeInBytes = 0;
         }
 
