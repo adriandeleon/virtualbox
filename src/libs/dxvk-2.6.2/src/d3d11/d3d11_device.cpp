@@ -404,6 +404,12 @@ namespace dxvk {
 
     uint32_t plane = D3D11ShaderResourceView::GetPlaneSlice(&desc);
     
+#ifdef VBOX
+    if (auto texture = GetCommonTexture(pResource))
+      texture->ExtendViewCompatibility(D3D11_BIND_SHADER_RESOURCE, desc.Format, desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBE
+                                   || desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURECUBEARRAY);
+#endif
+
     if (!CheckResourceViewCompatibility(pResource, D3D11_BIND_SHADER_RESOURCE, desc.Format, plane)) {
       Logger::err(str::format("D3D11: Cannot create shader resource view:",
         "\n  Resource type:   ", resourceDesc.Dim,
@@ -491,6 +497,11 @@ namespace dxvk {
     }
     
     uint32_t plane = D3D11UnorderedAccessView::GetPlaneSlice(&desc);
+
+#ifdef VBOX
+    if (auto texture = GetCommonTexture(pResource))
+      texture->ExtendViewCompatibility(D3D11_BIND_UNORDERED_ACCESS, desc.Format, false);
+#endif
 
     if (!CheckResourceViewCompatibility(pResource, D3D11_BIND_UNORDERED_ACCESS, desc.Format, plane)) {
       Logger::err(str::format("D3D11: Cannot create unordered access view:",
@@ -587,6 +598,11 @@ namespace dxvk {
     }
     
     uint32_t plane = D3D11RenderTargetView::GetPlaneSlice(&desc);
+
+#ifdef VBOX
+    if (auto texture = GetCommonTexture(pResource))
+      texture->ExtendViewCompatibility(D3D11_BIND_RENDER_TARGET, desc.Format, false);
+#endif
 
     if (!CheckResourceViewCompatibility(pResource, D3D11_BIND_RENDER_TARGET, desc.Format, plane)) {
       Logger::err(str::format("D3D11: Cannot create render target view:",

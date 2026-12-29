@@ -517,6 +517,26 @@ namespace dxvk {
             DXGI_FORMAT         Format,
             UINT                Plane) const;
     
+#ifdef VBOX
+    /**
+     * \brief Makes the image compatible with a view if possible
+     *
+     * OpenGL guests create views which D3D11 does not have: with any color
+     * format which has the same element size as the texture format, and cube
+     * views of 2D array textures. The image is only changed if such a view
+     * is requested, because a longer format list can disable compression.
+     * Does nothing if the view is already supported or can't be supported,
+     * so \ref CheckViewCompatibility must be called afterwards.
+     * \param [in] BindFlags Bind flags for the view
+     * \param [in] Format The desired view format
+     * \param [in] Cube Whether this is a cube or cube array view
+     */
+    void ExtendViewCompatibility(
+            UINT                BindFlags,
+            DXGI_FORMAT         Format,
+            bool                Cube);
+#endif
+
     /**
      * \brief Retrieves D3D11on12 resource info
      * \returns 11on12 resource info
