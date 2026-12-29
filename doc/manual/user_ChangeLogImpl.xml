@@ -193,6 +193,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>3D: Improved the handling of unfinished queries in guests using the
+          VMSVGA graphics controller</para>
+      </listitem>
+
+      <listitem>
         <para>Linux hosts: 3D: Fixed conditional rendering (OpenGL conditional
           rendering, Direct3D predication) being ignored in guests using the
           VMSVGA graphics controller</para>
