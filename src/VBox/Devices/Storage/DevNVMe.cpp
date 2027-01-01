@@ -1002,6 +1002,14 @@ typedef struct NVMECMDNVM
                     /** @todo There are other fields following but they are not
                      * interesting for us as we don't implement any of the associated features. */
                 } ReadWrite;
+                /** Dataset management specific fields. */
+                struct
+                {
+                    /** Number of ranges (zero based), only the low 8 bits are used. */
+                    uint32_t        u32Ranges;
+                    /** Attributes, NVME_CMD_NVM_DSM_ATTR_XXX. */
+                    uint32_t        u32Attr;
+                } Dsm;
             } u;
         } Field;
         /** DWord view. */
@@ -1023,7 +1031,35 @@ typedef NVMECMDNVM *PNVMECMDNVM;
 #define NVME_CMD_NVM_WRITE                              0x01
 /** Opcode: Read */
 #define NVME_CMD_NVM_READ                               0x02
+/** Opcode: Dataset management */
+#define NVME_CMD_NVM_DSM                                0x09
+
+/** Dataset management: Get the number of ranges from the (zero based) command field. */
+#define NVME_CMD_NVM_DSM_RANGES_GET(a_u32Ranges)        (((a_u32Ranges) & 0xff) + 1)
+/** Dataset management: The maximum number of ranges. */
+#define NVME_CMD_NVM_DSM_RANGES_MAX                     256
+/** Dataset management attribute: Deallocate the ranges. */
+#define NVME_CMD_NVM_DSM_ATTR_DEALLOCATE                RT_BIT_32(2)
+
+/** Optional NVM command support (ONCS): Dataset management command supported. */
+#define NVME_ONCS_DSM                                   RT_BIT(2)
 /** @} */
+
+/**
+ * Dataset management command - range definition.
+ */
+typedef struct NVMEDSMRANGE
+{
+    /** Context attributes, hints only. */
+    uint32_t                        u32CtxAttr;
+    /** Length in logical blocks. */
+    uint32_t                        cBlocks;
+    /** Starting LBA. */
+    uint64_t                        u64LbaStart;
+} NVMEDSMRANGE;
+AssertCompileSize(NVMEDSMRANGE, 16);
+/** Pointer to a dataset management range definition. */
+typedef NVMEDSMRANGE *PNVMEDSMRANGE;
 
 /**
  * Completion queue entry.
@@ -1744,6 +1780,10 @@ typedef struct NVMEIOREQ
     uint16_t                        u16Cid;
     /** Flag when the buffer is mapped. */
     bool                            fMapped;
+    /** Number of ranges in paRanges. */
+    uint32_t                        cRanges;
+    /** The ranges to discard, only valid while submitting a discard request. */
+    PCRTRANGE                       paRanges;
 } NVMEIOREQ;
 
 /**
@@ -3624,7 +3664,8 @@ static void nvmeR3CmdNvmDump(PNVMEWRKTHRD pWrkThrd, PNVMECMDNVM pCmdNvm)
           pWrkThrd->uId, pCmdNvm->u.Field.GCPhysMetaPtr,
           pWrkThrd->uId, pCmdNvm->u.Field.DataPtr.Prp.Prp1,
           pWrkThrd->uId, pCmdNvm->u.Field.DataPtr.Prp.Prp2));
-    if (pCmdNvm->u.Field.Hdr.u8Opc != NVME_CMD_NVM_FLUSH)
+    if (   pCmdNvm->u.Field.Hdr.u8Opc != NVME_CMD_NVM_FLUSH
+        && pCmdNvm->u.Field.Hdr.u8Opc != NVME_CMD_NVM_DSM)
         Log3(("Wrk#%u:     LBA:     %llu\n"
               "Wrk#%u:     BLOCKS:  %u\n",
               pWrkThrd->uId, pCmdNvm->u.Field.u.ReadWrite.u64LbaStart,
@@ -4479,7 +4520,6 @@ DECLINLINE(bool) nvmeR3CopyBufferToPrps(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC
                                  &SgBuf, cbSrc, cbSkip, fListsAllowed);
 }
 
-#if 0 /* unused */
 /**
  * Copies a buffer from guest memory into a provided destination using the provided array of PRPs.
  *
@@ -4510,7 +4550,6 @@ DECLINLINE(bool) nvmeR3CopyBufferFromPrps(PPDMDEVINS pDevIns, PNVME pThis, PNVME
     return nvmeR3CopySgBufFromPrps(pDevIns, pThis, pThisCC, Prp1, Prp2, cbPrp,
                                    &SgBuf, cbDst, cbSkip, fListsAllowed);
 }
-#endif /* unused */
 
 /**
  * Worker for the submission queue deallocation, can either happen directly while the
@@ -5032,6 +5071,24 @@ static void nvmeR3IdentifyCtrlFillPwrStateDesc(PNVMEPWRSTATESDESC pPwrStateDesc)
 }
 
 /**
+ * Checks whether the dataset management command (TRIM) is supported.
+ *
+ * @returns true if at least one namespace can discard blocks, false if not.
+ * @param   pThis       The NVMe controller shared instance data.
+ * @param   pThisCC     The NVMe controller ring-3 instance data.
+ */
+static bool nvmeR3IsDsmSupported(PNVME pThis, PNVMECC pThisCC)
+{
+    for (uint32_t i = 0; i < pThis->cNamespaces; i++)
+    {
+        PPDMIMEDIAEX const pDrvMediaEx = pThisCC->paNamespaces[i].pDrvMediaEx;
+        if (pDrvMediaEx && pDrvMediaEx->pfnIoReqDiscard)
+            return true;
+    }
+    return false;
+}
+
+/**
  * Fills the Identify Controller data structure and copies it to the guest.
  *
  * @returns Flag whther the copy to guest memory succeeded.
@@ -5084,7 +5141,7 @@ static bool nvmeR3IdentifyCtrl(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
     IdCtrl.u8SubmQueueEntSz             = (6 << 4) | 6; /* Maximum and preferred size, in 2^n (64 bytes) */
     IdCtrl.u8CompQueueEntSz             = (4 << 4) | 4; /* Maximum and preferred size, in 2^n (16 bytes) */
     IdCtrl.u32Namespaces                = pThis->cNamespaces;
-    IdCtrl.u16OptNvmCmdSupported        = 0; /* No optional NVM command set supported */
+    IdCtrl.u16OptNvmCmdSupported        = nvmeR3IsDsmSupported(pThis, pThisCC) ? NVME_ONCS_DSM : 0;
     IdCtrl.u16FusedOpSupported          = 0; /* Fused operations are not supported */
     IdCtrl.u8NvmFmtAttr                 = 0; /* No special NVM format options supported */
     IdCtrl.u8VolWriteCache              = 0; /* No volatile write cache present. */
@@ -5164,7 +5221,7 @@ static bool nvmeR3IdentifyNamespace(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pTh
         IdNs.u64NsSz                      = pNamespace->cBlocks;
         IdNs.u64NsCap                     = pNamespace->cBlocks;
         IdNs.u64NsUtil                    = pNamespace->cBlocks;
-        IdNs.u8NsFeat                     = 0; /** @todo No special features, implement discarding. */
+        IdNs.u8NsFeat                     = 0; /* No special features. */
         IdNs.u8LbaFmts                    = 0; /* Zero based value, support only one LBA format at the moment. */
         IdNs.u8LbaSzFmt                   = 0; /* The first LBA format. */
         IdNs.u8MetadataCap                = 0; /* No support for transferring metadata. */
@@ -5600,6 +5657,8 @@ static PNVMEIOREQ nvmeR3IoReqAlloc(PNVMENAMESPACE pNamespace,
         pIoReq->Prp2          = Prp2;
         pIoReq->cbPrp         = cbPrp;
         pIoReq->fMapped       = false;
+        pIoReq->cRanges       = 0;
+        pIoReq->paRanges      = NULL;
     }
     else
         LogFlowFunc(("Failed to allocate I/O request with %Rrc\n", rc));
@@ -5717,6 +5776,11 @@ static void nvmeR3IoReqSubmit(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
         rc = pNamespace->pDrvMediaEx->pfnIoReqRead(pNamespace->pDrvMediaEx, pIoReq->hIoReq,
                                                    offStart, cbReq);
     }
+    else if (enmType == PDMMEDIAEXIOREQTYPE_DISCARD)
+    {
+        pNamespace->Led.Asserted.s.fWriting = pNamespace->Led.Actual.s.fWriting = 1;
+        rc = pNamespace->pDrvMediaEx->pfnIoReqDiscard(pNamespace->pDrvMediaEx, pIoReq->hIoReq, pIoReq->cRanges);
+    }
     else
     {
         pNamespace->Led.Asserted.s.fWriting = pNamespace->Led.Actual.s.fWriting = 1;
@@ -5728,6 +5792,79 @@ static void nvmeR3IoReqSubmit(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
         nvmeR3IoReqComplete(pDevIns, pThis, pThisCC, pNamespace, pIoReq, VINF_SUCCESS);
     else if (rc != VINF_PDM_MEDIAEX_IOREQ_IN_PROGRESS)
         nvmeR3IoReqComplete(pDevIns, pThis, pThisCC, pNamespace, pIoReq, rc);
+}
+
+/**
+ * Processes a dataset management command.
+ *
+ * @returns VBox status code.
+ * @param   pDevIns     The device instance.
+ * @param   pThis       The NVMe controller shared instance data.
+ * @param   pThisCC     The NVMe controller ring-3 instance data.
+ * @param   pNamespace  The namespace the command is for.
+ * @param   pQueueSubm  The submission queue responsible for this command.
+ * @param   pCmdNvm     The NVM command to process.
+ */
+static int nvmeR3CmdNvmDsmProcess(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC, PNVMENAMESPACE pNamespace,
+                                  PNVMEQUEUESUBM pQueueSubm, PNVMECMDNVM pCmdNvm)
+{
+    uint16_t const u16Cid = pCmdNvm->u.Field.Hdr.u16Cid;
+
+    /* Everything but deallocating is only a hint about the future use of the data. */
+    if (   !(pCmdNvm->u.Field.u.Dsm.u32Attr & NVME_CMD_NVM_DSM_ATTR_DEALLOCATE)
+        || !pNamespace->pDrvMediaEx->pfnIoReqDiscard)
+        return nvmeR3CmdCompleteWithSuccess(pDevIns, pThis, pThisCC, pQueueSubm, u16Cid, 0);
+
+    /*
+     * Get a copy of the ranges, so the guest can't change them after they were checked.
+     */
+    NVMEDSMRANGE   aDsmRanges[NVME_CMD_NVM_DSM_RANGES_MAX];
+    uint32_t const cDsmRanges  = NVME_CMD_NVM_DSM_RANGES_GET(pCmdNvm->u.Field.u.Dsm.u32Ranges);
+    size_t const   cbDsmRanges = cDsmRanges * sizeof(aDsmRanges[0]);
+    NVMEPRP const  Prp1        = pCmdNvm->u.Field.DataPtr.Prp.Prp1;
+    NVMEPRP const  Prp2        = pCmdNvm->u.Field.DataPtr.Prp.Prp2;
+    if (!nvmeR3CopyBufferFromPrps(pDevIns, pThis, pThisCC, Prp1, Prp2, cbDsmRanges, &aDsmRanges[0], cbDsmRanges,
+                                  0 /* cbSkip */, false /* fListsAllowed */))
+        return nvmeR3CmdCompleteWithStatus(pDevIns, pThis, pThisCC, pQueueSubm, u16Cid,
+                                           NVME_CQ_ENTRY_SCT_CMD_GENERIC, NVME_CQ_ENTRY_SC_GEN_INV_PRP_OFFSET,
+                                           0, false /* fMore */, true /* fDnr */);
+
+    /*
+     * Check all of them before discarding anything.
+     */
+    RTRANGE  aRanges[NVME_CMD_NVM_DSM_RANGES_MAX];
+    uint32_t cRanges = 0;
+    for (uint32_t i = 0; i < cDsmRanges; i++)
+    {
+        uint64_t const u64LbaStart = RT_LE2H_U64(aDsmRanges[i].u64LbaStart);
+        uint32_t const cBlocks     = RT_LE2H_U32(aDsmRanges[i].cBlocks);
+        if (   u64LbaStart > pNamespace->cBlocks
+            || cBlocks > pNamespace->cBlocks - u64LbaStart)
+            return nvmeR3CmdCompleteWithStatus(pDevIns, pThis, pThisCC, pQueueSubm, u16Cid,
+                                               NVME_CQ_ENTRY_SCT_CMD_GENERIC, NVME_CQ_ENTRY_SC_GEN_NVM_LBA_OUT_OF_RANGE,
+                                               0, false /* fMore */, true /* fDnr */);
+        if (cBlocks)
+        {
+            aRanges[cRanges].offStart = u64LbaStart * pNamespace->cbBlock;
+            aRanges[cRanges].cbRange  = (size_t)cBlocks * pNamespace->cbBlock;
+            cRanges++;
+        }
+    }
+    if (!cRanges)
+        return nvmeR3CmdCompleteWithSuccess(pDevIns, pThis, pThisCC, pQueueSubm, u16Cid, 0);
+
+    PNVMEIOREQ pIoReq = nvmeR3IoReqAlloc(pNamespace, u16Cid, pQueueSubm, Prp1, Prp2, cbDsmRanges);
+    if (!pIoReq)
+        return nvmeR3CmdCompleteWithStatus(pDevIns, pThis, pThisCC, pQueueSubm, u16Cid,
+                                           NVME_CQ_ENTRY_SCT_CMD_GENERIC, NVME_CQ_ENTRY_SC_GEN_DATA_XFER_ERR,
+                                           0, false /* fMore */, true /* fDnr */);
+
+    /* The driver below gets the ranges from nvmeR3IoReqQueryDiscardRanges before pfnIoReqDiscard returns.
+       Don't touch the request after submitting it, it may be completed already. */
+    pIoReq->cRanges  = cRanges;
+    pIoReq->paRanges = &aRanges[0];
+    nvmeR3IoReqSubmit(pDevIns, pThis, pThisCC, pNamespace, pIoReq, PDMMEDIAEXIOREQTYPE_DISCARD, 0 /* offStart */, 0 /* cbReq */);
+    return VINF_SUCCESS;
 }
 
 /**
@@ -5790,6 +5927,10 @@ static int nvmeR3CmdNvmProcess(PPDMDEVINS pDevIns, PNVME pThis, PNVMECC pThisCC,
             cbReq = pNamespace->cbBlock * (pCmdNvm->u.Field.u.ReadWrite.u16Blocks + 1);
             u64OffsetStart = pNamespace->cbBlock * pCmdNvm->u.Field.u.ReadWrite.u64LbaStart;
             break;
+        case NVME_CMD_NVM_DSM:
+            if (nvmeR3IsDsmSupported(pThis, pThisCC))
+                return nvmeR3CmdNvmDsmProcess(pDevIns, pThis, pThisCC, pNamespace, pQueueSubm, pCmdNvm);
+            RT_FALL_THRU();
         default:
             LogRel(("NVMe#%u: Guest queued invalid command %#x\n", pDevIns->iInstance,
                     pCmdNvm->u.Field.Hdr.u8Opc));
@@ -6319,6 +6460,24 @@ static DECLCALLBACK(int) nvmeR3IoReqQueryBuf(PPDMIMEDIAEXPORT pInterface, PDMMED
 }
 
 /**
+ * @interface_method_impl{PDMIMEDIAEXPORT,pfnIoReqQueryDiscardRanges}
+ */
+static DECLCALLBACK(int) nvmeR3IoReqQueryDiscardRanges(PPDMIMEDIAEXPORT pInterface, PDMMEDIAEXIOREQ hIoReq,
+                                                       void *pvIoReqAlloc, uint32_t idxRangeStart,
+                                                       uint32_t cRanges, PRTRANGE paRanges,
+                                                       uint32_t *pcRanges)
+{
+    RT_NOREF(pInterface, hIoReq);
+    PNVMEIOREQ pIoReq = (PNVMEIOREQ)pvIoReqAlloc;
+    AssertReturn(pIoReq->paRanges && idxRangeStart < pIoReq->cRanges, VERR_INVALID_PARAMETER);
+
+    uint32_t const cToCopy = RT_MIN(cRanges, pIoReq->cRanges - idxRangeStart);
+    memcpy(paRanges, &pIoReq->paRanges[idxRangeStart], cToCopy * sizeof(paRanges[0]));
+    *pcRanges = cToCopy;
+    return VINF_SUCCESS;
+}
+
+/**
  * @interface_method_impl{PDMIMEDIAEXPORT,pfnIoReqCompleteNotify}
  */
 static DECLCALLBACK(int) nvmeR3IoReqCompleteNotify(PPDMIMEDIAEXPORT pInterface, PDMMEDIAEXIOREQ hIoReq,
@@ -6467,10 +6626,8 @@ static int nvmeR3NamespaceConfigure(PPDMDEVINS pDevIns, PNVMENAMESPACE pNvmeNs, 
     }
 
     LogRel(("NVMe#%uNs%u: disk, total number of blocks %Ld\n", pDevIns->iInstance, pNvmeNs->u32Id,  pNvmeNs->cBlocks));
-#if 0 /** @todo */
-    if (pNvmeNs->pDrvMedia->pfnDiscard)
+    if (pNvmeNs->pDrvMediaEx->pfnIoReqDiscard)
         LogRel(("NVMe#%uNs%u: Enabled TRIM support\n", pDevIns->iInstance, pNvmeNs->u32Id));
-#endif
 
     return rc;
 }
@@ -8191,6 +8348,7 @@ static DECLCALLBACK(int) nvmeR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
         pNvmeNs->IPortEx.pfnIoReqCopyFromBuf    = nvmeR3IoReqCopyFromBuf;
         pNvmeNs->IPortEx.pfnIoReqCopyToBuf      = nvmeR3IoReqCopyToBuf;
         pNvmeNs->IPortEx.pfnIoReqQueryBuf       = nvmeR3IoReqQueryBuf;
+        pNvmeNs->IPortEx.pfnIoReqQueryDiscardRanges = nvmeR3IoReqQueryDiscardRanges;
         pNvmeNs->IPortEx.pfnIoReqStateChanged   = nvmeR3IoReqStateChanged;
 
         /*

@@ -138,6 +138,11 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>NVMe: Added support for the TRIM command for virtual disks which
+          are attached with the discard option enabled</para>
+      </listitem>
+
+      <listitem>
         <para>NVMe: Improved the performance of virtual disks under heavy
           load</para>
       </listitem>
