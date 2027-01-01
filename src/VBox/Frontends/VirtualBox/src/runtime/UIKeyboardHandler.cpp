@@ -641,6 +641,11 @@ void UIKeyboardHandler::releaseKeyboard()
              * We do not check for failure as we do not currently implement a back-up plan. */
             xcb_ungrab_button_checked(NativeWindowSubsystem::X11GetConnection(), XCB_BUTTON_INDEX_ANY,
                                       m_hButtonGrabWindow, XCB_MOD_MASK_ANY);
+            /* Replay the button press our synchronous grab may have caught already.  Removing the
+             * grab doesn't do that, and if we are here because of losing the focus to the window
+             * being clicked (e.g. the mini-toolbar), UIMouseHandler::nativeEventFilter won't see the
+             * press any more and the click would be lost.  This does nothing if there is none. */
+            xcb_allow_events(NativeWindowSubsystem::X11GetConnection(), XCB_ALLOW_REPLAY_POINTER, XCB_TIME_CURRENT_TIME);
             m_hButtonGrabWindow = 0;
         }
 #else
