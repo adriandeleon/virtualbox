@@ -280,6 +280,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>GUI: Fixed the mini-toolbar in full-screen mode ignoring mouse
+          clicks while the keyboard is captured on Linux hosts using GNOME on
+          Wayland</para>
+      </listitem>
+
+      <listitem>
         <para>3D: Fixed textures in the R11G11B10 floating-point format not
           working in Linux guests using the VMSVGA graphics controller</para>
       </listitem>
