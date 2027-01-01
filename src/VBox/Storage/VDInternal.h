@@ -255,12 +255,22 @@ struct VDISK
      * Other flush or growing write requests need to wait until
      * the current one completes. - NIL_VDIOCTX if unlocked. */
     volatile PVDIOCTX      pIoCtxLockOwner;
-    /** If the disk was locked by a growing write, flush or discard request this
+    /** If the disk was locked by a growing write or flush request this
      * contains the start offset to check for interfering I/O while it is in progress. */
     uint64_t               uOffsetStartLocked;
-    /** If the disk was locked by a growing write, flush or discard request this contains
+    /** If the disk was locked by a growing write or flush request this contains
      * the first non affected offset to check for interfering I/O while it is in progress. */
     uint64_t               uOffsetEndLocked;
+    /** Number of root I/O contexts which were started and didn't finish yet
+     * (VDIOCTX_FLAGS_ACTIVE). */
+    uint32_t               cIoCtxActive;
+    /** Discard request which has the disk for itself or waits for the active I/O
+     * contexts to finish.  No other root I/O context is started until it completes,
+     * NIL_VDIOCTX if there is none. */
+    PVDIOCTX               pIoCtxExclusive;
+    /** Set while the I/O contexts waiting for a metadata transfer are continued,
+     * the transfer is still in the tree. */
+    bool                   fMetaXferCompleting;
 
     /** Pointer to the L2 disk cache if any. */
     PVDCACHE               pCache;
