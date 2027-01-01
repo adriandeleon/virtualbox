@@ -111,6 +111,12 @@ Rules for adding a changelog entry to make them look more uniform:
       </listitem>
 
       <listitem>
+        <para>Storage: Fixed possible data corruption and hangs when a guest
+          discards (trims) blocks of a VDI disk image while other I/O requests
+          are active</para>
+      </listitem>
+
+      <listitem>
         <para>NVMe: Fixed Windows 11 guests failing to boot from an NVMe disk with
           the stop code INACCESSIBLE_BOOT_DEVICE</para>
       </listitem>

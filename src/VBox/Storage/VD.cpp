@@ -271,6 +271,8 @@ typedef struct VDIOCTX
  * multiple times.
  */
 #define VDIOCTX_FLAGS_WRITE_FILTER_APPLIED   RT_BIT_32(6)
+/** The root I/O context was started and is counted in VDISK::cIoCtxActive. */
+#define VDIOCTX_FLAGS_ACTIVE                 RT_BIT_32(7)
 
 /** NIL I/O context pointer value. */
 #define NIL_VDIOCTX ((PVDIOCTX)0)
@@ -1116,7 +1118,7 @@ DECLINLINE(PVDIOCTX) vdIoCtxChildAlloc(PVDISK pDisk, VDIOCTXTXDIR enmTxDir,
                                        PFNVDIOCTXTRANSFER pfnIoCtxTransfer)
 {
     PVDIOCTX pIoCtx = vdIoCtxAlloc(pDisk, enmTxDir, uOffset, cbTransfer, pImageStart,
-                                   pSgBuf, pvAllocation, pfnIoCtxTransfer, pIoCtxParent->fFlags & ~VDIOCTX_FLAGS_DONT_FREE);
+                                   pSgBuf, pvAllocation, pfnIoCtxTransfer, pIoCtxParent->fFlags & ~(VDIOCTX_FLAGS_DONT_FREE | VDIOCTX_FLAGS_ACTIVE));
 
     AssertPtr(pIoCtxParent);
     Assert(!pIoCtxParent->pIoCtxParent);
@@ -1315,6 +1317,114 @@ DECLINLINE(bool) vdIoCtxIsBlocked(PVDIOCTX pIoCtx)
 }
 
 /**
+ * Starts processing the given I/O context if that didn't happen already.
+ *
+ * Discarding frees and moves blocks in the image, so nothing else may access the
+ * image meanwhile: transfers which are in flight would end up in the wrong block.
+ * A discard therefore waits until all active I/O contexts are done, and no other
+ * I/O context is started until the discard completes.  Contexts which are active
+ * already are never held back here, as the discard waits for them.
+ *
+ * @returns true if the I/O context can be processed, false if it has to wait.
+ * @param   pIoCtx    The I/O context, child contexts belong to an active parent
+ *                    and can always be processed.
+ */
+static bool vdIoCtxStart(PVDIOCTX pIoCtx)
+{
+    PVDISK pDisk = pIoCtx->pDisk;
+
+    VD_IS_LOCKED(pDisk);
+
+    if (   pIoCtx->pIoCtxParent
+        || (pIoCtx->fFlags & (VDIOCTX_FLAGS_ACTIVE | VDIOCTX_FLAGS_BLOCKED)))
+        return true;
+
+    if (   pDisk->pIoCtxExclusive != NIL_VDIOCTX
+        && pDisk->pIoCtxExclusive != pIoCtx)
+    {
+        /* Same as in vdDiskProcessWaitingIoCtx(), the issuer waits on the event semaphore. */
+        pIoCtx->fFlags &= ~VDIOCTX_FLAGS_SYNC;
+        vdIoCtxDefer(pDisk, pIoCtx);
+        return false;
+    }
+
+    if (pIoCtx->enmTxDir == VDIOCTXTXDIR_DISCARD)
+    {
+        pDisk->pIoCtxExclusive = pIoCtx;
+        if (pDisk->cIoCtxActive)
+        {
+            /* vdIoCtxFinish() for the last active context gets us going again. */
+            LogFlowFunc(("Discard %#p waits for %u I/O contexts\n", pIoCtx, pDisk->cIoCtxActive));
+            pIoCtx->fFlags &= ~VDIOCTX_FLAGS_SYNC;
+            pIoCtx->fFlags |= VDIOCTX_FLAGS_BLOCKED;
+            return false;
+        }
+    }
+
+    pIoCtx->fFlags |= VDIOCTX_FLAGS_ACTIVE;
+    pDisk->cIoCtxActive++;
+    return true;
+}
+
+/**
+ * Counterpart to vdIoCtxStart(), called when there is nothing left to do for the
+ * given I/O context (successful or not).
+ *
+ * @param   pIoCtx    The I/O context.
+ */
+static void vdIoCtxFinish(PVDIOCTX pIoCtx)
+{
+    PVDISK pDisk = pIoCtx->pDisk;
+
+    VD_IS_LOCKED(pDisk);
+
+    if (!(pIoCtx->fFlags & VDIOCTX_FLAGS_ACTIVE))
+        return;
+
+    pIoCtx->fFlags &= ~VDIOCTX_FLAGS_ACTIVE;
+    Assert(pDisk->cIoCtxActive > 0);
+    pDisk->cIoCtxActive--;
+
+    if (pDisk->pIoCtxExclusive == pIoCtx)
+    {
+        /*
+         * The discard is done, start everything which had to wait for it.  Don't do that
+         * right here because we might be called while a metadata transfer completes, which
+         * is still in the tree and could overlap with the transfers of the next request.
+         * vdDiskUnlock() processes the list before leaving.
+         */
+        pDisk->pIoCtxExclusive = NIL_VDIOCTX;
+
+        PVDIOCTX pCur  = ASMAtomicXchgPtrT(&pDisk->pIoCtxBlockedHead, NULL, PVDIOCTX);
+        PVDIOCTX pHead = NULL;
+        while (pCur) /* Reverse it to keep the order. */
+        {
+            PVDIOCTX pInsert = pCur;
+            pCur = pCur->pIoCtxNext;
+            pInsert->pIoCtxNext = pHead;
+            pHead = pInsert;
+        }
+
+        while (pHead)
+        {
+            PVDIOCTX pTmp = pHead;
+            pHead = pHead->pIoCtxNext;
+
+            Assert(!(pTmp->fFlags & VDIOCTX_FLAGS_ACTIVE));
+            pTmp->fFlags &= ~VDIOCTX_FLAGS_BLOCKED;
+            vdIoCtxAddToWaitingList(&pDisk->pIoCtxHead, pTmp);
+        }
+    }
+    else if (   pDisk->pIoCtxExclusive != NIL_VDIOCTX
+             && !pDisk->cIoCtxActive)
+    {
+        /* Let the waiting discard continue, vdDiskUnlock() processes the list before leaving. */
+        Assert(pDisk->pIoCtxExclusive->fFlags & VDIOCTX_FLAGS_BLOCKED);
+        vdIoCtxAddToWaitingList(&pDisk->pIoCtxHaltedHead, pDisk->pIoCtxExclusive);
+    }
+}
+
+/**
  * Process the I/O context, core method which assumes that the I/O context
  * acquired the lock.
  *
@@ -1328,6 +1438,9 @@ static int vdIoCtxProcessLocked(PVDIOCTX pIoCtx)
     VD_IS_LOCKED(pIoCtx->pDisk);
 
     LogFlowFunc(("pIoCtx=%#p\n", pIoCtx));
+
+    if (!vdIoCtxStart(pIoCtx))
+        return VERR_VD_ASYNC_IO_IN_PROGRESS;
 
     if (!vdIoCtxIsComplete(pIoCtx))
     {
@@ -1382,6 +1495,9 @@ static int vdIoCtxProcessLocked(PVDIOCTX pIoCtx)
     }
     else
         rc = VINF_VD_ASYNC_IO_FINISHED;
+
+    if (rc == VINF_VD_ASYNC_IO_FINISHED)
+        vdIoCtxFinish(pIoCtx);
 
     LogFlowFunc(("pIoCtx=%#p rc=%Rrc cDataTransfersPending=%u cMetaTransfersPending=%u fComplete=%RTbool\n",
                  pIoCtx, rc, pIoCtx->cDataTransfersPending, pIoCtx->cMetaTransfersPending,
@@ -3084,99 +3200,104 @@ static DECLCALLBACK(int) vdDiscardHelperAsync(PVDIOCTX pIoCtx)
         && !pIoCtx->Req.Discard.cbDiscardLeft)
     {
         LogFlowFunc(("All ranges discarded, completing\n"));
-        vdIoCtxUnlockDisk(pDisk, pIoCtx, true /* fProcessDeferredReqs*/);
         return VINF_SUCCESS;
     }
 
-    if (pDisk->pIoCtxLockOwner != pIoCtx)
-        rc = vdIoCtxLockDisk(pDisk, pIoCtx);
+    /* There is no other I/O while a discard is active, see vdIoCtxStart(). */
+    Assert(pDisk->pIoCtxExclusive == pIoCtx && pDisk->cIoCtxActive == 1);
 
-    if (RT_SUCCESS(rc))
+    /*
+     * The next step may access a different part of the block the metadata transfer which
+     * completes right now belongs to.  Transfers must not overlap, so continue only after
+     * it was removed from the tree, vdDiskUnlock() processes the list before leaving.
+     */
+    if (pDisk->fMetaXferCompleting)
     {
-        uint64_t offStart      = pIoCtx->Req.Discard.offCur;
-        size_t   cbDiscardLeft = pIoCtx->Req.Discard.cbDiscardLeft;
-        size_t   cbThisDiscard;
+        pIoCtx->fFlags |= VDIOCTX_FLAGS_BLOCKED;
+        vdIoCtxAddToWaitingList(&pDisk->pIoCtxHaltedHead, pIoCtx);
+        return VERR_VD_ASYNC_IO_IN_PROGRESS;
+    }
 
-        pDisk->uOffsetStartLocked = offStart;
-        pDisk->uOffsetEndLocked = offStart + cbDiscardLeft;
+    uint64_t offStart      = pIoCtx->Req.Discard.offCur;
+    size_t   cbDiscardLeft = pIoCtx->Req.Discard.cbDiscardLeft;
+    size_t   cbThisDiscard;
 
-        if (RT_UNLIKELY(!pDiscard))
+    if (RT_UNLIKELY(!pDiscard))
+    {
+        pDiscard = vdDiscardStateCreate();
+        if (!pDiscard)
+            return VERR_NO_MEMORY;
+
+        pDisk->pDiscard = pDiscard;
+    }
+
+    if (!pIoCtx->Req.Discard.cbDiscardLeft)
+    {
+        offStart      = paRanges[pIoCtx->Req.Discard.idxRange].offStart;
+        cbDiscardLeft = paRanges[pIoCtx->Req.Discard.idxRange].cbRange;
+        LogFlowFunc(("New range descriptor loaded (%u) offStart=%llu cbDiscard=%zu\n",
+                     pIoCtx->Req.Discard.idxRange, offStart, cbDiscardLeft));
+        pIoCtx->Req.Discard.idxRange++;
+    }
+
+    /* Look for a matching block in the AVL tree first. */
+    PVDDISCARDBLOCK pBlock = (PVDDISCARDBLOCK)RTAvlrU64GetBestFit(pDiscard->pTreeBlocks, offStart, false);
+    if (!pBlock || pBlock->Core.KeyLast < offStart)
+    {
+        PVDDISCARDBLOCK pBlockAbove = (PVDDISCARDBLOCK)RTAvlrU64GetBestFit(pDiscard->pTreeBlocks, offStart, true);
+
+        /* Clip range to remain in the current block. */
+        if (pBlockAbove)
+            cbThisDiscard = RT_MIN(cbDiscardLeft, pBlockAbove->Core.KeyLast - offStart + 1);
+        else
+            cbThisDiscard = cbDiscardLeft;
+
+        Assert(!(cbThisDiscard % 512));
+        pIoCtx->Req.Discard.pBlock   = NULL;
+        pIoCtx->pfnIoCtxTransferNext = vdDiscardCurrentRangeAsync;
+    }
+    else
+    {
+        /* Range lies partly in the block, update allocation bitmap. */
+        int32_t idxStart, idxEnd;
+
+        cbThisDiscard = RT_MIN(cbDiscardLeft, pBlock->Core.KeyLast - offStart + 1);
+
+        AssertPtr(pBlock);
+
+        Assert(!(cbThisDiscard % 512));
+        Assert(!((offStart - pBlock->Core.Key) % 512));
+
+        idxStart = (offStart - pBlock->Core.Key) / 512;
+        idxEnd = idxStart + (int32_t)(cbThisDiscard / 512);
+
+        ASMBitClearRange(pBlock->pbmAllocated, idxStart, idxEnd);
+
+        cbDiscardLeft -= cbThisDiscard;
+        offStart      += cbThisDiscard;
+
+        /* Call the backend to discard the block if it is completely unallocated now. */
+        if (ASMBitFirstSet((volatile void *)pBlock->pbmAllocated, (uint32_t)(pBlock->cbDiscard / 512)) == -1)
         {
-            pDiscard = vdDiscardStateCreate();
-            if (!pDiscard)
-                return VERR_NO_MEMORY;
-
-            pDisk->pDiscard = pDiscard;
-        }
-
-        if (!pIoCtx->Req.Discard.cbDiscardLeft)
-        {
-            offStart      = paRanges[pIoCtx->Req.Discard.idxRange].offStart;
-            cbDiscardLeft = paRanges[pIoCtx->Req.Discard.idxRange].cbRange;
-            LogFlowFunc(("New range descriptor loaded (%u) offStart=%llu cbDiscard=%zu\n",
-                         pIoCtx->Req.Discard.idxRange, offStart, cbDiscardLeft));
-            pIoCtx->Req.Discard.idxRange++;
-        }
-
-        /* Look for a matching block in the AVL tree first. */
-        PVDDISCARDBLOCK pBlock = (PVDDISCARDBLOCK)RTAvlrU64GetBestFit(pDiscard->pTreeBlocks, offStart, false);
-        if (!pBlock || pBlock->Core.KeyLast < offStart)
-        {
-            PVDDISCARDBLOCK pBlockAbove = (PVDDISCARDBLOCK)RTAvlrU64GetBestFit(pDiscard->pTreeBlocks, offStart, true);
-
-            /* Clip range to remain in the current block. */
-            if (pBlockAbove)
-                cbThisDiscard = RT_MIN(cbDiscardLeft, pBlockAbove->Core.KeyLast - offStart + 1);
-            else
-                cbThisDiscard = cbDiscardLeft;
-
-            Assert(!(cbThisDiscard % 512));
-            pIoCtx->Req.Discard.pBlock   = NULL;
-            pIoCtx->pfnIoCtxTransferNext = vdDiscardCurrentRangeAsync;
+            pIoCtx->Req.Discard.pBlock   = pBlock;
+            pIoCtx->pfnIoCtxTransferNext = vdDiscardWholeBlockAsync;
+            rc = VINF_SUCCESS;
         }
         else
         {
-            /* Range lies partly in the block, update allocation bitmap. */
-            int32_t idxStart, idxEnd;
+            RTListNodeRemove(&pBlock->NodeLru);
+            RTListPrepend(&pDiscard->ListLru, &pBlock->NodeLru);
 
-            cbThisDiscard = RT_MIN(cbDiscardLeft, pBlock->Core.KeyLast - offStart + 1);
-
-            AssertPtr(pBlock);
-
-            Assert(!(cbThisDiscard % 512));
-            Assert(!((offStart - pBlock->Core.Key) % 512));
-
-            idxStart = (offStart - pBlock->Core.Key) / 512;
-            idxEnd = idxStart + (int32_t)(cbThisDiscard / 512);
-
-            ASMBitClearRange(pBlock->pbmAllocated, idxStart, idxEnd);
-
-            cbDiscardLeft -= cbThisDiscard;
-            offStart      += cbThisDiscard;
-
-            /* Call the backend to discard the block if it is completely unallocated now. */
-            if (ASMBitFirstSet((volatile void *)pBlock->pbmAllocated, (uint32_t)(pBlock->cbDiscard / 512)) == -1)
-            {
-                pIoCtx->Req.Discard.pBlock   = pBlock;
-                pIoCtx->pfnIoCtxTransferNext = vdDiscardWholeBlockAsync;
-                rc = VINF_SUCCESS;
-            }
-            else
-            {
-                RTListNodeRemove(&pBlock->NodeLru);
-                RTListPrepend(&pDiscard->ListLru, &pBlock->NodeLru);
-
-                /* Start with next range. */
-                pIoCtx->pfnIoCtxTransferNext = vdDiscardHelperAsync;
-                rc = VINF_SUCCESS;
-            }
+            /* Start with next range. */
+            pIoCtx->pfnIoCtxTransferNext = vdDiscardHelperAsync;
+            rc = VINF_SUCCESS;
         }
-
-        /* Save state in the context. */
-        pIoCtx->Req.Discard.offCur        = offStart;
-        pIoCtx->Req.Discard.cbDiscardLeft = cbDiscardLeft;
-        pIoCtx->Req.Discard.cbThisDiscard = cbThisDiscard;
     }
+
+    /* Save state in the context. */
+    pIoCtx->Req.Discard.offCur        = offStart;
+    pIoCtx->Req.Discard.cbDiscardLeft = cbDiscardLeft;
+    pIoCtx->Req.Discard.cbThisDiscard = cbThisDiscard;
 
     LogFlowFunc(("returns rc=%Rrc\n", rc));
     return rc;
@@ -3532,7 +3653,9 @@ static int vdMetaXferCompleted(PVDIOSTORAGE pIoStorage, PFNVDXFERCOMPLETED pfnCo
         RTListMove(&ListIoCtxWaiting, &pMetaXfer->ListIoCtxWaiting);
 
     VDMETAXFER_TXDIR_SET(pMetaXfer->fFlags, VDMETAXFER_TXDIR_NONE);
+    pDisk->fMetaXferCompleting = true;
     vdIoCtxContinueDeferredList(pIoStorage, &ListIoCtxWaiting, pfnComplete, pvUser, rcReq);
+    pDisk->fMetaXferCompleting = false;
 
     /*
      * If there is a shadow buffer and the previous write was successful update with the
